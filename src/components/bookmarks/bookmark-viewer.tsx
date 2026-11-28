@@ -11,8 +11,8 @@ import type { Bookmark, BookmarkMedia } from "@/bookmarks/types";
 import { SelectionBar, SelectionBarAction, SelectionBarSeparator } from "@/components/selection-bar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
+import { VideoPlayer } from "@/components/ui/video-player";
 import { useBookmarkStill, useBookmarkSwatches } from "./bookmark-art";
-import { BookmarkVideo } from "./bookmark-video";
 import { useBookmarkGesture, useBookmarkViewport } from "./bookmark-gestures";
 
 interface ViewerProps {
@@ -133,7 +133,7 @@ function AssetViewer({ bookmark, media, muted, onMuted, onDimensions }: {
   if (src && !failed && media?.kind === "image") return <ImageStage src={src} alt={bookmarkTitle(bookmark)} onError={() => setFailed(true)} onDimensions={onDimensions} />;
   if (src && !failed && media?.kind === "video") {
     return (
-      <BookmarkVideo src={src} poster={poster} label={bookmarkTitle(bookmark)} muted={muted} onMuted={onMuted}
+      <VideoPlayer src={src} poster={poster} label={bookmarkTitle(bookmark)} muted={muted} onMuted={onMuted}
         onDimensions={onDimensions} onError={() => setFailed(true)} />
     );
   }

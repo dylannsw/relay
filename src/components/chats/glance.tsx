@@ -7,6 +7,7 @@ import { api, errorText } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { VideoPlayer } from "@/components/ui/video-player";
 import { ease } from "@/lib/motion";
 
 /*
@@ -25,7 +26,6 @@ export interface GlanceItem {
   preview: string | null;
   width: number | null;
   height: number | null;
-  round?: boolean;
 }
 
 let current: GlanceItem | null = null;
@@ -141,6 +141,7 @@ function Glance({ item, onDone }: { item: GlanceItem; onDone: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (document.fullscreenElement && dialogRef.current?.contains(document.fullscreenElement)) return;
         e.preventDefault();
         e.stopPropagation();
         close();
@@ -156,7 +157,7 @@ function Glance({ item, onDone }: { item: GlanceItem; onDone: () => void }) {
       {/* The same dim as the command bar and dialogs. */}
       <motion.div style={{ opacity: dim }} className="fixed inset-0 bg-scrim supports-backdrop-filter:backdrop-blur-xs " />
       <motion.div
-        style={{ ...box, scale: shrink, borderRadius: item.round ? "50%" : RADIUS, opacity }}
+        style={{ ...box, scale: shrink, borderRadius: RADIUS, opacity }}
         className="fixed overflow-hidden bg-black shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -259,7 +260,7 @@ function GlanceVideo({ item, closing }: { item: GlanceItem; closing: boolean }) 
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const [muted, setMuted] = useState(false);
   const fraction = useDownloadProgress(item.chatId, item.messageId);
   useEffect(() => {
     let live = true;
@@ -271,28 +272,22 @@ function GlanceVideo({ item, closing }: { item: GlanceItem; closing: boolean }) 
       live = false;
     };
   }, [item.chatId, item.messageId]);
-  useEffect(() => {
-    if (closing) videoRef.current?.pause();
-  }, [closing]);
-  // While it fades out, show the still preview rather than a paused frame.
-  const showVideo = url && ready && !closing;
   return (
     <div className="relative size-full">
       {item.preview && <img src={item.preview} alt="" draggable={false} className="absolute inset-0 size-full object-contain" />}
-      {url && !failed && (
-        <video
-          ref={videoRef}
-          src={url}
-          controls={!item.round}
-          autoPlay
-          playsInline
-          onClick={item.round ? (e) => (e.currentTarget.paused ? void e.currentTarget.play() : e.currentTarget.pause()) : undefined}
-          onLoadedData={() => setReady(true)}
-          onError={() => setFailed("This video can't be played here. Save it to watch it in another app.")}
-          className={showVideo ? "absolute inset-0 size-full object-contain" : "absolute inset-0 size-full object-contain opacity-0"}
-        />
+      {url && !failed && !closing && (
+        <div className={`absolute inset-0 flex flex-col${ready ? "" : " invisible"}`}>
+          <VideoPlayer
+            src={url}
+            label="Telegram video"
+            muted={muted}
+            onMuted={setMuted}
+            onReady={() => setReady(true)}
+            onError={() => setFailed("This video can't be played here. Save it to watch it in another app.")}
+          />
+        </div>
       )}
-      {!ready && !failed && (
+      {!ready && !failed && !closing && (
         <div className="absolute inset-0 flex items-center justify-center">
           <span className="inline-flex items-center gap-2 rounded-full bg-scrim-media px-3 py-1.5 text-sm text-white tabular-nums">
             <Spinner />

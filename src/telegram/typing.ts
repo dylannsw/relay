@@ -63,13 +63,3 @@ export function useTyping(chatId: string): Typist[] {
     () => byChat.get(chatId) ?? none,
   );
 }
-
-/** "André is typing", "André and Maya are typing", "3 people are typing"; just "typing" in a one-to-one chat. */
-export function typingText(list: Typist[], oneToOne: boolean): string | null {
-  if (!list.length) return null;
-  const first = (t: Typist) => t.name?.split(/\s+/)[0] ?? "Someone";
-  if (oneToOne) return list[0].action;
-  if (list.length === 1) return `${first(list[0])} is ${list[0].action}`;
-  if (list.length === 2) return `${first(list[0])} and ${first(list[1])} are typing`;
-  return `${list.length} people are typing`;
-}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { quickAddTask } from "@/tasks/quick-add";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { CHAT_WIDTHS, useChatWidth } from "@/telegram/chat-width";
@@ -93,7 +93,7 @@ import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/rea
 import { onTelegramEvent, patchChat } from "@/telegram/store";
 import { loadChatMedia } from "@/telegram/media-cache";
 import { openRecentHistory } from "@/telegram/recent-history";
-import { typingText, useTyping } from "@/telegram/typing";
+import { useTyping } from "@/telegram/typing";
 import { EMPTY_DOC, FORMATS, clipFormats, entitiesToFormats, type Doc } from "@/telegram/format";
 import type { TgChat, TgFormat, TgFormatKind, TgMember, TgMention, TgPresence, TgMedia, TgMessage, TgReaction, TgSticker, TgTopic } from "@/telegram/types";
 import { TOPICS_BAR_ROOM, TopicsBar } from "./topics-bar";
@@ -235,19 +235,26 @@ function settle(list: Shown[], tempId: number, m: TgMessage): Shown[] {
   return next;
 }
 
-/** Three dots pulsing in turn, before "is typing…". */
-function TypingDots() {
+const incomingBubble = "bubble-in border-bubble-border bg-bubble";
+const TYPING_ROW_HEIGHT = 40;
+
+function TypingBubble() {
+  const reduceMotion = useReducedMotion();
   return (
-    <span className="flex shrink-0 items-center gap-0.5 text-primary" aria-hidden>
-      {[0, 1, 2].map((i) => (
-        <motion.span
-          key={i}
-          className="size-1 rounded-full bg-current"
-          animate={{ opacity: [0.3, 1, 0.3] }}
-          transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.2, ease: "easeInOut" }}
-        />
-      ))}
-    </span>
+    <div role="status" className={cn("w-fit rounded-bubble border px-3", incomingBubble)}>
+      <span className="sr-only">Chat activity</span>
+      <span className="flex h-8 items-center gap-1 text-muted-foreground" aria-hidden>
+        {[0, 1, 2].map((i) => (
+          <motion.span
+            key={i}
+            className="size-1.5 rounded-full bg-current"
+            initial={false}
+            animate={reduceMotion ? { opacity: 0.65 } : { opacity: [0.35, 1, 0.35] }}
+            transition={{ duration: 1.2, repeat: reduceMotion ? 0 : Infinity, delay: i * 0.2, ease: "easeInOut" }}
+          />
+        ))}
+      </span>
+    </div>
   );
 }
 
@@ -543,7 +550,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
     return () => ro.disconnect();
   }, []);
 
-  const typing = typingText(useTyping(chat.id), chat.kind === "user" || chat.kind === "bot");
+  const typing = useTyping(chat.id).length > 0;
   const topInset = chat.forum ? TOPICS_BAR_ROOM : 12;
   const footerRoom = composerH + 20;
   const [voiceId, setVoiceId] = useState<number | null>(null);
@@ -573,7 +580,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
     anchorTo: "end",
     scrollEndThreshold: BOTTOM_SLACK,
     paddingStart: topInset,
-    paddingEnd: footerRoom + (typing ? 24 : 0),
+    paddingEnd: footerRoom + (typing ? TYPING_ROW_HEIGHT : 0),
     scrollPaddingStart: chat.forum ? topInset : 0,
     scrollPaddingEnd: footerRoom,
   });
@@ -920,10 +927,9 @@ export function Conversation({ chat }: { chat: TgChat }) {
                 );
               })}
               {typing && (
-                <p style={{ bottom: footerRoom }} className="absolute inset-x-0 flex min-w-0 items-center gap-1.5 self-start px-1 text-xs text-muted-foreground italic" aria-live="polite">
-                  <TypingDots />
-                  <span className="truncate">{typing}…</span>
-                </p>
+                <div style={{ bottom: footerRoom }} className="absolute left-0">
+                  <TypingBubble />
+                </div>
               )}
             </div>
           )}
@@ -1366,16 +1372,15 @@ function videoLength(media: TgMedia) {
 function VideoThumb({ chatId, m, media }: { chatId: string; m: TgMessage; media: TgMedia }) {
   const { bytes, failed } = useMediaBytes(chatId, m, "thumb");
   const url = useObjectUrl(bytes, "image/jpeg");
-  const round = !!media.round;
-  const style: CSSProperties = round ? { width: 200, height: 200 } : frameStyle(media);
+  const style = frameStyle(media);
   const length = videoLength(media);
   return (
     <button
       type="button"
-      aria-label={round ? "Play video message" : "Play video"}
-      onClick={(e) => openGlance({ chatId, messageId: m.id, kind: "video", source: e.currentTarget, preview: url, width: round ? 360 : media.width, height: round ? 360 : media.height, round })}
+      aria-label="Play video"
+      onClick={(e) => openGlance({ chatId, messageId: m.id, kind: "video", source: e.currentTarget, preview: url, width: media.width, height: media.height })}
       style={style}
-      className={cn("relative block max-w-full overflow-hidden bg-black/80", round ? "rounded-full" : "min-w-full")}
+      className="relative block max-w-full min-w-full overflow-hidden bg-black/80"
     >
       {url && <img src={url} alt="" draggable={false} className="absolute inset-0 size-full object-cover" />}
       {!url && !failed && <span className="absolute inset-0 animate-pulse bg-white/10" />}
@@ -1384,7 +1389,7 @@ function VideoThumb({ chatId, m, media }: { chatId: string; m: TgMessage; media:
           <IconPlayerPlayFilled className="size-5" />
         </span>
       </span>
-      {length && !round && <span className="absolute top-1.5 left-1.5 rounded-full bg-scrim-media px-1.5 py-1 text-2xs leading-none text-white">{length}</span>}
+      {length && <span className="absolute top-1.5 left-1.5 rounded-full bg-scrim-media px-1.5 py-1 text-2xs leading-none text-white">{length}</span>}
     </button>
   );
 }
@@ -1615,7 +1620,7 @@ function Bubble(props: {
               // max-w-full: a long quoted line would otherwise size the bubble past the column's cap.
               "relative max-w-full min-w-0 overflow-hidden border text-sm leading-[1.4] break-words text-foreground",
               corners,
-              out ? "bubble-out border-bubble-out-border bg-bubble-out" : "bubble-in border-bubble-border bg-bubble",
+              out ? "bubble-out border-bubble-out-border bg-bubble-out" : incomingBubble,
               !photoOnly && "px-3 py-[9px]",
               // Reacted: the badge sinks 12px into the bubble's bottom, so the text ends 10px higher to clear
               // it. A photo at the bottom stays flush (the badge just sits over its corner), with no strip under it.
