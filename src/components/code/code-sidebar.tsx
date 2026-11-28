@@ -166,6 +166,27 @@ async function start(projectId: string, sessions: AgentSession[]) {
   }
 }
 
+const CLOSED_KEY = "code-closed-projects";
+
+/** Ids of the projects you folded shut, so they stay shut when the app reopens. */
+function readClosed(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeClosed(id: string, closed: boolean) {
+  const rest = readClosed().filter((x) => x !== id);
+  try {
+    localStorage.setItem(CLOSED_KEY, JSON.stringify(closed ? [...rest, id] : rest));
+  } catch {
+    // Storage unavailable: it just won't be remembered.
+  }
+}
+
 /**
  * A project, folding open to its sessions like All Chats. Hovering it swaps the chevron for a plus
  * that starts a session there; right-click for the same and to archive or delete all its sessions.
@@ -177,7 +198,13 @@ function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
   selectedId: string | null;
   onDelete: (d: Deleting) => void;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpenState] = useState(() => !readClosed().includes(project.id));
+  const setOpen = (next: boolean | ((o: boolean) => boolean)) =>
+    setOpenState((was) => {
+      const v = typeof next === "function" ? next(was) : next;
+      writeClosed(project.id, !v);
+      return v;
+    });
   // Folded, the session you're on stays under its project (as in the Claude app) and the rest fold
   // away around it. One list throughout, so that row never moves or redraws: only the others go.
   const shown = open ? sessions : sessions.filter((s) => s.id === selectedId);
