@@ -76,8 +76,9 @@ pub fn permission_mode(mode: Mode, plan: bool) -> &'static str {
 }
 
 /// Arguments for one session's process. A new session gets its id with `--session-id`, so Relay's
-/// id and Claude's are the same; a started one is resumed.
-pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool) -> Vec<String> {
+/// id and Claude's are the same; a started one is resumed. `model` and `effort` are the ones picked
+/// under the composer; without one, Claude Code uses its own default.
+pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = [
         "-p",
         "--input-format",
@@ -100,6 +101,12 @@ pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool) -> Vec<Stri
     .to_vec();
     a.push(if started { "--resume" } else { "--session-id" }.into());
     a.push(session_id.into());
+    for (flag, value) in [("--model", model), ("--effort", effort)] {
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
+            a.push(flag.into());
+            a.push(v.into());
+        }
+    }
     a
 }
 
@@ -589,23 +596,34 @@ pub struct TranscriptInfo {
     pub title: String,
     /// Which app wrote it, for its label ("Claude app" or "Claude Code").
     pub origin: String,
+    /// The model and reasoning effort of the latest reply, whichever app asked for it.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
-/// Reads a saved conversation's title and origin. None for one with no messages. Only lines that
-/// can matter are parsed, so a 7 MB conversation takes milliseconds.
+/// Reads a saved conversation's title, origin, and the model and effort of its latest reply. None
+/// for one with no messages. Only lines that can matter are parsed, so a 7 MB conversation takes
+/// milliseconds.
 pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
     use std::io::BufRead;
     let id = path.file_stem()?.to_str()?.to_string();
     uuid::Uuid::parse_str(&id).ok()?;
     let file = std::fs::File::open(path).ok()?;
     let (mut custom, mut ai, mut first, mut entry) = (None::<String>, None::<String>, None::<String>, None::<String>);
-    let mut has_reply = false;
+    // The latest reply's line, kept raw and parsed once at the end (a subagent's has isSidechain set).
+    let mut last_reply: Option<String> = None;
     for line in std::io::BufReader::new(file).lines() {
         let Ok(line) = line else { break };
+        if line.contains("\"type\":\"assistant\"") && !line.contains("\"isSidechain\":true") {
+            // A reply Claude Code made up itself (an interrupted turn) doesn't say what ran.
+            if last_reply.is_none() || !line.contains("<synthetic>") {
+                last_reply = Some(line);
+            }
+            continue;
+        }
         let wanted = line.contains("\"custom-title\"")
             || line.contains("\"ai-title\"")
-            || (first.is_none() && line.contains("\"type\":\"user\""))
-            || (!has_reply && line.contains("\"type\":\"assistant\""));
+            || (first.is_none() && line.contains("\"type\":\"user\""));
         if !wanted {
             continue;
         }
@@ -613,7 +631,6 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
         match v["type"].as_str().unwrap_or("") {
             "custom-title" => custom = v["customTitle"].as_str().map(String::from).or(custom),
             "ai-title" => ai = v["aiTitle"].as_str().map(String::from).or(ai),
-            "assistant" if !v["isSidechain"].as_bool().unwrap_or(false) => has_reply = true,
             "user" if first.is_none() && !v["isSidechain"].as_bool().unwrap_or(false) && !v["isMeta"].as_bool().unwrap_or(false) => {
                 if let Some(text) = user_text(&v["message"]["content"]) {
                     first = Some(text);
@@ -623,15 +640,19 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
             _ => {}
         }
     }
-    if !has_reply && first.is_none() {
+    if last_reply.is_none() && first.is_none() {
         return None;
     }
+    let reply = last_reply.and_then(|l| serde_json::from_str::<Value>(&l).ok());
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty() && !s.starts_with('<')).map(String::from);
+    let model = reply.as_ref().and_then(|r| text(&r["message"]["model"]));
+    let effort = reply.as_ref().and_then(|r| text(&r["effort"]));
     let title = custom.or(ai).or_else(|| first.map(|t| clip(t.lines().next().unwrap_or(""), 60))).unwrap_or_default();
     let origin = match entry.as_deref() {
         Some(e) if e.contains("desktop") => "Claude app",
         _ => "Claude Code",
     };
-    Some(TranscriptInfo { title, origin: origin.into() })
+    Some(TranscriptInfo { title, origin: origin.into(), model, effort })
 }
 
 /// What you typed in a user message, or None for one that's only tool results or Claude Code's
@@ -887,7 +908,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let mut child = tokio::process::Command::new(cli)
-            .args(args(&id, false, Mode::Supervised, true))
+            .args(args(&id, false, Mode::Supervised, true, None, None))
             .args(["--model", "haiku"])
             .current_dir(dir.path())
             .stdin(std::process::Stdio::piped())
@@ -986,11 +1007,12 @@ mod tests {
         let lines = [
             r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>ignore</local-command-caveat>"},"uuid":"u0"}"#,
             r#"{"type":"user","message":{"role":"user","content":"Fix the sync bug"},"uuid":"u1","entrypoint":"claude-desktop","timestamp":"2026-11-23T10:00:00.000Z"}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"Looking."},{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"cargo test"}}]},"uuid":"a1"}"#,
-            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent noise"}]},"uuid":"s1"}"#,
+            r#"{"type":"assistant","effort":"high","message":{"model":"claude-sonnet-5-5","content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"Looking."},{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"cargo test"}}]},"uuid":"a1"}"#,
+            r#"{"type":"assistant","isSidechain":true,"effort":"low","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"subagent noise"}]},"uuid":"s1"}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"ok","is_error":false}]},"uuid":"u2"}"#,
             r#"{"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-args>opus</command-args>"},"uuid":"u3"}"#,
             r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model</local-command-stdout>"},"uuid":"u4"}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[]},"uuid":"a2"}"#,
             r#"{"type":"ai-title","aiTitle":"Old title"}"#,
             r#"{"type":"ai-title","aiTitle":"Calendar sync fix"}"#,
         ];
@@ -998,6 +1020,8 @@ mod tests {
 
         let info = scan_transcript(&path).unwrap();
         assert_eq!((info.title.as_str(), info.origin.as_str()), ("Calendar sync fix", "Claude app"));
+        // The latest real reply's model and effort: not the subagent's, not the made-up one's.
+        assert_eq!((info.model.as_deref(), info.effort.as_deref()), (Some("claude-sonnet-5-5"), Some("high")));
 
         let items = read_transcript(&path, id).unwrap();
         let shown: Vec<String> = items.iter().map(|i| match &i.body {
@@ -1028,11 +1052,14 @@ mod tests {
 
     #[test]
     fn args_start_or_resume() {
-        let new = args("abc", false, Mode::Supervised, false);
+        let new = args("abc", false, Mode::Supervised, false, None, None);
         assert!(new.windows(2).any(|w| w == ["--session-id", "abc"]));
         assert!(new.windows(2).any(|w| w == ["--permission-mode", "default"]));
-        let resumed = args("abc", true, Mode::FullAccess, true);
+        let resumed = args("abc", true, Mode::FullAccess, true, Some("opus"), Some("high"));
         assert!(resumed.windows(2).any(|w| w == ["--resume", "abc"]));
         assert!(resumed.windows(2).any(|w| w == ["--permission-mode", "plan"]));
+        assert!(resumed.windows(2).any(|w| w == ["--model", "opus"]));
+        assert!(resumed.windows(2).any(|w| w == ["--effort", "high"]));
+        assert!(!new.iter().any(|a| a == "--model" || a == "--effort"));
     }
 }

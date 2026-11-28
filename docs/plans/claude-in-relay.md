@@ -1,13 +1,15 @@
 # Plan: Claude Code inside Relay
 
 Status: phase 1 built, history read from Claude Code's files, Code mode in the sidebar, sessions
-listed as the Claude app lists them, the conversation drawn with AI Elements. Waiting for a check
-on Windows. Phase 2 next.
+listed as the Claude app lists them, the conversation drawn with AI Elements. **Phase 2 has
+started** with the model and effort menu (built, not committed). Still waiting for a check on
+Windows, which comes before more phase 2.
 
 ## Progress log
 
-Phase 1 merged into `main` (PR #1) and shipped in v2.1.2. Everything since, up to 2026-11-28, ships
-in v2.2.0.
+Phase 1 merged into `main` (PR #1) and shipped in v2.1.2. Everything up to 2026-11-28's sessions
+and conversation work ships in v2.2.0. The model and effort menu below is after it, so not in a
+release yet.
 
 | Date | Done |
 | --- | --- |
@@ -20,19 +22,27 @@ in v2.2.0.
 | 2026-11-26 | Code mode in the sidebar: a Hub / Code switch at the top of the sidebar replaces the Code page's own session list, search moved to the middle of the window strip, and a glowing accent dot on the Code tab shows a session waiting for you. See "Sidebar modes". |
 | 2026-11-28 | Sessions listed as the Claude app lists them: read from its own session list, so its archived ones stay out and the CLI's don't show. Projects are found from those sessions. Archive (keeps Claude Code's file) or Delete (removes it) per session or per project, rename in place, folding project rows, and a new session you leave without writing in is dropped. Settings > Chats: conversation width for chats and Code. |
 | 2026-11-28 | The conversation drawn with shadcn AI Elements (Conversation, Message, Response/Streamdown, Tool, CodeBlock, Confirmation, Shimmer). Back-to-back tool calls fold into one row ("Edited 3 files, ran 2 commands"), paths show relative to the project, MCP tools get plain names. Your messages use the Telegram chat's grey bubble. Ctrl+= / Ctrl+- zoom, shared with Telegram chats. The notes above the composer about where a session started are gone. See "Conversation UI". |
+| 2026-11-28 | Phase 2 started: model and effort menu at the far right of the composer's options row. Models from a list, effort on a five-step slider (Low to Max) with its own colours and animation; the pick is sent as `--model` / `--effort` with the next message, and shows what the saved conversation last ran on. See "Model and effort". |
 
 ### Where to pick up
 
-1. **Windows check** (list under "To check on Windows" below). Before it, on the PC: pull,
-   `npm install` (new packages: `ai`, `streamdown`, `@streamdown/code`, `shiki`,
-   `use-stick-to-bottom`), and `claude update`, since 2.1.299 may lack options Relay uses. Fix
-   whatever it turns up first. Also try the Hub / Code switch there: dragging the window either
-   side of the search field, and Ctrl+Tab through Code.
-2. **Restyle the AI Elements** to Relay's rules, as was done for `ui/`: tool rows and code blocks
+We're at the end of phase 1 and the start of phase 2: the model menu is the first phase 2 piece, built
+early. Don't add more phase 2 until the Windows check has passed.
+
+1. **Commit the model and effort menu** (uncommitted: `src/agent/model-pick.ts`,
+   `provider-icon.tsx`, `ui/slider.tsx`, the Rust `--model` / `--effort` changes, and the menu in
+   `components/code/conversation.tsx`). Run `cd src-tauri && cargo test agent::` first: the Rust
+   side hasn't been run since the change.
+2. **Windows check** (list under "To check on Windows" below, with the model menu added). Before
+   it, on the PC: pull, `npm install` (new packages: `ai`, `streamdown`, `@streamdown/code`,
+   `shiki`, `use-stick-to-bottom`), and `claude update`, since 2.1.299 may lack options Relay uses
+   (`--effort` in particular). Fix whatever it turns up first. Also try the Hub / Code switch there:
+   dragging the window either side of the search field, and Ctrl+Tab through Code.
+3. **Restyle the AI Elements** to Relay's rules, as was done for `ui/`: tool rows and code blocks
    first (card surface, 10px / 7px radii, the status colours on tokens), then one code theme for
    `CodeBlock` and Streamdown, then Streamdown's lists and tables.
-3. **Then phase 2:** usage meter, "Always allow" on approvals, model menu and slash-command picker,
-   subagent activity in the Agent card.
+4. **Then the rest of phase 2**, in this order: usage meter (it's the phase's "done when"), "Always
+   allow" on approvals, slash-command picker, subagent activity in the Agent card.
 4. **Open questions to settle on Windows:**
    - Does the Claude app write `"entrypoint"` containing "desktop"? If not, its conversations
      are labeled "Claude Code" instead of "Claude app" (`scan_transcript` in
@@ -276,8 +286,43 @@ shadcn components in `ui/`, so ours to change. Never re-add them with `--overwri
   Telegram chats (`src/telegram/zoom.ts`).
 - **Packages:** `ai` (types only), `streamdown`, `@streamdown/code`, `shiki`, `use-stick-to-bottom`.
 
+### Model and effort
+
+A button at the far right of the composer's options row (the model's icon, its name, the effort)
+opens a floating menu in the right-click menus' glass: the models scrolling above an effort slider.
+
+- **State** (`src/agent/model-pick.ts`). Each session shows what its saved file says its latest
+  reply ran on (`message.model` and `effort` on the last non-subagent, non-synthetic assistant
+  line, read by `scan_transcript`), so a turn made in the Claude app or the CLI shows here too. A
+  pick made here wins only until the file says something different. The last pick made anywhere
+  (in `localStorage`) is where a session with no history starts.
+- **Sent with the next message** as `--model <id>` and `--effort <level>`. Claude Code reads both
+  only as it starts, so `ensure_live` restarts an *idle* process whose model or effort differs and
+  resumes the conversation (about 2 seconds). A running turn is never restarted. "Default" and an
+  unset effort send no flag.
+- **Models** are a fixed list (Default, Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 4.5, Sonnet
+  4.5, Haiku 4.5). A model the file names that isn't in the list shows, checked, after Default.
+  The list should come from the `initialize` reply later (phase 2 slash commands use the same).
+  Icons come from `provider-icon.tsx`; only Anthropic's until Codex (phase 6).
+- **Effort slider** (`src/components/ui/slider.tsx`, on Radix):
+  - Five steps, Low to Max, a tick at each. Low is plain grey. Medium, High, Extra High and Max
+    (teal, blue, indigo, purple; `--effort-*` in `styles.css`, brighter in dark mode) fill the track
+    up to the thumb with a canvas mosaic of 4px rounded squares: faint at the tail, brighter toward
+    the thumb, each twinkling on its own. The mosaic grows out of the thumb when the menu opens or
+    the slider leaves Low, follows the thumb as it moves and rolls back into it at Low.
+  - The thumb glides between steps; the effort's name rolls up or down with a blur. Reduced motion
+    turns the glides, the roll and the twinkle off.
+  - Effort, Faster and Smarter sit on the slider's own edges, not the model rows' text inset.
+- **The model list** fades out at whichever edge has more beyond it (`fade-scroll` in
+  `styles.css`, a mask driven by the list's scroll timeline) instead of being cut off.
+- **Open:** Claude Code's accepted `--effort` values and which models offer which levels aren't
+  checked (the slider always shows all five); the CLI on the PC (2.1.299) may not know `--effort`.
+
 ### To check on Windows
 
+0. The model menu: opens above the button, picking a model and an effort and sending shows the
+   next reply on them (the button shows what the latest reply in the file ran on afterwards), and
+   an idle session picks up the change without losing the conversation.
 1. The Code page finds `claude` (the version shows top right).
 2. No console window flashes when a session starts.
 3. Send, approve, answer a question, approve a plan, Stop.
@@ -296,7 +341,8 @@ shadcn components in `ui/`, so ours to change. Never re-add them with `--overwri
 - **Usage meter** on the Code page: session (5-hour) and weekly bars with reset times, from
   `get_usage` at start and `rate_limit_event` after each turn.
 - **"Always allow"** on approval cards, using the CLI's `permission_suggestions`.
-- **Model menu and slash-command picker** from the `initialize` reply.
+- **Slash-command picker** from the `initialize` reply. (The **model menu** is done, see "Model and
+  effort"; it should read the model list from the same reply.)
 - **Subagent activity** shown inside the parent tool card.
 
 Done when: I can see my Claude limits in Relay without opening Claude.

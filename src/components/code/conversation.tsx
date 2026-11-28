@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   IconCheck,
+  IconChevronDown,
   IconDots,
   IconListCheck,
   IconPencil,
@@ -8,6 +9,7 @@ import {
   IconShieldCheck,
   IconArchive,
 } from "@tabler/icons-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import { ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
@@ -22,11 +24,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InputGroupTextarea } from "@/components/ui/input-group";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Slider } from "@/components/ui/slider";
+import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
+import { ProviderIcon } from "@/agent/provider-icon";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useChatWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { deleteSession, loadItems, setMode, useAgent } from "@/agent/store";
+import { EFFORTS, MODELS, modelFor, pickFor, setSessionPick, usePickVersion } from "@/agent/model-pick";
 import type { AgentMode, AgentProject, AgentSession } from "@/agent/types";
 import { ItemList } from "./items";
 import {
@@ -82,6 +89,115 @@ function ModeMenu({ session }: { session: AgentSession }) {
   );
 }
 
+/** Low stays grey; Medium to Max run teal, blue, indigo, purple (see --effort-* in styles.css). */
+const EFFORT_TINT: (string | undefined)[] = [
+  undefined,
+  "var(--effort-teal)",
+  "var(--effort-blue)",
+  "var(--effort-indigo)",
+  "var(--effort-purple)",
+];
+
+/** The effort's name, rolling up when the slider goes higher and down when it goes lower. */
+function EffortLabel({ level }: { level: number }) {
+  const reduce = useReducedMotion();
+  const was = useRef(level);
+  const dir = level >= was.current ? 1 : -1;
+  useEffect(() => {
+    was.current = level;
+  }, [level]);
+  const roll = reduce ? 0 : 1;
+  return (
+    <span className="relative inline-flex overflow-hidden">
+      <AnimatePresence mode="popLayout" initial={false} custom={dir}>
+        <motion.span
+          key={level}
+          custom={dir}
+          variants={{
+            in: (d: number) => ({ opacity: 0, y: 10 * roll * d, filter: `blur(${3 * roll}px)` }),
+            show: { opacity: 1, y: 0, filter: "blur(0px)" },
+            out: (d: number) => ({ opacity: 0, y: -10 * roll * d, filter: `blur(${3 * roll}px)` }),
+          }}
+          initial="in"
+          animate="show"
+          exit="out"
+          transition={{ type: "spring", duration: 0.35, bounce: 0.1 }}
+          className="font-medium text-foreground"
+          style={{ color: EFFORT_TINT[level] }}
+        >
+          {EFFORTS[level].label}
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
+/**
+ * The model and effort for what you send next, at the far right of the options row. One pick for
+ * every session (see model-pick.ts). It floats as the right-click menus do: their glass, rows and
+ * sliding hover pill, with the models scrolling (no bar) above the effort slider.
+ */
+function ModelMenu({ session }: { session: AgentSession }) {
+  usePickVersion();
+  const { model, effort } = pickFor(session);
+  const current = modelFor(model);
+  // A model the saved file names that isn't in the list still shows, checked, after Default.
+  const models = MODELS.some((m) => m.id === model) ? MODELS : [MODELS[0], current, ...MODELS.slice(1)];
+  const level = Math.max(0, EFFORTS.findIndex((e) => e.id === (effort ?? "medium")));
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="outline" size="sm" className="ml-auto text-muted-foreground" aria-label="Model and effort">
+          <ProviderIcon provider={current.provider} />
+          {current.label}
+          <span className="text-muted-foreground/60">{EFFORTS[level].label}</span>
+          <IconChevronDown />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="end" className="w-64 gap-0 p-2">
+        <div className="relative isolate flex max-h-60 flex-col gap-1 overflow-y-auto no-scrollbar fade-scroll" role="listbox" aria-label="Model">
+          <SidebarHoverPill rows='[data-slot="model-option"]' className="menu-hover-pill" />
+          {models.map((m) => (
+            <button
+              key={m.id || "default"}
+              type="button"
+              role="option"
+              aria-selected={m.id === model}
+              data-slot="model-option"
+              onClick={() => setSessionPick(session, { model: m.id })}
+              className="relative flex w-full shrink-0 cursor-default items-center gap-2.5 rounded-md corner-smooth py-1.5 pr-8 pl-2.5 text-left text-sm outline-hidden select-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <ProviderIcon provider={m.provider} className="size-4.5 shrink-0" />
+              {m.label}
+              {m.id === model && <IconCheck className="absolute right-2 size-4.5 shrink-0" />}
+            </button>
+          ))}
+        </div>
+        <div className="menu-divider -mx-2 my-2" />
+        {/* Effort, Faster and Smarter sit on the slider's own edges, not the menu rows' text inset. */}
+        <div className="flex items-baseline gap-1.5 text-sm">
+          <span className="text-muted-foreground">Effort</span>
+          <EffortLabel level={level} />
+        </div>
+        <div className="mt-2 flex justify-between text-xs text-muted-foreground" aria-hidden>
+          <span>Faster</span>
+          <span>Smarter</span>
+        </div>
+        <Slider
+          className="mt-1.5"
+          min={0}
+          max={EFFORTS.length - 1}
+          value={level}
+          tint={EFFORT_TINT[level]}
+          squares={level > 0}
+          onValueChange={(i) => setSessionPick(session, { effort: EFFORTS[i].id })}
+          aria-label="Effort"
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /**
  * The chat's writing box, for a session: the same tray, field and send button, floating over the
  * conversation's end at the same width. Permissions sit where the chat has Attach and Stickers, and
@@ -98,7 +214,8 @@ function Composer({ session, boxRef }: { session: AgentSession; boxRef: React.Re
     if (!t || session.running || sending) return;
     setSending(true);
     try {
-      await api.agent.send(session.id, t);
+      const { model, effort } = pickFor(session);
+      await api.agent.send(session.id, t, model, effort);
       setText("");
     } catch (e) {
       toast.error(errorText(e));
@@ -139,6 +256,7 @@ function Composer({ session, boxRef }: { session: AgentSession; boxRef: React.Re
         </ComposerField>
         <ComposerOptions>
           <ModeMenu session={session} />
+          <ModelMenu session={session} />
         </ComposerOptions>
       </ComposerTray>
     </div>

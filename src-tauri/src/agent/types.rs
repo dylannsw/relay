@@ -58,7 +58,11 @@ pub struct Session {
     pub plan: bool,
     /// Claude has created this session, so the next start resumes it rather than starting fresh.
     pub started: bool,
+    /// The model of its latest reply, read from Claude Code's saved file (so a turn in the Claude app
+    /// or the CLI shows here), else the one its process reported.
     pub model: Option<String>,
+    /// Not stored: the reasoning effort of its latest reply, read from the same file.
+    pub effort: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     /// Not stored: a Claude process is running for this session right now.

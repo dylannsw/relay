@@ -87,6 +87,9 @@ struct Extras {
 struct Live {
     generation: u64,
     pid: u32,
+    /// What this process was started with, so a different pick restarts it.
+    model: Option<String>,
+    effort: Option<String>,
     /// Lines for Claude's stdin. Taking it closes stdin, which ends the session cleanly.
     tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
     adapter: Mutex<Adapter>,
@@ -245,6 +248,12 @@ impl Agent {
                 s.title = info.title;
             }
             s.updated_at = s.updated_at.max(updated);
+            // The file is what every app writes to, so its latest reply says what the conversation
+            // is running on now, even if the last turn was in the Claude app or the CLI.
+            if info.model.is_some() {
+                s.model = info.model;
+            }
+            s.effort = info.effort;
             if s.from_claude {
                 s.origin = Some(info.origin);
             }
@@ -319,10 +328,17 @@ impl Agent {
             .ok_or_else(|| msg("Claude isn't running for this session. Send a message to start it again."))
     }
 
-    /// The session's process, started (or resumed) if it isn't running.
-    fn ensure_live(self: &Arc<Self>, id: &str) -> Result<Arc<Live>> {
+    /// The session's process, started (or resumed) if it isn't running, with the model and reasoning
+    /// effort picked under the composer. An idle process started with others is replaced: Claude
+    /// Code reads both only as it starts, and resuming picks the conversation up again.
+    fn ensure_live(self: &Arc<Self>, id: &str, model: Option<String>, effort: Option<String>) -> Result<Arc<Live>> {
+        let (model, effort) = (model.filter(|m| !m.is_empty()), effort.filter(|e| !e.is_empty()));
         if let Some(live) = self.live_for(id) {
-            return Ok(live);
+            let idle = !live.running.load(Ordering::SeqCst) && !live.adapter.lock().unwrap().has_pending();
+            if !idle || (live.model == model && live.effort == effort) {
+                return Ok(live);
+            }
+            self.stop_session_process(id);
         }
         let session = self.db(|c| store::session(c, id))?;
         let project = self.db(|c| store::project(c, &session.project_id))?;
@@ -337,7 +353,7 @@ impl Agent {
         let runtime = tauri::async_runtime::handle();
         let _guard = runtime.inner().enter();
         let mut cmd = tokio::process::Command::new(&cli);
-        cmd.args(claude::args(&session.id, session.started, session.mode, session.plan))
+        cmd.args(claude::args(&session.id, session.started, session.mode, session.plan, model.as_deref(), effort.as_deref()))
             .current_dir(&project.path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -354,6 +370,8 @@ impl Agent {
         let live = Arc::new(Live {
             generation: self.generations.fetch_add(1, Ordering::SeqCst),
             pid: child.id().unwrap_or(0),
+            model,
+            effort,
             tx: Mutex::new(Some(tx)),
             adapter: Mutex::new(Adapter::new(&session.id)),
             running: AtomicBool::new(false),
@@ -638,6 +656,7 @@ impl Agent {
                 plan: false,
                 started: true,
                 model: None,
+                effort: None,
                 created_at: d.updated_at,
                 updated_at: d.updated_at,
                 from_claude: true,
@@ -705,6 +724,7 @@ impl Agent {
             plan: false,
             started: true,
             model: None,
+            effort: None,
             created_at: updated,
             updated_at: updated,
             from_claude: true,
@@ -720,13 +740,13 @@ impl Agent {
     }
 
     /// Sends a message, starting (or resuming) the session's process if needed.
-    pub fn send(self: &Arc<Self>, session_id: &str, text: &str) -> Result<()> {
+    pub fn send(self: &Arc<Self>, session_id: &str, text: &str, model: Option<String>, effort: Option<String>) -> Result<()> {
         let text = text.trim().to_string();
         if text.is_empty() {
             return Ok(());
         }
         self.adopt(session_id)?;
-        let live = self.ensure_live(session_id)?;
+        let live = self.ensure_live(session_id, model, effort)?;
         if live.running.load(Ordering::SeqCst) {
             return Err(msg("Claude is still working. Stop it first, or wait for it to finish."));
         }
@@ -931,6 +951,7 @@ pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bo
         plan,
         started: false,
         model: None,
+        effort: None,
         created_at: now,
         updated_at: now,
         live: false,
@@ -955,8 +976,8 @@ pub async fn agent_items(agent: Ag<'_>, session_id: String) -> Result<Vec<Item>>
 }
 
 #[tauri::command]
-pub fn agent_send(agent: Ag<'_>, session_id: String, text: String) -> Result<()> {
-    agent.inner().send(&session_id, &text)
+pub fn agent_send(agent: Ag<'_>, session_id: String, text: String, model: Option<String>, effort: Option<String>) -> Result<()> {
+    agent.inner().send(&session_id, &text, model, effort)
 }
 
 #[tauri::command]
@@ -1184,12 +1205,12 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project)).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0,
             from_claude: false, renamed: false, hidden: false, external: false, origin: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();
 
-        agent.send(&s.id, "Reply with just the word: pineapple").unwrap();
+        agent.send(&s.id, "Reply with just the word: pineapple", None, None).unwrap();
         let after = wait_until(&agent, &s.id, "first reply", |x| !x.running);
         assert!(after.started && after.live, "{after:?}");
         assert_eq!(after.title, "Reply with just the word: pineapple");
@@ -1198,13 +1219,13 @@ mod tests {
         // The process ends (as after 2 idle minutes or a Relay restart); the next message resumes.
         agent.shutdown();
         wait_until(&agent, &s.id, "process to end", |x| !x.live);
-        agent.send(&s.id, "Which word did I ask you to reply with? Reply with just that word.").unwrap();
+        agent.send(&s.id, "Which word did I ask you to reply with? Reply with just that word.", None, None).unwrap();
         wait_until(&agent, &s.id, "resumed reply", |x| !x.running);
         let all = texts(&agent, &s.id).to_lowercase();
         assert_eq!(all.matches("pineapple").count(), 2, "{all}");
 
         // An approval through the manager.
-        agent.send(&s.id, "Use the Bash tool to run exactly: echo hi > hi.txt   Then reply with just: done").unwrap();
+        agent.send(&s.id, "Use the Bash tool to run exactly: echo hi > hi.txt   Then reply with just: done", None, None).unwrap();
         wait_until(&agent, &s.id, "approval request", |x| x.waiting > 0);
         let request = agent.items(&s.id).unwrap().into_iter().find_map(|i| match i.body {
             ItemBody::Tool { approval: Some(a), .. } if a.state == types::ApprovalState::Pending => Some(a.request_id),
@@ -1245,7 +1266,7 @@ mod tests {
         assert!(!listed.iter().any(|x| x.id == s.id && x.external), "Relay's own session isn't listed twice");
         let history = agent.items(&outside).unwrap();
         assert!(history.iter().any(|i| matches!(&i.body, ItemBody::Text { text, .. } if text.to_lowercase().contains("mango"))));
-        agent.send(&outside, "Which fruit did I ask you to say? Reply with just that word.").unwrap();
+        agent.send(&outside, "Which fruit did I ask you to say? Reply with just that word.", None, None).unwrap();
         wait_until(&agent, &outside, "reply in the adopted conversation", |x| !x.running);
         let adopted = agent.db(|c| store::session(c, &outside)).unwrap();
         assert!(adopted.from_claude);

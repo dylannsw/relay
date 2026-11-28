@@ -113,6 +113,7 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         plan: r.get(4)?,
         started: r.get(5)?,
         model: r.get(6)?,
+        effort: None,
         created_at: r.get(7)?,
         updated_at: r.get(8)?,
         from_claude: r.get(9)?,

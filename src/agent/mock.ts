@@ -13,7 +13,7 @@ const projects: AgentProject[] = [
 ];
 
 const session = (id: string, projectId: string, title: string, ago: number, extra: Partial<AgentSession> = {}): AgentSession => ({
-  id, projectId, title, mode: "supervised", plan: false, started: true, model: "claude-opus-5-5",
+  id, projectId, title, mode: "supervised", plan: false, started: true, model: "claude-opus-5-5", effort: "high",
   createdAt: now - ago - 10 * min, updatedAt: now - ago, live: false, running: false, waiting: 0,
   fromClaude: false, external: false, origin: null, ...extra,
 });
@@ -23,7 +23,7 @@ const sessions: AgentSession[] = [
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
   session("s3", "p2", "Pick an accent colour for the sidebar", 50 * min, { live: true, waiting: 1, mode: "acceptEdits" }),
   session("s4", "p1", "Plan worktree support", 3 * 60 * min, { live: true, waiting: 1, plan: true }),
-  session("s5", "p1", "Bookmark video player controls", 26 * 60 * min, { fromClaude: true, external: true, origin: "Claude app", model: null }),
+  session("s5", "p1", "Bookmark video player controls", 26 * 60 * min, { fromClaude: true, external: true, origin: "Claude app", model: null, effort: null }),
 ];
 
 let seq = 0;
@@ -154,7 +154,7 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       return delay(sessions.map((s) => ({ ...s }))) as Promise<T>;
     case "agent_new_session": {
       const s = session(`s${sessions.length + 1}-${Date.now()}`, args.projectId as string, "", 0, {
-        started: false, mode: args.mode as AgentMode, plan: Boolean(args.plan), model: null,
+        started: false, mode: args.mode as AgentMode, plan: Boolean(args.plan), model: null, effort: null,
       });
       sessions.unshift(s);
       items[s.id] = [];

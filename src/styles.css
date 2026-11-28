@@ -588,6 +588,31 @@
   animation: column-fade linear both;
   animation-timeline: scroll(self);
 }
+/* A scrolling list that fades out at whichever edge has more beyond it, instead of being cut off
+   (the model list). Like the columns above it follows the list's own scroll: each fade grows in
+   over the first stretch of scrolling away from that end, and nothing shows when it doesn't scroll.
+   A mask changes no layout, so padding and position stay as they were. */
+@property --fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes scroll-edge-fade {
+  0% { --fade-top: 0px; --fade-bottom: 24px; }
+  15% { --fade-top: 24px; }
+  85% { --fade-bottom: 24px; }
+  100% { --fade-top: 24px; --fade-bottom: 0px; }
+}
+.fade-scroll {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+  animation: scroll-edge-fade linear both;
+  animation-timeline: scroll(self);
+}
 
 /* Home's add-task glow (src/components/home/shockwave.tsx). While it runs, it gives each marked
    element its light as `--halo-glint`, and the element's lines catch it:
@@ -699,6 +724,38 @@
 @media (prefers-reduced-motion: reduce) {
   .waiting-dot {
     animation: none;
+  }
+}
+/* The effort slider (ui/slider.tsx): the thumb and its fill glide between steps and the step
+   ticks fade. The glide waits for data-ready so the thumb doesn't slide in when the menu opens.
+   The tints are the colours of the efforts above Low, walking back from Max's purple through
+   indigo and blue to teal; Low stays grey. */
+:root {
+  --effort-teal: #0d9488;
+  --effort-blue: #2b8ae6;
+  --effort-indigo: #4a4fdc;
+  --effort-purple: #8e4fd6;
+}
+.dark {
+  --effort-teal: #2dd4bf;
+  --effort-blue: #60a5fa;
+  --effort-indigo: #818cf8;
+  --effort-purple: #b78bfa;
+}
+.slider-tick {
+  transition: opacity 250ms var(--ease-out-soft), background-color 250ms var(--ease-out-soft);
+}
+[data-slot="slider"][data-ready] > span:has(> [data-slot="slider-thumb"]) {
+  transition: left 240ms var(--ease-out-soft);
+}
+[data-slot="slider"][data-ready] [data-slot="slider-range"] {
+  transition: right 240ms var(--ease-out-soft), background-color 250ms var(--ease-out-soft);
+}
+@media (prefers-reduced-motion: reduce) {
+  .slider-tick,
+  [data-slot="slider"] > span:has(> [data-slot="slider-thumb"]),
+  [data-slot="slider"] [data-slot="slider-range"] {
+    transition: none !important;
   }
 }
 /* While a card is dragged the pointer is a grabbing hand everywhere and nothing gets selected. */

@@ -19,7 +19,9 @@ export interface AgentSession {
   /** Plan mode: Claude only reads and plans until you approve its plan. */
   plan: boolean;
   started: boolean;
+  /** What its latest reply ran on, from Claude Code's saved file, so a turn in the Claude app shows here. */
   model: string | null;
+  effort: string | null;
   createdAt: number;
   updatedAt: number;
   /** A Claude process is running for it. */
