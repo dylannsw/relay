@@ -8,7 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
+    "preapp": "node scripts/check-rust-cache.mjs",
     "app": "tauri dev",
+    "clean:rust": "cargo clean --manifest-path src-tauri/Cargo.toml",
     "package": "node scripts/package.mjs",
     "sync:tick": "node scripts/sync-tick.mjs"
   },

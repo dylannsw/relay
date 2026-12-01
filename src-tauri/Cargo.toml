@@ -57,3 +57,11 @@ lto = true
 opt-level = "s"
 strip = true
 panic = "abort"
+
+# Dev builds: keep only file/line info for our own code and no debug info for
+# dependencies. This shrinks src-tauri/target a lot; release builds are unaffected.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
