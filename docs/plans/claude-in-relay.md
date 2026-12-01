@@ -2,8 +2,8 @@
 
 Status: phase 1 built, history read from Claude Code's files, Code mode in the sidebar, sessions
 listed as the Claude app lists them, the conversation drawn with AI Elements. **Phase 2 has
-started** with the model and effort menu (built, not committed). Still waiting for a check on
-Windows, which comes before more phase 2.
+started**: the model and effort menu shipped in v2.3.0, and a first pass of the AI Elements
+restyle is in. Next: tidy the restyle, then the usage meter.
 
 ## Progress log
 
@@ -23,25 +23,21 @@ release yet.
 | 2026-11-28 | Sessions listed as the Claude app lists them: read from its own session list, so its archived ones stay out and the CLI's don't show. Projects are found from those sessions. Archive (keeps Claude Code's file) or Delete (removes it) per session or per project, rename in place, folding project rows, and a new session you leave without writing in is dropped. Settings > Chats: conversation width for chats and Code. |
 | 2026-11-28 | The conversation drawn with shadcn AI Elements (Conversation, Message, Response/Streamdown, Tool, CodeBlock, Confirmation, Shimmer). Back-to-back tool calls fold into one row ("Edited 3 files, ran 2 commands"), paths show relative to the project, MCP tools get plain names. Your messages use the Telegram chat's grey bubble. Ctrl+= / Ctrl+- zoom, shared with Telegram chats. The notes above the composer about where a session started are gone. See "Conversation UI". |
 | 2026-11-28 | Phase 2 started: model and effort menu at the far right of the composer's options row. Models from a list, effort on a five-step slider (Low to Max) with its own colours and animation; the pick is sent as `--model` / `--effort` with the next message, and shows what the saved conversation last ran on. See "Model and effort". |
+| 2026-12-01 | Restyle, first pass: the conversation moved to shadcn's new AI Elements (Trace lines for tools and thinking, Chain of Thought groups, inline diffs, Item cards for approvals, Questionnaire for questions, one Code Block for all code). Works, but needs tidying. See "Where to pick up". |
 
 ### Where to pick up
 
-We're at the end of phase 1 and the start of phase 2: the model menu is the first phase 2 piece, built
-early. Don't add more phase 2 until the Windows check has passed.
+Phase 2 is under way. The model and effort menu shipped in v2.3.0. Relay has been running fine on
+Windows since, so the Windows check is done; anything it turns up later gets fixed as it comes.
 
-1. **Commit the model and effort menu** (uncommitted: `src/agent/model-pick.ts`,
-   `provider-icon.tsx`, `ui/slider.tsx`, the Rust `--model` / `--effort` changes, and the menu in
-   `components/code/conversation.tsx`). Run `cd src-tauri && cargo test agent::` first: the Rust
-   side hasn't been run since the change.
-2. **Windows check** (list under "To check on Windows" below, with the model menu added). Before
-   it, on the PC: pull, `npm install` (new packages: `ai`, `streamdown`, `@streamdown/code`,
-   `shiki`, `use-stick-to-bottom`), and `claude update`, since 2.1.299 may lack options Relay uses
-   (`--effort` in particular). Fix whatever it turns up first. Also try the Hub / Code switch there:
-   dragging the window either side of the search field, and Ctrl+Tab through Code.
-3. **Restyle: built, check it in the app.** The conversation moved to shadcn's new AI Elements
-   (ui.shadcn.com/docs/ai-elements), built on Trace. Decisions:
-   - Tool calls are Trace lines ("Ran npm test"), not cards; a run of them folds into one summary
-     line (Chain of Thought). Edits open inline to a tinted diff with "+3 −1" on the line.
+1. **Tidy the restyle.** A first pass is built and works, but on a first look in the app it reads
+   as messy and hard to follow. Start the next session by listing the two or three things that
+   bother most (too many styles, lines vs. cards, spacing) and fix those first. Check them in
+   `npm run dev`, session **Styling sample: every element** (`src/agent/mock.ts`); sending a
+   message there streams thinking, a command and a reply. What the first pass decided:
+   - The conversation moved to shadcn's new AI Elements (ui.shadcn.com/docs/ai-elements), built
+     on Trace. Tool calls are Trace lines ("Ran npm test"), not cards; a run of them folds into one
+     summary line (Chain of Thought). Edits open inline to a tinted diff with "+3 −1" on the line.
    - Approvals, questions and plans are an outlined Item with an amber icon, buttons and note the
      same height. Questions use Questionnaire, one at a time (`@shadcn/react`).
    - One Code Block (`ui/code-block.tsx`, shiki via `lib/highlighter.tsx`, GitHub light and dark
@@ -49,11 +45,25 @@ early. Don't add more phase 2 until the Windows check has passed.
    - Thinking shows as Reasoning ("Thinking", then "Thought for 4s"). The frontend has a
      `thinking` item; the Rust side doesn't send it yet. First check what the CLI sends for
      thinking on the PC, then add it to `claude.rs`.
-   - The aicss.dev diff, code block and thinking components were the visual reference only.
-   See the **Styling sample: every element** session in `npm run dev`; sending a message there
-   streams thinking, a command and a reply.
-4. **Then the rest of phase 2**, in this order: usage meter (it's the phase's "done when"), "Always
-   allow" on approvals, slash-command picker, subagent activity in the Agent card.
+
+   Where each piece came from:
+
+   | Reference | Used for |
+   | --- | --- |
+   | shadcn Trace | Every step as a line: icon, sentence, running shimmer, red on error, opens for detail |
+   | shadcn Tool (pattern) | "Running / Ran / Failed to / Didn't" wording per state |
+   | shadcn Chain of Thought (pattern) | The summary line over a run of tool calls |
+   | shadcn Reasoning (pattern) | The thinking line |
+   | shadcn Confirmation → Item | Approval, question and plan cards |
+   | shadcn Questionnaire | The question card |
+   | shadcn Code Block | Tool output, diffs, code in replies |
+   | aicss.dev File Diff, Code Block, Thinking + Reasoning | Look only (they're demos with fixed data): tinted diff rows and +N −M, language label and Copy, shimmer then fold |
+2. **Usage meter** (the phase's "done when"). Three placements were mocked up behind
+   `?usage=composer|header|sidebar` (`components/code/usage-meter-mock.tsx`, temporary). The
+   suggested one is the composer's options row, left of the model menu, with a popover for both
+   limits and their reset times. Delete the mockups once one is picked.
+3. **Then the rest of phase 2**: "Always allow" on approvals, slash-command picker, subagent
+   activity in the Agent card.
 4. **Open questions to settle on Windows:**
    - Does the Claude app write `"entrypoint"` containing "desktop"? If not, its conversations
      are labeled "Claude Code" instead of "Claude app" (`scan_transcript` in
