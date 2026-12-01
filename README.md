@@ -57,6 +57,10 @@ npm run app        # launch the desktop app (the UI reloads as you edit)
 npm run dev        # the UI alone in a browser, with sample data
 ```
 
+Rust keeps a build cache in `src-tauri/target` that it never cleans up. `npm run app` warns when it
+passes 15 GB; `npm run clean:rust` clears it (the next build then takes a few extra minutes). It also
+deletes any installer built there, so copy one out first if you need it.
+
 Relay signs in through **your own** Google and Microsoft app registrations; none are included
 here. **[docs/SETUP.md](docs/SETUP.md)** walks through creating them and pasting their IDs into
 Settings → Connections.
