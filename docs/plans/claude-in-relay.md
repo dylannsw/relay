@@ -38,9 +38,20 @@ early. Don't add more phase 2 until the Windows check has passed.
    `shiki`, `use-stick-to-bottom`), and `claude update`, since 2.1.299 may lack options Relay uses
    (`--effort` in particular). Fix whatever it turns up first. Also try the Hub / Code switch there:
    dragging the window either side of the search field, and Ctrl+Tab through Code.
-3. **Restyle the AI Elements** to Relay's rules, as was done for `ui/`: tool rows and code blocks
-   first (card surface, 10px / 7px radii, the status colours on tokens), then one code theme for
-   `CodeBlock` and Streamdown, then Streamdown's lists and tables.
+3. **Restyle: built, check it in the app.** The conversation moved to shadcn's new AI Elements
+   (ui.shadcn.com/docs/ai-elements), built on Trace. Decisions:
+   - Tool calls are Trace lines ("Ran npm test"), not cards; a run of them folds into one summary
+     line (Chain of Thought). Edits open inline to a tinted diff with "+3 −1" on the line.
+   - Approvals, questions and plans are an outlined Item with an amber icon, buttons and note the
+     same height. Questions use Questionnaire, one at a time (`@shadcn/react`).
+   - One Code Block (`ui/code-block.tsx`, shiki via `lib/highlighter.tsx`, GitHub light and dark
+     for now) for tool output and Streamdown's fenced code. Tables have one frame, Copy on hover.
+   - Thinking shows as Reasoning ("Thinking", then "Thought for 4s"). The frontend has a
+     `thinking` item; the Rust side doesn't send it yet. First check what the CLI sends for
+     thinking on the PC, then add it to `claude.rs`.
+   - The aicss.dev diff, code block and thinking components were the visual reference only.
+   See the **Styling sample: every element** session in `npm run dev`; sending a message there
+   streams thinking, a command and a reply.
 4. **Then the rest of phase 2**, in this order: usage meter (it's the phase's "done when"), "Always
    allow" on approvals, slash-command picker, subagent activity in the Agent card.
 4. **Open questions to settle on Windows:**

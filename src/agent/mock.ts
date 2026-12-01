@@ -19,6 +19,7 @@ const session = (id: string, projectId: string, title: string, ago: number, extr
 });
 
 const sessions: AgentSession[] = [
+  session("s6", "p1", "Styling sample: every element", 1 * min, { live: true, waiting: 3 }),
   session("s1", "p1", "Add an unread count to the Chats tab", 4 * min),
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
   session("s3", "p2", "Pick an accent colour for the sidebar", 50 * min, { live: true, waiting: 1, mode: "acceptEdits" }),
@@ -32,7 +33,114 @@ const item = (sessionId: string, body: Record<string, unknown>, id = `i${++seq}`
 const tool = (sessionId: string, name: string, input: Record<string, unknown>, summary: string, output: string | null, approval: Record<string, unknown> | null = null) =>
   item(sessionId, { kind: "tool", name, input, summary, output, isError: false, approval });
 
+
+const ok = { requestId: "r-ok", state: "allowed", answers: null, message: null };
+
+/** Every element the Code page draws, for checking the restyle in one place. */
+function styleSample(): AgentItem[] {
+  const s = "s6";
+  const t = (name: string, input: Record<string, unknown>, summary: string, output: string | null, extra: Record<string, unknown> = {}) =>
+    item(s, { kind: "tool", name, input, summary, output, isError: false, approval: null, ...extra });
+  return [
+    item(s, { kind: "user", text: "Show me every element the Code page can draw, so I can check the restyle." }),
+    item(s, {
+      kind: "thinking", streaming: false, durationMs: 6_400,
+      text: "The user wants a tour of every element. I'll start with a few reads and searches so there's a **tool group**, then an edit with a diff, a failing command, a reply with every kind of Markdown, and finally the things that wait for an answer.\n\nOrder matters less than coverage, so I'll keep each step short.",
+    }),
+    item(s, { kind: "text", streaming: false, text: "I'll look around the project first." }),
+    t("Grep", { pattern: "SidebarMenuBadge" }, "SidebarMenuBadge", "src/components/app-sidebar.tsx:327\nsrc/components/ui/sidebar.tsx:612"),
+    t("Read", { file_path: "src/components/app-sidebar.tsx" }, "src/components/app-sidebar.tsx", "(412 lines)"),
+    t("Glob", { pattern: "src/**/*.test.ts" }, "src/**/*.test.ts", "src/agent/store.test.ts\nsrc/lib/dates.test.ts"),
+    t("WebFetch", { url: "https://ui.shadcn.com/docs/components/radix/trace", prompt: "What does Trace do?" }, "ui.shadcn.com/docs/components/radix/trace", "Trace is a list of lines. Each line has an icon, a title, and an optional description and status."),
+    item(s, { kind: "text", streaming: false, text: "Adding the badge:" }),
+    t("Edit", {
+      file_path: "src/components/app-sidebar.tsx",
+      old_string: "<SidebarMenuButton onClick={() => go(\"chats\")}>\n  <IconMessage />\n  <span>All chats</span>\n</SidebarMenuButton>",
+      new_string: "<SidebarMenuButton onClick={() => go(\"chats\")}>\n  <IconMessage />\n  <span>All chats</span>\n  {allUnread > 0 && <SidebarMenuBadge>{allUnread}</SidebarMenuBadge>}\n</SidebarMenuButton>",
+    }, "src/components/app-sidebar.tsx", "Edited", { approval: ok }),
+    item(s, { kind: "text", streaming: false, text: "And a helper for the count:" }),
+    t("Write", {
+      file_path: "src/lib/unread.ts",
+      content: "import type { TgChat } from \"@/telegram/types\";\n\n/** Unread chats, leaving out muted ones as Telegram does. */\nexport function unreadChats(chats: TgChat[], folder: number | null) {\n  return chats.filter((c) => !c.muted && c.unread > 0 && (folder === null || c.folders.includes(folder))).length;\n}\n",
+    }, "src/lib/unread.ts", "Wrote", { approval: ok }),
+    item(s, { kind: "text", streaming: false, text: "Checking it:" }),
+    t("Bash", { command: "npm run typecheck", description: "Type-check the frontend" }, "npm run typecheck", "> relay@2.3.0 typecheck\n> tsc --noEmit\n\n\u001b[32m✓\u001b[0m No errors", { approval: ok }),
+    t("Bash", { command: "npm test -- unread" }, "npm test -- unread", "FAIL src/lib/unread.test.ts\n  ● unreadChats › skips muted chats\n    Expected: 2\n    Received: 3", { isError: true, approval: ok }),
+    item(s, {
+      kind: "text", streaming: false,
+      text: [
+        "## What changed",
+        "",
+        "**All chats** now shows an unread badge, and *muted* chats don't count. The count comes from `unreadChats(tg.chats, null)`; see the [Trace docs](https://ui.shadcn.com/docs/components/radix/trace) for the line style.",
+        "",
+        "- Folders already had counts, so nothing changed there.",
+        "- The badge hides at zero.",
+        "  - Nested: it uses the same `SidebarMenuBadge` as Tasks.",
+        "",
+        "1. Read the sidebar.",
+        "2. Added `unreadChats` in `src/lib/unread.ts`.",
+        "3. Ran the type check and tests.",
+        "",
+        "> One test fails because a muted fixture is counted. I'll fix the fixture next.",
+        "",
+        "| Place | Before | After |",
+        "| --- | --- | --- |",
+        "| All chats | No count | Unread count |",
+        "| Folders | Unread count | Unchanged |",
+        "",
+        "```tsx",
+        "export function unreadChats(chats: TgChat[], folder: number | null) {",
+        "  return chats.filter((c) => !c.muted && c.unread > 0).length;",
+        "}",
+        "```",
+        "",
+        "```rust",
+        "fn unread(chats: &[Chat]) -> usize {",
+        "    chats.iter().filter(|c| !c.muted && c.unread > 0).count()",
+        "}",
+        "```",
+        "",
+        "---",
+        "",
+        "Type check passes; one test still fails.",
+      ].join("\n"),
+    }),
+    t("mcp__github__create_issue", { owner: "you", repo: "relay", title: "Muted fixture counted as unread", labels: ["test"] }, "Muted fixture counted as unread", "{\n  \"number\": 128,\n  \"url\": \"https://github.com/you/relay/issues/128\"\n}"),
+    item(s, { kind: "text", streaming: false, text: "Pushing the branch:" }),
+    t("Bash", { command: "git push --force" }, "git push --force", null, { approval: { requestId: "r-d", state: "denied", answers: null, message: "Don't force-push; open a PR instead" } }),
+    t("AskUserQuestion", { questions: [{ question: "Should muted chats count in folders too?", header: "Muted", options: [{ label: "No", description: "Same as All chats" }, { label: "Yes" }] }] }, "Should muted chats count in folders too?", null,
+      { approval: { requestId: "r-q", state: "allowed", answers: { "Should muted chats count in folders too?": "No" }, message: null } }),
+    item(s, { kind: "notice", text: "Context compacted: earlier messages were summarized.", error: false }),
+    item(s, { kind: "notice", text: "API Error: 529 Overloaded. Retrying in 4s.", error: true }),
+    item(s, { kind: "turnEnd", outcome: "stopped", costUsd: 0.12, durationMs: 9_000, detail: null }),
+    item(s, { kind: "user", text: "Carry on: fix the fixture, and ask me anything you need." }),
+    item(s, { kind: "turnEnd", outcome: "error", costUsd: 0, durationMs: 1_000, detail: "Claude Code exited unexpectedly (code 1)." }),
+    item(s, { kind: "user", text: "Try again." }),
+    t("Bash", { command: "npm test -- unread", description: "Run the unread tests" }, "npm test -- unread", null, { approval: { requestId: "r6a", state: "pending", answers: null, message: null } }),
+    t("AskUserQuestion", {
+      questions: [
+        {
+          question: "Which accent should the unread badge use?", header: "Accent", multiSelect: false,
+          options: [
+            { label: "Warm", description: "Amber or coral: friendly, stands out on grey" },
+            { label: "Cool", description: "Teal or blue: calm, matches the mail colours" },
+            { label: "Neutral", description: "Near-black in light mode, near-white in dark" },
+          ],
+        },
+        {
+          question: "Where else should unread counts show?", header: "Places", multiSelect: true,
+          options: [{ label: "Window title" }, { label: "Taskbar icon" }, { label: "Command bar" }],
+        },
+      ],
+    }, "Which accent should the unread badge use?", null, { approval: { requestId: "r6b", state: "pending", answers: null, message: null } }),
+    t("ExitPlanMode", {
+      plan: "## Fix the unread tests\n\n1. Mark the third fixture chat as **muted**.\n2. Add a test for a muted chat inside a folder.\n3. Run `npm test -- unread`.\n\nNo app code changes.",
+    }, "Plan ready for review", null, { approval: { requestId: "r6c", state: "pending", answers: null, message: null } }),
+  ];
+}
+
 const items: Record<string, AgentItem[]> = {
+  s6: styleSample(),
   s1: [
     item("s1", { kind: "user", text: "The Chats tab in the sidebar should show how many unread chats there are, like Tasks does." }),
     item("s1", { kind: "text", streaming: false, text: "I'll look at how the Tasks badge works first, then add the same for Chats." }),
@@ -108,6 +216,40 @@ const replace = (sessionId: string, it: AgentItem) => {
 
 const timers = new Map<string, number>();
 
+/** Streams `text` in word by word as item `msg`, then calls `done`. */
+function stream(sessionId: string, msg: AgentItem, text: string, done: () => void, wait = 600) {
+  const words = text.split(/(?<= )/);
+  let n = 0;
+  const tick = () => {
+    if (n < words.length) {
+      const word = words[n++];
+      (msg as { text: string }).text += word;
+      emit({ type: "delta", sessionId, itemId: msg.id, text: word });
+      timers.set(sessionId, window.setTimeout(tick, 45));
+      return;
+    }
+    done();
+  };
+  timers.set(sessionId, window.setTimeout(tick, wait));
+}
+
+/** Thinking that streams in and folds away, then a command that runs, then the reply. */
+function replyWithThinking(sessionId: string, text: string) {
+  patch(sessionId, { live: true, running: true });
+  const started = Date.now();
+  const thought = push(sessionId, { kind: "thinking", text: "", streaming: true, durationMs: null });
+  const thinking =
+    "This is the browser preview, so there's no Claude to send this to. I'll show what a real turn looks like instead: my thinking streams in here, then I run a command, then the reply streams in below.";
+  stream(sessionId, thought, thinking, () => {
+    replace(sessionId, { ...thought, streaming: false, durationMs: Date.now() - started } as AgentItem);
+    const cmd = push(sessionId, { kind: "tool", name: "Bash", input: { command: "npm run typecheck" }, summary: "npm run typecheck", output: null, isError: false, approval: null });
+    timers.set(sessionId, window.setTimeout(() => {
+      replace(sessionId, { ...cmd, output: "> tsc --noEmit\n\n\u001b[32m✓\u001b[0m No errors" } as AgentItem);
+      reply(sessionId, text);
+    }, 1800));
+  }, 400);
+}
+
 /** Streams `text` in as a reply, then ends the turn. */
 function reply(sessionId: string, text: string) {
   patch(sessionId, { live: true, running: true });
@@ -168,7 +310,7 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       const s = find(sid);
       if (s.external) patch(sid, { external: false });
       if (!s.title) patch(sid, { title: text.split("\n")[0].slice(0, 60) });
-      reply(sid, "This is the browser preview, so no Claude is running here. In the desktop app (`npm run app`) this message goes to Claude Code on your PC, and its reply streams in **just like this**.");
+      replyWithThinking(sid, "This is the browser preview, so no Claude is running here. In the desktop app (`npm run app`) this message goes to Claude Code on your PC, and its reply streams in **just like this**.");
       return delay(undefined) as Promise<T>;
     }
     case "agent_stop": {

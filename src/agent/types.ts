@@ -61,6 +61,8 @@ export type AgentItem = ItemBase &
   (
     | { kind: "user"; text: string }
     | { kind: "text"; text: string; streaming: boolean }
+    /** Claude's thinking. The backend doesn't send these yet; the browser preview's sample does. */
+    | { kind: "thinking"; text: string; streaming: boolean; durationMs: number | null }
     | {
         kind: "tool";
         name: string;

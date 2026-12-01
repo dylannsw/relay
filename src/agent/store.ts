@@ -51,7 +51,7 @@ function appendDelta(sessionId: string, itemId: string, text: string) {
   set({
     items: {
       ...state.items,
-      [sessionId]: list.map((x) => (x.id === itemId && x.kind === "text" ? { ...x, text: x.text + text } : x)),
+      [sessionId]: list.map((x) => (x.id === itemId && (x.kind === "text" || x.kind === "thinking") ? { ...x, text: x.text + text } : x)),
     },
   });
 }

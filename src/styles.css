@@ -1341,3 +1341,28 @@
 .fc-cavity[data-depth="0"] { fill: var(--anatomy-cavity-0); }
 .fc-cavity[data-depth="1"] { fill: var(--anatomy-cavity-1); }
 .fc-cavity[data-depth="2"] { fill: var(--anatomy-cavity-2); }
+
+/* Tables in Claude's replies (code/markdown.tsx): one frame on the card surface, like a code
+   block, instead of Streamdown's frame-in-a-frame, with its Copy button floating on hover. */
+.reply-md [data-streamdown="table-wrapper"] {
+  position: relative;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.reply-md [data-streamdown="table-wrapper"] > div:first-child {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.reply-md [data-streamdown="table-wrapper"]:is(:hover, :focus-within) > div:first-child {
+  opacity: 1;
+}
+.reply-md [data-streamdown="table-wrapper"] > div:last-child {
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
