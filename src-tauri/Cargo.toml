@@ -12,7 +12,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["image-png", "protocol-asset"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: writing back the Claude app's config keeps its keys where they were.
+serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"

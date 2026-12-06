@@ -1,12 +1,23 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   IconAlertTriangle,
+  IconBan,
+  IconBraces,
   IconBrain,
   IconBrowser,
   IconCheck,
+  IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconCircleCheck,
+  IconCircleDashed,
+  IconClock,
+  IconCornerDownRight,
   IconFileText,
   IconHelpCircle,
+  IconInfoCircle,
   IconListCheck,
+  IconListDetails,
   IconPencil,
   IconPlayerStop,
   IconRobot,
@@ -19,25 +30,12 @@ import {
 } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
+import { setMode } from "@/agent/store";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia, ItemTitle } from "@/components/ui/item";
-import {
-  Questionnaire,
-  QuestionnaireActions,
-  QuestionnaireChoice,
-  QuestionnaireChoiceDescription,
-  QuestionnaireChoices,
-  QuestionnaireError,
-  QuestionnaireInput,
-  QuestionnaireItem,
-  QuestionnaireNext,
-  QuestionnairePrevious,
-  QuestionnaireProgress,
-  QuestionnaireSubmit,
-  QuestionnaireTitle,
-} from "@/components/ui/questionnaire";
+import { Spinner } from "@/components/ui/spinner";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import {
   Trace,
   TraceCollapsible,
@@ -50,8 +48,10 @@ import {
 } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
 import type { AgentAnswer, AgentItem, AgentQuestion, AgentToolItem } from "@/agent/types";
-import { CodeView, DiffStat, DiffView, diffStat, langOf } from "./code-view";
+import { FileIcon } from "./file-icon";
+import { CodeSection, DiffStat, FileDiff, diffStat, langOf, rowsFromPatch, rowsFromStrings, type DiffRow } from "./code-view";
 import { Markdown } from "./markdown";
+import { actionLabel, appLabel, batchActions, shortName, summarize, type Segment } from "./tool-labels";
 
 const TOOL_ICONS: Record<string, Icon> = {
   Bash: IconTerminal2,
@@ -106,18 +106,53 @@ const toolName = (name: string) => {
 const standsAlone = (it: AgentToolItem) =>
   it.name === "AskUserQuestion" || it.name === "ExitPlanMode" || it.approval?.state === "pending";
 
-type Entry = { kind: "item"; item: AgentItem } | { kind: "group"; id: string; tools: AgentToolItem[] };
+/**
+ * Claude's task list tools: drawn as the task box (TaskBox), never as lines. The last two are the
+ * Claude app's own, in conversations started there.
+ */
+const APP_PLAN = "mcp__ccd_turn__update_plan";
+const APP_WRAP_UP = "mcp__ccd_turn__wrap_up";
+const TASK_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", APP_PLAN, APP_WRAP_UP]);
+const isTaskTool = (it: AgentItem) => it.kind === "tool" && TASK_TOOLS.has(it.name);
 
-/** Runs of two or more tool calls in a row become one group, as in the Claude app. */
-function entries(items: AgentItem[]): Entry[] {
+type Entry =
+  | { kind: "item"; item: AgentItem }
+  | { kind: "group"; id: string; tools: AgentToolItem[] }
+  /** The files a finished turn changed, under its last reply. */
+  | { kind: "changes"; id: string; edits: AgentToolItem[] }
+  /** The Claude app's wrap-up from the conversation's last turn: its recap, question and answers. */
+  | { kind: "followUp"; item: AgentToolItem }
+  /** A finished turn's work before its reply, folded into one line (foldWork). */
+  | { kind: "work"; id: string; entries: Entry[]; ms: number | null };
+
+/**
+ * Runs of two or more tool calls in a row become one group, as in the Claude app. A turn that has
+ * ended (the next message is yours, or it's the last and nothing runs) ends with the files it
+ * changed, and the last one with its wrap-up.
+ */
+function entries(items: AgentItem[], running: boolean): Entry[] {
   const out: Entry[] = [];
   let run: AgentToolItem[] = [];
+  let edits: AgentToolItem[] = [];
+  let wrapUp: AgentToolItem | null = null;
   const flush = () => {
     if (run.length === 1) out.push({ kind: "item", item: run[0] });
     else if (run.length > 1) out.push({ kind: "group", id: run[0].id, tools: run });
     run = [];
   };
+  const endTurn = () => {
+    flush();
+    if (edits.length) out.push({ kind: "changes", id: `changes-${edits[0].id}`, edits });
+    edits = [];
+  };
   for (const it of items) {
+    if (it.kind === "user") {
+      endTurn();
+      wrapUp = null;
+    }
+    if (it.kind === "tool" && EDIT_TOOLS.includes(it.name) && editStat(it)) edits.push(it);
+    if (it.kind === "tool" && it.name === APP_WRAP_UP && !it.isError) wrapUp = it;
+    if (isTaskTool(it)) continue;
     if (it.kind === "tool" && !standsAlone(it)) run.push(it);
     // Empty text between tool calls shows nothing, so it doesn't break a run.
     else if (it.kind === "text" && !it.text.trim()) continue;
@@ -126,49 +161,547 @@ function entries(items: AgentItem[]): Entry[] {
       out.push({ kind: "item", item: it });
     }
   }
-  flush();
+  if (running) flush();
+  else {
+    endTurn();
+    if (wrapUp) out.push({ kind: "followUp", item: wrapUp });
+  }
+  return foldWork(out, running);
+}
+
+/**
+ * Each finished turn's work, folded into one line so the conversation reads as your messages and
+ * Claude's replies: everything between your message and Claude's last reply (steps, the lines it
+ * wrote while working). The reply and what follows it (changed files, the follow-up, a stop or
+ * error) stay out. A turn still going stays open, so you can watch it; one with a single entry of
+ * work has nothing to fold.
+ */
+function foldWork(list: Entry[], running: boolean): Entry[] {
+  const out: Entry[] = [];
+  let turn: Entry[] = [];
+  let start: number | null = null;
+  const close = (finished: boolean) => {
+    let reply = -1;
+    for (let i = turn.length - 1; i >= 0 && reply < 0; i--) {
+      const e = turn[i];
+      if (e.kind === "item" && e.item.kind === "text") reply = i;
+    }
+    // With no reply, the work runs up to the turn's end.
+    const end = reply >= 0 ? reply : turn.findIndex((e) => e.kind === "changes" || e.kind === "followUp" || (e.kind === "item" && e.item.kind === "turnEnd"));
+    const work = turn.slice(0, end < 0 ? turn.length : end);
+    if (finished && work.length > 1) out.push({ kind: "work", id: `work-${entryId(work[0])}`, entries: work, ms: turnTime(turn, start) }, ...turn.slice(work.length));
+    else out.push(...turn);
+    turn = [];
+  };
+  for (const e of list) {
+    if (e.kind === "item" && e.item.kind === "user") {
+      close(true);
+      start = e.item.createdAt || null;
+      out.push(e);
+    } else turn.push(e);
+  }
+  close(!running);
   return out;
 }
 
-/** The conversation's entries, with runs of tool calls folded into groups. */
-export function ItemList({ items, running, projectPath }: { items: AgentItem[]; running: boolean; projectPath?: string }) {
-  const list = useMemo(() => entries(items), [items]);
+/**
+ * How long a finished turn worked: Claude Code's own count when the turn ended in Relay, otherwise
+ * from your message to the turn's last step or reply (a conversation from the Claude app).
+ */
+function turnTime(turn: Entry[], start: number | null): number | null {
+  const end = turn.find((e) => e.kind === "item" && e.item.kind === "turnEnd");
+  if (end?.kind === "item" && end.item.kind === "turnEnd" && end.item.durationMs > 0) return end.item.durationMs;
+  if (!start) return null;
+  const at = turn.flatMap((e) =>
+    e.kind === "group" ? e.tools : e.kind === "changes" ? e.edits : e.kind === "work" ? [] : [e.item],
+  ).map((it) => it.createdAt);
+  const last = Math.max(0, ...at);
+  return last > start ? last - start : null;
+}
+
+/** "45s", "3m 12s", "1h 4m". */
+const durationText = (ms: number) => {
+  const s = Math.max(1, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+};
+
+const entryId = (e: Entry): string => (e.kind === "item" || e.kind === "followUp" ? e.item.id : e.id);
+
+/** Every tool call in some entries, groups opened up. */
+const toolsIn = (list: Entry[]): AgentToolItem[] =>
+  list.flatMap((e) => (e.kind === "group" ? e.tools : e.kind === "item" && e.item.kind === "tool" ? [e.item] : []));
+
+export type TaskStatus = "pending" | "in_progress" | "completed";
+export type Task = { id: string; text: string; status: TaskStatus; activeForm?: string };
+
+/**
+ * Claude's task list as it stands after these items. Claude Code keeps it with TaskCreate and
+ * TaskUpdate (the default), or, with its task tools turned off, rewrites it whole with TodoWrite.
+ * A created task's number only comes back in TaskCreate's result ("Task #3 created…").
+ * Conversations from the Claude app keep it with the app's own tool instead: the whole list
+ * (`items`), or a step on (`advance`), or steps by number (`done`, `start`); its wrap-up ticks
+ * off the rest.
+ */
+export function taskList(items: AgentItem[]): Task[] {
+  let tasks: Task[] = [];
+  for (const it of items) {
+    if (it.kind !== "tool" || it.isError || !TASK_TOOLS.has(it.name)) continue;
+    const input = (it.input ?? {}) as Record<string, unknown>;
+    if (it.name === "TodoWrite" && Array.isArray(input.todos)) {
+      tasks = (input.todos as Record<string, unknown>[]).map((t, i) => ({
+        id: String(i),
+        text: str(t.content),
+        status: (t.status as TaskStatus) ?? "pending",
+        activeForm: str(t.activeForm) || undefined,
+      }));
+    } else if (it.name === APP_PLAN) {
+      if (Array.isArray(input.items)) {
+        tasks = (input.items as Record<string, unknown>[]).map((t, i) => ({
+          id: String(i),
+          text: str(t.content),
+          status: (t.status as TaskStatus) ?? "pending",
+        }));
+      } else {
+        const set = (i: number, status: TaskStatus) => {
+          if (tasks[i]) tasks[i] = { ...tasks[i], status };
+        };
+        tasks = [...tasks];
+        if (input.advance === true) {
+          const at = tasks.findIndex((t) => t.status === "in_progress");
+          if (at >= 0) set(at, "completed");
+          const next = tasks.findIndex((t) => t.status === "pending");
+          if (next >= 0) set(next, "in_progress");
+        }
+        if (Array.isArray(input.done)) for (const n of input.done) set(Number(n) - 1, "completed");
+        if (typeof input.start === "number") set(input.start - 1, "in_progress");
+      }
+    } else if (it.name === APP_WRAP_UP) {
+      tasks = tasks.map((t) => ({ ...t, status: "completed" }));
+    } else if (it.name === "TaskCreate") {
+      const id = /Task #(\w+) created/.exec(it.output ?? "")?.[1];
+      // Claude Code keeps finished tasks in the list; once every one is done, the next one starts
+      // a new list, as TodoWrite and the Claude app do, so an old job's steps don't pile up.
+      if (id && tasks.length && tasks.every((t) => t.status === "completed")) tasks = [];
+      if (id) tasks.push({ id, text: str(input.subject), status: "pending", activeForm: str(input.activeForm) || undefined });
+    } else if (it.name === "TaskUpdate") {
+      const id = str(input.taskId);
+      if (input.status === "deleted") tasks = tasks.filter((t) => t.id !== id);
+      else
+        tasks = tasks.map((t) =>
+          t.id !== id ? t : {
+            ...t,
+            status: (input.status as TaskStatus) ?? t.status,
+            text: str(input.subject) || t.text,
+            activeForm: str(input.activeForm) || t.activeForm,
+          },
+        );
+    }
+  }
+  return tasks;
+}
+
+/**
+ * What the live line takes in, as the Claude app does: thinking that's still coming in, or the
+ * steps since Claude last wrote something, finished ones included, so they show inside the live
+ * line rather than above it. Empty when it isn't at either (a reply streaming shows itself; a
+ * step waiting on you or one with a card of its own stays in the list).
+ */
+function liveRun(items: AgentItem[]): AgentItem[] {
+  const run: AgentItem[] = [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (isTaskTool(it) || (it.kind === "text" && !it.text.trim() && !it.streaming)) continue;
+    if (it.kind === "thinking" && it.streaming && !run.length) return [it];
+    if (it.kind === "tool" && !it.approval && !standsAlone(it)) {
+      run.unshift(it);
+      continue;
+    }
+    break;
+  }
+  return run;
+}
+
+/** When the turn under way began: your last message, or null before there is one. */
+function turnStart(items: AgentItem[]): number | null {
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === "user") return items[i].createdAt || null;
+  return null;
+}
+
+/**
+ * The conversation's entries, with runs of tool calls folded into groups. With `live` (the turn
+ * is going and nothing waits on you) the step Claude is on leaves the list for one live line at
+ * the end, as in the Claude app, with the task box above it.
+ */
+/** Memoized: the page around it redraws on its own state (side panels, the composer). */
+export const ItemList = memo(function ItemList({
+  items,
+  running,
+  live = false,
+  projectPath,
+  onReply,
+}: {
+  items: AgentItem[];
+  running: boolean;
+  live?: boolean;
+  projectPath?: string;
+  /** A follow-up card's answer, sent as your next message. */
+  onReply?: (text: string) => void;
+}) {
+  const run = useMemo(() => (live ? liveRun(items) : []), [items, live]);
+  const list = useMemo(() => entries(run.length ? items.filter((it) => !run.includes(it)) : items, running), [items, run, running]);
+  const tasks = useMemo(() => taskList(items), [items]);
+  const last = items[items.length - 1];
+  const streamingReply = last?.kind === "text" && last.streaming;
+  const render = (e: Entry, last: boolean): ReactNode =>
+    e.kind === "group" ? (
+      // Only the last group can still be working.
+      <ToolGroup key={e.id} tools={e.tools} running={running && last} />
+    ) : e.kind === "changes" ? (
+      <ChangedFiles key={e.id} edits={e.edits} />
+    ) : e.kind === "followUp" ? (
+      <FollowUp key={e.item.id} item={e.item} onReply={onReply} />
+    ) : e.kind === "work" ? (
+      // A finished turn's: nothing in it is still working.
+      <WorkFold key={e.id} entries={e.entries} ms={e.ms}>
+        {e.entries.map((x) => render(x, false))}
+      </WorkFold>
+    ) : (
+      <ItemView key={e.item.id} item={e.item} running={running} />
+    );
   return (
     <ProjectPath.Provider value={projectPath}>
-      {list.map((e, i) =>
-        e.kind === "group" ? (
-          // Only the last group can still be working.
-          <ToolGroup key={e.id} tools={e.tools} running={running && i === list.length - 1} />
-        ) : (
-          <ItemView key={e.item.id} item={e.item} running={running} />
-        ),
-      )}
+      {list.map((e, i) => render(e, i === list.length - 1))}
+      {live && tasks.some((t) => t.status !== "completed") && <TaskBox tasks={tasks} />}
+      {live && !streamingReply && <LiveLine run={run} tasks={tasks} since={turnStart(items)} />}
     </ProjectPath.Provider>
+  );
+});
+
+/**
+ * A finished turn's work as one line, closed: how long Claude worked ("Worked for 3m 12s", as the
+ * Claude app sums up a turn) with the lines it changed. Without a time, what it did in a step
+ * group's words. Open it for the work as it was, each step and line in place.
+ */
+function WorkFold({ entries, ms, children }: { entries: Entry[]; ms: number | null; children: ReactNode }) {
+  const tools = useMemo(() => toolsIn(entries), [entries]);
+  const stat = useMemo(() => sumStats(tools), [tools]);
+  const messages = entries.filter((e) => e.kind === "item" && e.item.kind === "text").length;
+  return (
+    <Line>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine>
+            <TraceIcon>
+              <IconListDetails />
+            </TraceIcon>
+            <TraceTitle>
+              {ms
+                ? `Worked for ${durationText(ms)}`
+                : tools.length
+                ? groupSummary(tools).map((s, i) => (s.file ? <span key={i} className="text-foreground">{s.text}</span> : s.text))
+                : plural(messages, "message", "messages")}
+            </TraceTitle>
+            {stat && (
+              <TraceDescription>
+                <DiffStat {...stat} />
+              </TraceDescription>
+            )}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        {/* The conversation's own rhythm inside: 12px between entries, lines in a row closer. */}
+        <TraceCollapsibleContent>
+          <div className="flex flex-col gap-3 pt-2 [&>[data-line]+[data-line]]:-mt-1">{children}</div>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Line>
+  );
+}
+
+/**
+ * Seconds since `start`, ticking once a second; without one, since this first showed. The turn's
+ * start comes from the conversation, so leaving and coming back doesn't restart the count.
+ */
+function useElapsed(start: number | null) {
+  const [shown] = useState(() => Date.now());
+  const since = start ?? shown;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  return Math.max(0, Math.floor((Date.now() - since) / 1000));
+}
+
+const elapsedText = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
+
+/** Three dots pulsing in turn in the accent colour: Claude is at work (styles.css, .working-dots). */
+function WorkingDots() {
+  return (
+    <span className="working-dots flex items-center gap-0.5">
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+/**
+ * What Claude is doing right now, as one line that changes its words: "Thinking", "Running npm
+ * test", or between steps the task it's on ("Running tests") or "Working". The time counts up
+ * from when that began. While a step runs it opens to show it so far.
+ */
+function LiveLine({ run, tasks, since }: { run: AgentItem[]; tasks: Task[]; since: number | null }) {
+  const shorten = useShorten();
+  const secs = useElapsed(since);
+  // The latest step, in its running words even once done: Claude is still on it until it writes or moves on.
+  const item = run[run.length - 1] ?? null;
+  const steps = run.filter((it): it is AgentToolItem => it.kind === "tool");
+  const task = tasks.find((t) => t.status === "in_progress");
+  const label =
+    item?.kind === "thinking" ? "Thinking"
+    : item?.kind === "tool" ? <ToolTitle item={item} state="input-available" />
+    : task?.activeForm ?? "Working";
+  const details =
+    steps.length > 1 ? steps.map((t) => <ToolLine key={t.id} item={t} running row />)
+    : item?.kind === "tool" ? toolDetails(item, shorten, true, false, false)?.node
+    : item?.kind === "thinking" && item.text ? <Markdown text={item.text} streaming className="text-muted-foreground" />
+    : null;
+  const line = (
+    <TraceLine status="running">
+      <TraceIcon>
+        <WorkingDots />
+      </TraceIcon>
+      <TraceTitle>{label}</TraceTitle>
+      <TraceDescription>{elapsedText(secs)}</TraceDescription>
+    </TraceLine>
+  );
+  return (
+    <Line aria-live="polite">
+      {details ? (
+        <TraceCollapsible>
+          <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+          <TraceCollapsibleContent className={item?.kind === "thinking" ? cn(PANEL_CONTENT, "pl-6") : PANEL_CONTENT}>
+            {item?.kind === "thinking" ? details : <div className={cn(PANEL, "divide-y")}>{details}</div>}
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+      ) : (
+        line
+      )}
+    </Line>
+  );
+}
+
+const TASK_ICON: Record<TaskStatus, ReactNode> = {
+  pending: <IconCircleDashed className="size-4 text-muted-foreground" />,
+  in_progress: <Spinner className="size-4 text-foreground" />,
+  completed: <IconCircleCheck className="size-4 text-muted-foreground" />,
+};
+
+/** Claude's task list while it works, as the Claude app shows it: one row per task, the one it's on in full colour. */
+function TaskBox({ tasks }: { tasks: Task[] }) {
+  return (
+    // Outlined, no fill, like the changed-files card.
+    <div className="flex flex-col gap-2.5 overflow-hidden rounded-[10px] border px-3.5 py-3" aria-label="Claude's tasks">
+      {tasks.map((t) => (
+        <div key={t.id} className="flex items-center gap-2.5 text-sm">
+          <span className="flex size-4 shrink-0 items-center justify-center">{TASK_ICON[t.status]}</span>
+          <span className={cn("min-w-0 truncate", t.status === "in_progress" ? "text-foreground" : "text-muted-foreground")}>{t.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** How many files the changed-files card lists before "Show N more", as in the Claude app. */
+const FILES_SHOWN = 3;
+
+/**
+ * Opens a changed file (its full path, as Claude edited it) in the conversation's changes panel,
+ * at that file. Without it, a changed file's row does nothing.
+ */
+export const OpenChange = createContext<((path: string) => void) | null>(null);
+
+/**
+ * The files a turn changed, as the Claude app lists them under its last reply: "Edited N files",
+ * a row per file (its type's icon, its name, the lines added and removed), the first three and
+ * "Show N more". A row opens the file in the changes panel.
+ */
+function ChangedFiles({ edits }: { edits: AgentToolItem[] }) {
+  const shorten = useShorten();
+  const openChange = useContext(OpenChange);
+  const files = useMemo(() => {
+    const by = new Map<string, AgentToolItem[]>();
+    for (const e of edits) {
+      const path = str(e.input?.file_path ?? e.input?.notebook_path);
+      by.set(path, [...(by.get(path) ?? []), e]);
+    }
+    return [...by].map(([path, tools]) => ({ path, stat: sumStats(tools) }));
+  }, [edits]);
+  const [more, setMore] = useState(false);
+  const shown = more ? files : files.slice(0, FILES_SHOWN);
+  const row = "flex w-full items-center gap-2.5 rounded-[4px] px-2 py-1.5 text-left transition-colors outline-none hover:bg-tint-hover focus-visible:ring-3 focus-visible:ring-ring/50";
+  return (
+    // Outlined, no fill: the rows are the page's own.
+    <div className="overflow-hidden rounded-[10px] border text-sm" aria-label="Changed files">
+      <div className="border-b px-3.5 py-3">{files.length === 1 ? "Edited 1 file" : `Edited ${files.length} files`}</div>
+      <div className="flex flex-col gap-1 p-1.5">
+        {shown.map((f) => (
+          <button key={f.path} type="button" className={row} title={shorten(f.path)} onClick={() => openChange?.(f.path)}>
+            <FileIcon path={f.path} />
+            <span className="min-w-0 truncate">{f.path.split(/[\\/]/).pop()}</span>
+            {f.stat && (
+              <span className="ml-auto shrink-0 pl-2 tabular-nums">
+                <DiffStat {...f.stat} />
+              </span>
+            )}
+          </button>
+        ))}
+        {!more && files.length > FILES_SHOWN && (
+          <button type="button" className={cn(row, "pl-[34px] text-muted-foreground hover:text-foreground")} onClick={() => setMore(true)}>
+            Show {files.length - FILES_SHOWN} more
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The Claude app's own buttons, as what Relay sends Claude instead (it can't press them). */
+const APP_ACTIONS: Record<string, [string, string]> = {
+  commit: ["Commit", "Commit these changes."],
+  create_pr: ["Create PR", "Open a pull request for this."],
+  verify: ["Verify", "Check that this works."],
+  merge: ["Merge", "Merge the pull request."],
+  fix_ci: ["Fix CI", "Fix the failing checks."],
+  address_comments: ["Address comments", "Address the review comments."],
+  resolve_conflicts: ["Resolve conflicts", "Resolve the merge conflicts."],
+};
+
+/**
+ * The Claude app's next-step box, from its wrap-up, when it asks you something: what's now true,
+ * the question and its answers. An answer goes as your next message; × puts it away.
+ */
+function FollowUp({ item, onReply }: { item: AgentToolItem; onReply?: (text: string) => void }) {
+  const [closed, setClosed] = useState(false);
+  const input = item.input ?? {};
+  const recap = str(input.recap);
+  const ask = str(input.ask);
+  const actions = (Array.isArray(input.actions) ? (input.actions as { label?: string; action?: string }[]) : [])
+    .map((a) => (a.action ? APP_ACTIONS[a.action] : a.label ? [a.label, a.label] : null))
+    .filter((a): a is [string, string] => !!a);
+  // As in the Claude app: with nothing for you to decide, the recap is only the session's status
+  // there and no box is drawn.
+  if (closed || !ask) return null;
+  return (
+    <div className={cn(PANEL, "relative space-y-3 py-3 pr-11 pl-3.5 text-sm")} aria-label="Next step">
+      <Button variant="ghost" size="icon-sm" aria-label="Dismiss" title="Dismiss" className="absolute top-2 right-2" onClick={() => setClosed(true)}>
+        <IconX />
+      </Button>
+      {recap && <p className="text-muted-foreground">{recap}</p>}
+      {ask && <p>{ask}</p>}
+      {onReply && actions.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {actions.map(([label, text], i) => (
+            <Button
+              key={label}
+              size="sm"
+              variant={i === 0 ? "default" : "secondary"}
+              onClick={() => {
+                onReply(text);
+                setClosed(true);
+              }}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** "Edited 3 files, ran 5 commands": what a run of tool calls did, by kind. */
-function groupSummary(tools: AgentToolItem[]) {
-  const files = (names: string[]) =>
-    new Set(tools.filter((t) => names.includes(t.name)).map((t) => String(t.input?.file_path ?? t.input?.notebook_path ?? t.id))).size;
-  const count = (names: string[]) => tools.filter((t) => names.includes(t.name)).length;
-  const known = ["Edit", "MultiEdit", "Write", "NotebookEdit", "Read", "Bash", "Grep", "Glob", "WebFetch", "WebSearch", "Agent", "Task"];
-  const parts = [
-    [files(["Edit", "MultiEdit", "Write", "NotebookEdit"]), "edited a file", "edited {} files"],
-    [files(["Read"]), "read a file", "read {} files"],
-    [count(["Bash"]), "ran a command", "ran {} commands"],
-    [count(["Grep", "Glob"]), "searched once", "searched {} times"],
-    [count(["WebFetch", "WebSearch"]), "looked something up online", "looked up {} things online"],
-    [count(["Agent", "Task"]), "ran an agent", "ran {} agents"],
-    [tools.filter((t) => !known.includes(t.name)).length, "used a tool", "used {} tools"],
-  ] as const;
-  const text = parts
-    .filter(([n]) => n > 0)
-    .map(([n, one, many]) => (n === 1 ? one : many.replace("{}", String(n))))
-    .join(", ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
+/** "a file" / "3 files", as the Claude app counts. */
+const counted = (one: string, many: string) => (n: number) => (n === 1 ? one : `${n} ${many}`);
+const FILES = counted("a file", "files");
+
+/** A kind of step in the Claude app's words: its verb, and what it counts ("3 commands"). */
+type Kind = {
+  key: string;
+  verb: string;
+  meta?: (n: number) => string;
+  /** Counts distinct files; with only one, the summary names it ("edited items.tsx"). */
+  files?: boolean;
+};
+
+/** The Claude app's words for each built-in kind of step. Kinds without a count repeat as "searched code 3 times". */
+const KINDS: Record<string, Kind> = {
+  Read: { key: "read", verb: "read", meta: FILES, files: true },
+  Edit: { key: "edit", verb: "edited", meta: FILES, files: true },
+  MultiEdit: { key: "edit", verb: "edited", meta: FILES, files: true },
+  NotebookEdit: { key: "notebook", verb: "edited", meta: counted("a notebook", "notebooks"), files: true },
+  Bash: { key: "bash", verb: "ran", meta: counted("a command", "commands") },
+  PowerShell: { key: "bash", verb: "ran", meta: counted("a command", "commands") },
+  Grep: { key: "grep", verb: "searched code" },
+  Glob: { key: "glob", verb: "searched for files" },
+  WebSearch: { key: "websearch", verb: "searched the web" },
+  WebFetch: { key: "webfetch", verb: "fetched", meta: counted("a page", "pages") },
+  Agent: { key: "agent", verb: "ran", meta: counted("a subagent", "subagents") },
+  Task: { key: "agent", verb: "ran", meta: counted("a subagent", "subagents") },
+};
+
+/** A Write that made the file is "created"; one over an existing file, "edited", as the app counts it. */
+const writeKind = (t: AgentToolItem): Kind =>
+  /created successfully/i.test(t.output ?? "") ? { key: "create", verb: "created", meta: FILES, files: true } : KINDS.Edit;
+
+const FILE_TOOLS = ["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
+
+/**
+ * "Ran 3 commands, edited items.tsx": what a run of tool calls did, in the Claude app's words.
+ * Each kind once, in the order it first came; a batch counts as its actions (tool-labels.ts).
+ */
+function groupSummary(tools: AgentToolItem[]): Segment[] {
+  const parts = new Map<string, { kind: Kind; ids: Set<string>; n: number; failed: number }>();
+  const add = (kind: Kind, id: string, failed: boolean) => {
+    const p = parts.get(kind.key) ?? { kind, ids: new Set<string>(), n: 0, failed: 0 };
+    p.ids.add(id);
+    p.n++;
+    p.failed += +failed;
+    parts.set(kind.key, p);
+  };
+  for (const t of tools) {
+    const actions = batchActions(t);
+    if (actions) {
+      actions.forEach((a, i) => {
+        const word = actionLabel(a.name, a.input, null)?.word ?? "used a tool";
+        add({ key: `label:${word}`, verb: word }, `${t.id}:${i}`, false);
+      });
+      continue;
+    }
+    const kind = t.name === "Write" ? writeKind(t) : KINDS[t.name];
+    if (kind) {
+      add(kind, kind.files ? str(t.input?.file_path ?? t.input?.notebook_path) || t.id : t.id, t.isError);
+      continue;
+    }
+    const l = appLabel(t);
+    add(l ? { key: `label:${l.word}`, verb: l.word } : { key: "tool", verb: "used", meta: counted("a tool", "tools") }, t.id, t.isError);
+  }
+  return summarize(
+    [...parts.values()].map(({ kind, ids, n, failed }) => {
+      const one = kind.files && ids.size === 1 ? [...ids][0] : null;
+      return {
+        words: one ? kind.verb : kind.meta ? `${kind.verb} ${kind.meta(kind.files ? ids.size : n)}` : kind.verb,
+        file: one ? baseName(one) : undefined,
+        // Words without a count say how often instead.
+        times: kind.meta ? 1 : n,
+        n,
+        failed,
+      };
+    }),
+  );
 }
 
 /** Our tool call's state, in the AI SDK's terms that shadcn's Tool maps to a line. */
@@ -206,10 +739,48 @@ function verbs(name: string): [string, string, string] {
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/**
+ * Everything opens the same way, as in the Claude app: under its line, one card with its
+ * sections split by hairlines. Code inside it is flat, so the card is the only frame.
+ */
+const PANEL = "card-rim overflow-hidden rounded-[10px] border bg-card";
+/** A line's opened content without Trace's indent rule: the panel is the frame. */
+const PANEL_CONTENT = "mt-1.5 mb-0 ml-0 border-l-0 pr-0 pl-0";
+
+/**
+ * A line in the conversation (tool calls, thinking, notices). Lines in a row sit closer
+ * together than the gap between replies (conversation.tsx).
+ */
+function Line(props: ComponentProps<typeof Trace>) {
+  return <Trace data-line="" {...props} />;
+}
+
 /** The line's sentence, in the tense of the call's state, as shadcn's Tool writes it. */
 function ToolTitle({ item, state, prefix }: { item: AgentToolItem; state: string; prefix?: string }) {
   const shorten = useShorten();
-  const [present, past, base] = verbs(item.name);
+  // A step the Claude app words itself ("Captured page", "Resized browser to 1300 x 850").
+  const l = prefix ? null : appLabel(item);
+  if (l) {
+    const words = state === "input-available" ? l.running : state === "output-error" || state === "output-denied" ? l.failed : l.done;
+    return <span>{l.object ? `${words} ${l.object}` : words}</span>;
+  }
+  const [present, past, base] =
+    item.name !== "Write" ? verbs(item.name)
+    : /created successfully/i.test(item.output ?? "") ? ["Creating", "Created", "create"]
+    : item.output ? ["Editing", "Edited", "edit"]
+    : ["Writing", "Wrote", "write"];
+  // A file step names just the file, brighter, as the Claude app does ("Created tool-labels.ts");
+  // a search in one place names the place.
+  const file = FILE_TOOLS.includes(item.name) ? str(item.input?.file_path ?? item.input?.notebook_path) : "";
+  const place = item.name === "Grep" ? str(item.input?.path) : "";
+  if ((file || place) && !prefix) {
+    const lead = state === "input-available" ? present : state === "output-error" ? `Failed to ${base}` : state === "output-denied" ? `Didn't ${base}` : past;
+    return (
+      <span>
+        {cap(lead)} <span className="text-foreground">{file ? baseName(file) : place}</span>
+      </span>
+    );
+  }
   const target = item.name === "TodoWrite" ? "" : shorten(item.summary);
   const lead =
     prefix ? `${prefix} ${base}`
@@ -220,7 +791,8 @@ function ToolTitle({ item, state, prefix }: { item: AgentToolItem; state: string
   return (
     <span>
       {cap(lead)}
-      {target && <> <span className="font-mono text-[0.85em]">{target}</span></>}
+      {/* The path or command in the line's own font and size, so the line reads as one sentence. */}
+      {target && <> {target}</>}
       {prefix && "?"}
     </span>
   );
@@ -231,71 +803,163 @@ const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : JSON.s
 /** "(412 lines)": the short output Read sends instead of the file. */
 const lineCount = (out: string | null) => /^\((\d+) lines?\)$/.exec(out?.trim() ?? "")?.[1];
 
-/** The secondary text after a line's title: lines changed, or a file's length. */
-function toolDescription(item: AgentToolItem): ReactNode {
+const EDIT_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+/** Lines a file change added and removed, or null when it isn't one (or it failed). */
+function editStat(item: AgentToolItem): { added: number; removed: number } | null {
   const input = item.input ?? {};
   if (item.isError) return null;
-  if (item.name === "Edit" && typeof input.old_string === "string") return <DiffStat {...diffStat(input.old_string, str(input.new_string))} />;
+  if (item.patch?.length) {
+    const lines = item.patch.flatMap((h) => h.lines);
+    return { added: lines.filter((l) => l[0] === "+").length, removed: lines.filter((l) => l[0] === "-").length };
+  }
+  if (item.name === "Edit" && typeof input.old_string === "string") return diffStat(input.old_string, str(input.new_string));
   if (item.name === "MultiEdit" && Array.isArray(input.edits)) {
     const stats = (input.edits as { old_string?: string; new_string?: string }[]).map((e) => diffStat(str(e.old_string), str(e.new_string)));
-    return <DiffStat added={stats.reduce((n, s) => n + s.added, 0)} removed={stats.reduce((n, s) => n + s.removed, 0)} />;
+    return { added: stats.reduce((n, s) => n + s.added, 0), removed: stats.reduce((n, s) => n + s.removed, 0) };
   }
-  if (item.name === "Write" && typeof input.content === "string") return <DiffStat added={input.content.split("\n").length} removed={0} />;
+  // Its last line break isn't a line of its own, as the diff draws it.
+  if (item.name === "Write" && typeof input.content === "string") return { added: input.content.replace(/\n$/, "").split("\n").length, removed: 0 };
+  return null;
+}
+
+/** Lines added and removed across several changes, or null if none changed a file. */
+function sumStats(tools: AgentToolItem[]) {
+  const stats = tools.map(editStat).filter((s) => s !== null);
+  return stats.length ? { added: stats.reduce((n, s) => n + s.added, 0), removed: stats.reduce((n, s) => n + s.removed, 0) } : null;
+}
+
+/** The secondary text after a line's title: lines changed, or a file's length. */
+function toolDescription(item: AgentToolItem): ReactNode {
+  if (item.isError) return null;
+  const stat = editStat(item);
+  if (stat) return <DiffStat {...stat} />;
   const lines = lineCount(item.output);
   if (lines) return plural(Number(lines), "line", "lines");
   return null;
 }
 
-/** What a tool line shows when opened, or null when there's nothing more to see. */
-function toolDetails(item: AgentToolItem, shorten: (t: string) => string): ReactNode {
+/**
+ * The file change a tool call makes, as File Diffs: from Claude Code's hunks once it has run (real
+ * line numbers), otherwise from its input. A new file's lines are numbered from 1. Null when it
+ * isn't a file change.
+ */
+function fileDiffs(item: AgentToolItem, shorten: (t: string) => string, flat: boolean, header = true, wrap = false): ReactNode[] | null {
   const input = item.input ?? {};
+  const path = str(input.file_path ?? input.notebook_path);
+  const diff = (key: string, rows: DiffRow[]) => <FileDiff key={key} file={shorten(path)} rows={rows} language={langOf(path)} flat={flat} header={header} wrap={wrap} />;
+  if (item.patch?.length) return [diff("patch", rowsFromPatch(item.patch))];
+  if (item.name === "Edit" && typeof input.old_string === "string") return [diff("diff", rowsFromStrings(input.old_string, str(input.new_string)))];
+  if (item.name === "MultiEdit" && Array.isArray(input.edits)) {
+    return (input.edits as { old_string?: string; new_string?: string }[]).map((e, i) => diff(`diff${i}`, rowsFromStrings(str(e.old_string), str(e.new_string))));
+  }
+  if (item.name === "Write" && typeof input.content === "string") {
+    return [diff("content", input.content.replace(/\n$/, "").split("\n").map((text, i) => ({ type: "add", cur: i + 1, text })))];
+  }
+  return null;
+}
+
+/**
+ * What a tool line shows when opened, or null when there's nothing more to see. `diffOnly`: it's
+ * nothing but file diffs, which bring their own frame, so they needn't sit in a panel.
+ */
+function toolDetails(item: AgentToolItem, shorten: (t: string) => string, flat = true, row = false, header = true): { node: ReactNode; diffOnly: boolean } | null {
+  const input = item.input ?? {};
+  // A screenshot opens to just the picture, as in the Claude app: its input and the browser's
+  // notes about tabs say nothing the picture doesn't.
+  if (item.images?.length && shortName(item.name) === "computer" && ["screenshot", "zoom"].includes(str(input.action))) {
+    return { node: <Pictures images={item.images} />, diffOnly: false };
+  }
   const out = item.output !== null && item.output !== "" && !lineCount(item.output) ? shorten(item.output) : null;
   const parts: ReactNode[] = [];
-  if (item.name === "Edit" && typeof input.old_string === "string") {
-    parts.push(<DiffView key="diff" before={input.old_string} after={str(input.new_string)} language={langOf(input.file_path)} />);
-  } else if (item.name === "MultiEdit" && Array.isArray(input.edits)) {
-    (input.edits as { old_string?: string; new_string?: string }[]).forEach((e, i) =>
-      parts.push(<DiffView key={`diff${i}`} before={str(e.old_string)} after={str(e.new_string)} language={langOf(input.file_path)} />),
-    );
-  } else if (item.name === "Write" && typeof input.content === "string") {
-    parts.push(<CodeView key="content" code={input.content} language={langOf(input.file_path)} lineNumbers />);
+  const diffs = fileDiffs(item, shorten, flat, header);
+  if (diffs) {
+    parts.push(...diffs);
   } else if (item.name === "Bash") {
     const cmd = str(input.command);
     // The line already shows a short command; a long or multi-line one gets its own block.
-    if (cmd.includes("\n") || cmd.length > 80) parts.push(<CodeView key="cmd" code={cmd} language="bash" wrap />);
+    if (cmd.includes("\n") || cmd.length > 80) parts.push(<CodeSection key="cmd" title="Command" icon={IconTerminal2} code={cmd} language="bash" wrap maxHeight="20rem" />);
   } else if (!["Read", "Grep", "Glob", "TodoWrite"].includes(item.name) && Object.keys(input).length) {
-    parts.push(<CodeView key="input" code={str(input)} language="json" />);
+    parts.push(<CodeSection key="input" title="Input" icon={IconBraces} code={str(input)} language="json" maxHeight="20rem" />);
   }
   // A successful edit's "Edited" says nothing the line doesn't.
   const editDone = ["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(item.name) && !item.isError;
   if (out && !editDone) {
-    parts.push(<CodeView key="out" code={out} language={item.name === "Bash" ? "ansi" : "text"} wrap error={item.isError} />);
+    // In a group's row, output that's all there is goes without its header, as in Claude's app:
+    // the row above already says what ran and whether it failed. With a command or input above
+    // it, the headers tell the two apart.
+    const alone = row && parts.length === 0;
+    parts.push(
+      <CodeSection
+        key="out"
+        header={!alone}
+        title={item.isError ? "Error" : "Output"}
+        icon={item.isError ? IconAlertTriangle : IconCornerDownRight}
+        code={out}
+        language={!item.isError && item.name === "Bash" ? "ansi" : "text"}
+        wrap
+        error={item.isError}
+        maxHeight="20rem"
+      />,
+    );
   }
-  const note = outcomeNote(item);
-  if (note) parts.push(<p key="note" className="text-xs">{note}</p>);
-  return parts.length ? <div className="space-y-2">{parts}</div> : null;
-}
-
-/** What happened to a request once answered, when it wasn't simply allowed. */
-function outcomeNote(item: AgentToolItem) {
-  const a = item.approval;
-  if (!a || a.state === "pending" || a.state === "allowed") return null;
-  if (a.state === "cancelled") return "Expired before an answer";
-  if (a.requestId) return `You denied this${a.message ? `: ${a.message}` : ""}`;
-  return a.message || "Not allowed in this mode";
+  if (item.images?.length) parts.push(<Pictures key="images" images={item.images} />);
+  if (outcomeNote(item)) parts.push(<OutcomeRow key="note" item={item} />);
+  // Sections of a panel: the caller puts them in one, unless they're only diffs.
+  return parts.length ? { node: <>{parts}</>, diffOnly: !!diffs && parts.length === diffs.length } : null;
 }
 
 /**
- * One tool call as a Trace line: "Ran npm test". It opens to show the call's input and output;
- * file edits open to their diff. Put it inside a `Trace`.
+ * What happened to a request once answered, when it wasn't simply allowed: a lead in the step
+ * lines' grey and, when there is one, the reason in the text colour.
  */
-function ToolLine({ item, running, defaultOpen = false }: { item: AgentToolItem; running: boolean; defaultOpen?: boolean }) {
+function outcomeNote(item: AgentToolItem): { lead: string; reason?: string } | null {
+  const a = item.approval;
+  if (!a || a.state === "pending" || a.state === "allowed") return null;
+  if (a.state === "cancelled") return { lead: "Expired before an answer" };
+  if (a.requestId) return a.message ? { lead: "You denied this:", reason: a.message } : { lead: "You denied this" };
+  return a.message ? { lead: "Not allowed:", reason: a.message } : { lead: "Not allowed in this mode" };
+}
+
+/** A line of text in a tool's panel, with the diff header's icon and padding (styles.css, .panel-row). */
+function PanelRow({ icon: I, children }: { icon: Icon; children: ReactNode }) {
+  return (
+    <p className="panel-row">
+      <I aria-hidden />
+      <span className="min-w-0">{children}</span>
+    </p>
+  );
+}
+
+/** outcomeNote as a panel row. */
+function OutcomeRow({ item }: { item: AgentToolItem }) {
+  const note = outcomeNote(item);
+  if (!note) return null;
+  return (
+    <PanelRow icon={item.approval?.state === "cancelled" ? IconClock : IconBan}>
+      {note.lead}
+      {note.reason && <> <strong>{note.reason}</strong></>}
+    </PanelRow>
+  );
+}
+
+/**
+ * One tool call as a Trace line: "Ran npm test". It opens to a panel with the call's input and
+ * output; file edits open to their diff. Put it inside a `Trace`, or with `row`, inside a group's
+ * panel, where it's a full-width row and opens below itself in the same panel.
+ */
+function ToolLine({ item, running, row = false }: { item: AgentToolItem; running: boolean; row?: boolean }) {
   const state = toolState(item, running);
   const I = TOOL_ICONS[item.name] ?? IconTool;
   const shorten = useShorten();
   const status = state === "input-available" ? "running" : state === "output-error" ? "error" : undefined;
   const desc = toolDescription(item);
-  const details = toolDetails(item, shorten);
+  // Opened on its own, a change that's only diffs shows them as their own cards; anything else, and
+  // every row in a group's panel, has them flat inside the panel.
+  // The line above already names the file and its counts, so its diffs go without a header.
+  const own = toolDetails(item, shorten, false, false, false);
+  const details = row || !own?.diffOnly ? toolDetails(item, shorten, true, row, false) : own;
+  const pics = item.images ?? [];
   const line = (
     <TraceLine status={status}>
       <TraceIcon>
@@ -305,59 +969,95 @@ function ToolLine({ item, running, defaultOpen = false }: { item: AgentToolItem;
         <ToolTitle item={item} state={state} />
       </TraceTitle>
       {desc && <TraceDescription>{desc}</TraceDescription>}
+      {/* In a group's panel, right after the line; on its own, at the column's far end. */}
+      {row && <Thumbnails images={pics} />}
     </TraceLine>
   );
-  if (!details) return line;
+  const thumbs = !row && <Thumbnails images={pics} float />;
+  // A row in a group's panel has the section headers' padding (styles.css, .file-diff-head), so its
+  // icon sits in one column with theirs when it opens.
+  if (!details) return row ? <div className="px-3.5 py-3">{line}</div> : <>{line}{thumbs}</>;
   return (
-    <TraceCollapsible defaultOpen={defaultOpen}>
-      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>{details}</TraceCollapsibleContent>
-    </TraceCollapsible>
+    <>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger className={row ? "w-full rounded-none px-3.5 py-3 focus-visible:ring-inset" : undefined}>{line}</TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className={row ? "m-0 border-l-0 p-0" : PANEL_CONTENT}>
+          <div className={row ? "divide-y border-t" : details.diffOnly ? "space-y-2" : cn(PANEL, "divide-y")}>{details.node}</div>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+      {thumbs}
+    </>
+  );
+}
+
+/** The pictures a step sent back, full size in its opened panel. */
+function Pictures({ images }: { images: string[] }) {
+  return (
+    <div className="flex flex-wrap gap-2 p-3">
+      {images.map((src, i) => (
+        <img key={i} src={src} alt="" className="max-h-80 max-w-full rounded-[6px] border object-contain" />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Small previews of pictures a step sent back, as in the Claude app. `float`: at the column's far
+ * end, level with the line (its Line is `relative`), outside the line so its › stays by the words.
+ */
+function Thumbnails({ images, float = false }: { images: string[]; float?: boolean }) {
+  if (!images.length) return null;
+  return (
+    <span className={cn("flex shrink-0 gap-1.5", float ? "pointer-events-none absolute -top-1 right-0" : "ml-1")}>
+      {images.map((src, i) => (
+        <img key={i} src={src} alt="" className="h-7 w-11 rounded-[4px] border object-cover object-top" />
+      ))}
+    </span>
   );
 }
 
 /** A run of tool calls as one summary line (shadcn's Chain of Thought); open it for each call. */
 function ToolGroup({ tools, running }: { tools: AgentToolItem[]; running: boolean }) {
   const shorten = useShorten();
-  const [open, setOpen] = useState<boolean>();
   const working = running && tools.some((t) => t.output === null && t.approval?.state !== "denied");
   const failed = tools.filter((t) => t.isError).length;
   const last = tools[tools.length - 1];
+  const stat = sumStats(tools);
+  // The latest pictures the steps sent back, as the Claude app shows them on the line.
+  const pics = tools.flatMap((t) => t.images ?? []).slice(-2);
   return (
-    <Trace>
-      <TraceCollapsible open={open ?? working} onOpenChange={setOpen}>
+    <Line className="relative">
+      {/* Closed while it works too: the line says what it's doing now. */}
+      <TraceCollapsible>
         <TraceCollapsibleTrigger>
           <TraceLine status={working ? "running" : undefined}>
             <TraceIcon>
               <IconStack2 />
             </TraceIcon>
-            <TraceTitle>{groupSummary(tools)}</TraceTitle>
-            {failed > 0 && <TraceDescription className="text-destructive">{plural(failed, "failed", "failed")}</TraceDescription>}
+            {/* Failures are in the words, "(1 failed)", as in the Claude app; a lone file's name is brighter. */}
+            <TraceTitle>
+              {groupSummary(tools).map((s, i) => (s.file ? <span key={i} className="text-foreground">{s.text}</span> : s.text))}
+            </TraceTitle>
+            {stat && !working && <TraceDescription><DiffStat {...stat} /></TraceDescription>}
             {/* While it works, what it's doing now. */}
-            {working && !failed && <TraceDescription className="font-mono text-xs">{`${toolName(last.name)} ${shorten(last.summary)}`.slice(0, 60)}</TraceDescription>}
+            {working && !failed && <TraceDescription>{`${toolName(last.name)} ${shorten(last.summary)}`.slice(0, 60)}</TraceDescription>}
           </TraceLine>
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
-          <Trace>
+        <TraceCollapsibleContent className={PANEL_CONTENT}>
+          <div className={cn(PANEL, "divide-y")}>
             {tools.map((t) => (
-              <ToolLine key={t.id} item={t} running={running} />
+              <ToolLine key={t.id} item={t} running={running} row />
             ))}
-          </Trace>
+          </div>
         </TraceCollapsibleContent>
       </TraceCollapsible>
-    </Trace>
+      <Thumbnails images={pics} float />
+    </Line>
   );
 }
 
-/** Claude's thinking (shadcn's Reasoning): open while it streams, then "Thought for 4s". */
+/** Claude's thinking (shadcn's Reasoning): "Thinking" while it streams, then "Thought for 4s"; open it to read it. */
 function Thinking({ item }: { item: Extract<AgentItem, { kind: "thinking" }> }) {
-  const [open, setOpen] = useState<boolean>();
-  const scroller = useRef<HTMLDivElement>(null);
-  // Follow the newest line while it streams.
-  useEffect(() => {
-    const el = scroller.current;
-    if (item.streaming && el) el.scrollTop = el.scrollHeight;
-  }, [item.text, item.streaming]);
   const secs = item.durationMs ? Math.max(1, Math.round(item.durationMs / 1000)) : null;
   const line = (
     <TraceLine status={item.streaming ? "running" : undefined}>
@@ -368,18 +1068,17 @@ function Thinking({ item }: { item: Extract<AgentItem, { kind: "thinking" }> }) 
     </TraceLine>
   );
   // Nothing to open until the first words arrive.
-  if (!item.text) return <Trace>{line}</Trace>;
+  if (!item.text) return <Line>{line}</Line>;
   return (
-    <Trace>
-      <TraceCollapsible open={open ?? item.streaming} onOpenChange={setOpen}>
+    <Line>
+      <TraceCollapsible>
         <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
-          <div ref={scroller} className="max-h-48 scroll-fade-y overflow-y-auto">
-            <Markdown text={item.text} streaming={item.streaming} className="text-muted-foreground" />
-          </div>
+        {/* No box: the thoughts as plain grey text, lined up with the line's title. */}
+        <TraceCollapsibleContent className={cn(PANEL_CONTENT, "pl-6")}>
+          <Markdown text={item.text} streaming={item.streaming} className="text-muted-foreground" />
         </TraceCollapsibleContent>
       </TraceCollapsible>
-    </Trace>
+    </Line>
   );
 }
 
@@ -404,159 +1103,498 @@ export function ItemView({ item, running }: { item: AgentItem; running: boolean 
     case "thinking":
       return <Thinking item={item} />;
     case "tool":
-      if (item.name === "AskUserQuestion") return <QuestionCard item={item} />;
-      if (item.name === "ExitPlanMode") return <PlanCard item={item} />;
-      if (item.approval?.state === "pending") return <ApprovalCard item={item} />;
+      // Waiting on you: it's in the dock above the message box (PendingDock), not here.
+      if (item.approval?.state === "pending") return null;
+      if (item.name === "AskUserQuestion") return <AnsweredQuestions item={item} questions={questionsOf(item)} />;
+      if (item.name === "ExitPlanMode") return <PlanLine item={item} />;
       return (
-        <Trace>
-          <ToolLine item={item} running={running} defaultOpen={["Edit", "MultiEdit", "Write"].includes(item.name) && !item.isError} />
-        </Trace>
+        <Line className="relative">
+          <ToolLine item={item} running={running} />
+        </Line>
       );
     case "turnEnd":
       if (item.outcome === "completed") return null;
       return (
-        <p className={cn("flex items-start gap-1.5 text-xs", item.outcome === "error" ? "text-destructive" : "text-muted-foreground")}>
-          {item.outcome === "error" ? <IconAlertTriangle className="mt-px size-3.5 shrink-0" /> : <IconPlayerStop className="mt-px size-3.5 shrink-0" />}
-          <span className="whitespace-pre-wrap">{item.outcome === "stopped" ? "Stopped" : item.detail || "Something went wrong."}</span>
-        </p>
+        <StatusLine icon={item.outcome === "error" ? IconAlertTriangle : IconPlayerStop} error={item.outcome === "error"}>
+          {item.outcome === "stopped" ? "Stopped" : item.detail || "Something went wrong."}
+        </StatusLine>
       );
     case "notice":
       return (
-        <p className={cn("rounded-lg px-3 py-2 text-xs whitespace-pre-wrap", item.error ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground")}>
+        <StatusLine icon={item.error ? IconAlertTriangle : IconInfoCircle} error={item.error}>
           {item.text}
-        </p>
+        </StatusLine>
       );
   }
 }
 
-/**
- * A request waiting on you, as shadcn's Confirmation: an outlined Item on the card surface. Its
- * icon is amber, the colour that marks things to answer, as it's the one thing the turn waits on.
- */
-function Ask({ icon: I, title, action, children, footer }: { icon: Icon; title: ReactNode; action?: ReactNode; children?: ReactNode; footer?: ReactNode }) {
+/** A notice or a turn's end, as a plain line like the tool calls; red when something failed. */
+function StatusLine({ icon: I, error, children }: { icon: Icon; error: boolean; children: ReactNode }) {
   return (
-    <Item variant="outline" className="card-rim gap-y-3 rounded-[10px] bg-card">
-      <ItemMedia variant="icon" className="text-star">
-        <I />
-      </ItemMedia>
-      <ItemContent className="min-w-0">
-        <ItemTitle className="min-w-0 font-medium [overflow-wrap:anywhere]">{title}</ItemTitle>
-      </ItemContent>
-      {action && <ItemActions>{action}</ItemActions>}
-      {children && <div className="w-full min-w-0 basis-full">{children}</div>}
-      {footer && <ItemFooter className="w-full basis-full">{footer}</ItemFooter>}
-    </Item>
+    <Line>
+      <TraceLine status={error ? "error" : undefined} className="items-start">
+        <TraceIcon className="h-5">
+          <I />
+        </TraceIcon>
+        <TraceTitle className="whitespace-pre-wrap">{children}</TraceTitle>
+      </TraceLine>
+    </Line>
   );
 }
 
-/** Allow / Deny, with a note for Claude when you deny; buttons and note the same height. */
-function ApprovalButtons({ item, allowLabel = "Allow", denyLabel = "Deny", notePlaceholder }: { item: AgentToolItem; allowLabel?: string; denyLabel?: string; notePlaceholder: string }) {
-  const [note, setNote] = useState("");
-  const deny = () => answer(item, { allow: false, message: note.trim() || undefined });
+/** The questions an AskUserQuestion call carries, without empty ones. */
+const questionsOf = (item: AgentToolItem) => ((item.input?.questions as AgentQuestion[] | undefined) ?? []).filter((q) => q?.question);
+
+/** The first request in a session that's waiting on you, if any: it's what the dock shows. */
+export function pendingOf(items: AgentItem[] | undefined): AgentToolItem | null {
+  return (items?.find((it) => it.kind === "tool" && it.approval?.state === "pending") as AgentToolItem | undefined) ?? null;
+}
+
+/**
+ * What you typed in the message box while a request waits: it answers the request instead, so
+ * Claude reads it (a question or plan is set aside, a tool call refused, with your words as why).
+ */
+export function replyInstead(item: AgentToolItem, text: string) {
+  answer(item, { allow: false, message: text });
+}
+
+/**
+ * The request waiting on you, docked above the message box as in the Claude app: a question, a
+ * tool call to allow, or Claude's plan. It floats, so it wears the right-click menu's frosted glass
+ * (styles.css, .menu-glass), its 14px corner and 8px padding, rows, sliding hover pill and
+ * engraved dividers. Inner cards take the corner less the padding: 6px.
+ */
+export function PendingDock({ item, projectPath, onOpenPlan }: { item: AgentToolItem; projectPath?: string; onOpenPlan?: () => void }) {
   return (
-    <div className="flex w-full min-w-0 items-center gap-1.5">
-      <Button size="xs" onClick={() => answer(item, { allow: true })}>
-        <IconCheck />
-        {allowLabel}
-      </Button>
-      <Button size="xs" variant="outline" onClick={deny}>
-        <IconX />
-        {denyLabel}
-      </Button>
-      <Input
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && note.trim() && deny()}
-        placeholder={notePlaceholder}
-        className="h-7.5 min-w-0 flex-1 text-xs"
-      />
+    <ProjectPath.Provider value={projectPath}>
+      <div
+        data-slot="pending-dock"
+        className="menu-glass flex max-h-[60vh] min-h-0 flex-col rounded-[14px] p-2 text-popover-foreground duration-150 ease-(--ease-out-soft) animate-in fade-in-0 slide-in-from-bottom-2"
+      >
+        {item.name === "AskUserQuestion" ? (
+          <QuestionDock key={item.id} item={item} />
+        ) : item.name === "ExitPlanMode" ? (
+          <PlanDock item={item} onOpenPlan={onOpenPlan} />
+        ) : (
+          <ApprovalDock item={item} />
+        )}
+      </div>
+    </ProjectPath.Provider>
+  );
+}
+
+/**
+ * A part of the dock whose content changes height (the question card's options, from one question
+ * to the next): it follows at the speed of a step opening in the conversation (ui/trace.tsx),
+ * 160ms growing and 120ms shrinking on a sharp ease-out. Animating this part, not the whole card,
+ * keeps what's below it (the typing row) moving with the edge instead of jumping. The content is
+ * measured inside; past the dock's max height it scrolls.
+ */
+function DockResize(props: ComponentProps<"div">) {
+  const inner = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ h: number; grow: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const el = inner.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const h = el.offsetHeight;
+      setSize((s) => (s?.h === h ? s : { h, grow: !s || h > s.h }));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div
+      style={{ height: size?.h ?? "auto", transitionDuration: size?.grow === false ? "120ms" : "160ms" }}
+      className="no-scrollbar min-h-0 overflow-y-auto transition-[height] ease-[cubic-bezier(0.23,1,0.32,1)] scroll-fade-y motion-reduce:transition-none"
+    >
+      <div ref={inner} {...props} />
     </div>
   );
 }
 
-/** A tool call waiting for your OK: what it will do, then Allow / Deny. */
-function ApprovalCard({ item }: { item: AgentToolItem }) {
-  const shorten = useShorten();
-  const details = toolDetails(item, shorten);
-  const why = typeof item.input?.description === "string" ? item.input.description : null;
+/** The dock's first row: an amber icon (what's waiting on you) if any, the title, and controls at its end. */
+function DockHeader({ icon: I, children, end }: { icon?: Icon; children: ReactNode; end?: ReactNode }) {
   return (
-    <Ask
-      icon={IconAlertTriangle}
-      title={<ToolTitle item={item} state="approval-requested" prefix="Allow Claude to" />}
-      footer={<ApprovalButtons item={item} notePlaceholder="Optional: why not, or what to do instead" />}
-    >
-      {(why || details) && (
-        <div className="space-y-2">
-          {why && <p className="text-xs text-muted-foreground">{why}</p>}
-          {details}
-        </div>
-      )}
-    </Ask>
+    <div className="flex min-h-7.5 shrink-0 items-center gap-2.5 pl-2.5">
+      {I && <I className="size-4.5 shrink-0 text-star" aria-hidden />}
+      <div className="min-w-0 flex-1 py-1 text-sm font-medium [overflow-wrap:anywhere]">{children}</div>
+      {end && <div className="flex shrink-0 items-center gap-0.5">{end}</div>}
+    </div>
   );
 }
 
-/** Claude asking you something (AskUserQuestion), one question at a time with shadcn's Questionnaire. */
-function QuestionCard({ item }: { item: AgentToolItem }) {
-  const questions = ((item.input?.questions as AgentQuestion[] | undefined) ?? []).filter((q) => q?.question);
-  const pending = item.approval?.state === "pending";
-  const defs = useMemo(
-    () => questions.map((q, i) => ({ name: `q${i}`, required: true, choices: q.options.map((_, j) => ({ value: `o${j}` })) })),
-    [questions],
+/** The menus' engraved divider, edge to edge. */
+const DockDivider = () => <div className="menu-divider -mx-2 my-1.5 shrink-0" />;
+
+/**
+ * The dock's answer row, at its right as in the Claude app: Add note, then refuse, then the
+ * primary answer. Add note swaps the row for a note field with Back and Send; Send refuses with
+ * your note, so Claude reads it as what to do instead (Esc goes back, Enter sends).
+ */
+function DockAnswer({ item, allowLabel = "Allow", denyLabel = "Deny", notePlaceholder }: { item: AgentToolItem; allowLabel?: string; denyLabel?: string; notePlaceholder: string }) {
+  const [noting, setNoting] = useState(false);
+  if (noting) return <NoteRow item={item} placeholder={notePlaceholder} onBack={() => setNoting(false)} />;
+  return (
+    <div className="flex shrink-0 items-center justify-end gap-1.5">
+      <Button size="sm" variant="ghost" onClick={() => setNoting(true)}>
+        Add note
+      </Button>
+      <Button size="sm" variant="outline" className="bg-transparent dark:bg-transparent" onClick={() => answer(item, { allow: false })}>
+        {denyLabel}
+      </Button>
+      <Button size="sm" onClick={() => answer(item, { allow: true })}>
+        {allowLabel}
+      </Button>
+    </div>
   );
+}
 
-  if (!pending) return <AnsweredQuestions item={item} questions={questions} />;
+/** A note for Claude in place of the answer row: Back, or Send to refuse with it (Esc, Enter). */
+function NoteRow({ item, placeholder, onBack }: { item: AgentToolItem; placeholder: string; onBack: () => void }) {
+  const [note, setNote] = useState("");
+  const send = () => note.trim() && answer(item, { allow: false, message: note.trim() });
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <input
+        autoFocus
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") send();
+          else if (e.key === "Escape") onBack();
+        }}
+        placeholder={placeholder}
+        aria-label="Note for Claude"
+        className="h-9.5 min-w-0 flex-1 bg-transparent px-2.5 text-sm outline-none placeholder:text-muted-foreground"
+      />
+      <Button size="sm" variant="outline" className="bg-transparent dark:bg-transparent" onClick={onBack}>
+        Back
+      </Button>
+      <Button size="sm" disabled={!note.trim()} onClick={send}>
+        Send
+      </Button>
+    </div>
+  );
+}
 
-  const submit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const data = new FormData(e.currentTarget);
-    const answers = Object.fromEntries(
-      questions.map((q, i) => {
-        const values = data.getAll(`q${i}`).map(String).filter((v) => v.trim());
-        const typed = values.find((v) => !/^o\d+$/.test(v));
-        const picked = values.filter((v) => /^o\d+$/.test(v)).map((v) => q.options[Number(v.slice(1))]?.label ?? v);
-        return [q.question, typed?.trim() || picked.join(", ")];
-      }),
-    );
-    answer(item, { allow: true, answers });
+/** What the approval asks, as a question: "Allow Claude to run this command?" */
+function approvalQuestion(name: string) {
+  const what: Record<string, string> = {
+    Bash: "run this command",
+    Edit: "edit this file",
+    MultiEdit: "edit this file",
+    Write: "write this file",
+    NotebookEdit: "edit this notebook",
+    Read: "read this file",
+    Grep: "search these files",
+    Glob: "find these files",
+    WebFetch: "fetch this page",
+    WebSearch: "search the web",
   };
+  return `Allow Claude to ${what[name] ?? `use ${toolName(name)}`}?`;
+}
+
+/**
+ * A tool call waiting for your OK, laid out as the Claude app's approval card: the question, then
+ * Claude's reason in grey and what it will do (a command always in full, with a `$` prompt; a file
+ * change as its diff), then Add note / Deny / Allow.
+ */
+function ApprovalDock({ item }: { item: AgentToolItem }) {
+  const shorten = useShorten();
+  const why = typeof item.input?.description === "string" ? item.input.description : null;
+  const own = toolDetails(item, shorten, false);
+  const details =
+    item.name === "Bash" ? null
+    : own?.diffOnly ? own
+    : toolDetails(item, shorten, true);
+  // A command shows in full however short; a tool with nothing more to show shows its target.
+  const plain = item.name === "Bash" ? str(item.input?.command) : !details && item.summary ? shorten(item.summary) : null;
+  return (
+    <>
+      <DockHeader>{approvalQuestion(item.name)}</DockHeader>
+      <DockDivider />
+      <div className="min-h-0 space-y-2 overflow-y-auto scroll-fade-y">
+        {why && <p className="px-2.5 pt-0.5 text-sm text-muted-foreground">{why}</p>}
+        {plain ? (
+          <div className="[&_.file-diff]:rounded-[6px]">
+            <CodeSection framed header={false} prompt={item.name === "Bash"} title="Command" code={plain} language={item.name === "Bash" ? "bash" : "text"} wrap maxHeight="20rem" />
+          </div>
+        ) : details?.diffOnly ? (
+          <div className="space-y-2 [&_.file-diff]:rounded-[6px]">{details.node}</div>
+        ) : (
+          details && <div className={cn(PANEL, "divide-y rounded-[6px]")}>{details.node}</div>
+        )}
+      </div>
+      <DockDivider />
+      <DockAnswer item={item} notePlaceholder="Tell Claude what to do instead" />
+    </>
+  );
+}
+
+/** The plan's text from an ExitPlanMode call, or a line saying there's none. */
+export const planText = (item: AgentToolItem) => str(item.input?.plan) || "_Claude didn't include the plan's text._";
+
+/** A plan's name: its first heading, else its first line. */
+function planTitle(plan: string) {
+  const heading = /^#{1,6}\s+(.+)$/m.exec(plan)?.[1];
+  const first = plan.split("\n").find((l) => l.trim())?.replace(/^[#>*\-\s]+/, "");
+  return (heading ?? first ?? "").replace(/[*_`]/g, "").trim() || "Untitled plan";
+}
+
+/**
+ * Claude's plan in plan mode (ExitPlanMode), as the Claude app's plan card: what it is and its
+ * name, Open plan to read it in full (the floating plan panel, conversation.tsx), then Reject /
+ * Revise… at the left and Accept / a split "Accept and …" button at the right. Accept carries on in
+ * the mode under plan mode; the split button switches the session to Auto or Accept edits first, its
+ * chevron picking which (remembered on this device, like the Claude app's). Revise… opens a note
+ * for Claude, who keeps planning with it.
+ */
+function PlanDock({ item, onOpenPlan }: { item: AgentToolItem; onOpenPlan?: () => void }) {
+  const [revising, setRevising] = useState(false);
+  const accept = async (mode?: PlanAccept) => {
+    // Still in plan mode until the answer lands, so the switch changes nothing before it.
+    if (mode) await setMode(item.sessionId, mode, true).catch((e) => toast.error(errorText(e)));
+    answer(item, { allow: true });
+  };
+  const outline = "bg-transparent dark:bg-transparent";
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-3 pl-2.5">
+        <div className="min-w-0 flex-1 py-1">
+          <div className="text-sm font-medium">Claude proposed a plan</div>
+          <div className="truncate text-sm text-muted-foreground">{planTitle(planText(item))}</div>
+        </div>
+        {onOpenPlan && (
+          <Button size="sm" variant="ghost" onClick={onOpenPlan}>
+            Open plan
+          </Button>
+        )}
+      </div>
+      <DockDivider />
+      {revising ? (
+        <NoteRow item={item} placeholder="Tell Claude what to change in the plan" onBack={() => setRevising(false)} />
+      ) : (
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button size="sm" variant="outline" className={outline} onClick={() => answer(item, { allow: false })}>
+            Reject
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setRevising(true)}>
+            Revise…
+          </Button>
+          <Button size="sm" variant="outline" className={cn("ml-auto", outline)} onClick={() => void accept()}>
+            Accept
+          </Button>
+          <AcceptSplit onAccept={(m) => void accept(m)} />
+        </div>
+      )}
+    </>
+  );
+}
+
+type PlanAccept = "auto" | "acceptEdits";
+const PLAN_ACCEPT: Record<PlanAccept, string> = { auto: "Accept and use Auto", acceptEdits: "Accept and allow edits" };
+const PLAN_ACCEPT_KEY = "planAccept";
+
+/**
+ * A split button: the action, the floating action bar's pill divider, and a chevron that opens a menu of the other
+ * choices. Picking one only swaps the button (and is kept for next time); it doesn't accept, so a
+ * stray click in the menu can't start Claude working. Ctrl+Enter presses the button from anywhere,
+ * the message box included (caught before it, so it doesn't also send).
+ */
+function AcceptSplit({ onAccept }: { onAccept: (mode: PlanAccept) => void }) {
+  const [mode, setChoice] = useState<PlanAccept>(() =>
+    localStorage.getItem(PLAN_ACCEPT_KEY) === "acceptEdits" ? "acceptEdits" : "auto",
+  );
+  const pick = (m: PlanAccept) => {
+    setChoice(m);
+    localStorage.setItem(PLAN_ACCEPT_KEY, m);
+  };
+  const latest = useRef(() => onAccept(mode));
+  latest.current = () => onAccept(mode);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey && e.key === "Enter") || e.repeat || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      latest.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+  return (
+    // One blue 38px button, 10px corners, in two halves that each light up on their own hover:
+    // the action and a 40px chevron. Their touching edges drop the see-through border buttons
+    // have (bg-clip-padding), so no hairline of the card shows at the seam, and the action skips
+    // the press nudge so the halves never step out of line. The divider is a full-height 1px line
+    // over the seam, a lighter mix of the accent (primary + 30% white), so it follows the accent
+    // colour setting. Buttons paint inside a see-through 1px border (bg-clip-padding), so their blue
+    // stops a screen pixel short of top and bottom; the line takes the same border, or it pokes out.
+    <div className="relative flex shrink-0">
+      <Button
+        size="sm"
+        className="rounded-r-none border-r-0 active:not-aria-[haspopup]:translate-y-0"
+        onClick={() => onAccept(mode)}
+      >
+        {PLAN_ACCEPT[mode]}
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="icon-sm" className="w-10 rounded-l-none border-l-0 aria-expanded:bg-primary/80" aria-label="More ways to accept">
+            <IconChevronDown />
+          </Button>
+        </DropdownMenuTrigger>
+        {/* Above, as in the Claude app, so it doesn't cover the message box. The chevron half runs to
+            the button's edges, so end-aligned the menu lines up with the button's right edge, with
+            the menus' usual 4px gap above it. */}
+        <DropdownMenuContent side="top" align="end" className="w-max">
+          {(Object.keys(PLAN_ACCEPT) as PlanAccept[]).map((m) => (
+            <DropdownMenuItem key={m} onSelect={() => pick(m)}>
+              {PLAN_ACCEPT[m]}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <div aria-hidden className="pointer-events-none absolute inset-y-0 right-10 w-px translate-x-1/2 border-y border-transparent bg-clip-padding bg-[color-mix(in_oklab,var(--primary),white_30%)]" />
+    </div>
+  );
+}
+
+/**
+ * Claude asking you something (AskUserQuestion), one question at a time: its options as menu rows
+ * numbered 1 to n, then a row to type your own answer. Click an option or press its number to
+ * answer and move on; the last answer sends them all. ‹ › (or the arrow keys) page back and
+ * forth, keeping what you picked; × or Esc sets the questions aside. A question that takes several
+ * answers ticks them instead, and Next moves on.
+ */
+function QuestionDock({ item }: { item: AgentToolItem }) {
+  const questions = useMemo(() => questionsOf(item), [item]);
+  const n = questions.length;
+  const [at, setAt] = useState(0);
+  const [picks, setPicks] = useState<number[][]>(() => questions.map(() => []));
+  const [typed, setTyped] = useState<string[]>(() => questions.map(() => ""));
+  const host = useRef<HTMLDivElement>(null);
+  // Keys go to the dock, not the message box, as soon as a question arrives.
+  useEffect(() => host.current?.focus({ preventScroll: true }), []);
+  if (!n) return null;
+  const q = questions[at];
+
+  const send = (p: number[][], t: string[]) =>
+    answer(item, {
+      allow: true,
+      answers: Object.fromEntries(
+        questions.map((q, i) => [q.question, t[i].trim() || p[i].map((j) => q.options[j]?.label).filter(Boolean).join(", ") || "(skipped)"]),
+      ),
+    });
+  /** On to the next question, or send them all after the last. */
+  const next = (p = picks, t = typed) => (at < n - 1 ? setAt(at + 1) : send(p, t));
+  const choose = (j: number) => {
+    if (!q.options[j]) return;
+    const mine = picks[at];
+    const p = picks.map((x, i) => (i !== at ? x : q.multiSelect ? (mine.includes(j) ? mine.filter((k) => k !== j) : [...mine, j].sort()) : [j]));
+    const t = typed.map((x, i) => (i === at ? "" : x));
+    setPicks(p);
+    setTyped(t);
+    if (!q.multiSelect) next(p, t);
+  };
+  const skip = () => {
+    const p = picks.map((x, i) => (i === at ? [] : x));
+    const t = typed.map((x, i) => (i === at ? "" : x));
+    setPicks(p);
+    setTyped(t);
+    next(p, t);
+  };
+  const dismiss = () => answer(item, { allow: false, message: "The user set the questions aside." });
+  const answered = picks[at].length > 0 || typed[at].trim() !== "";
 
   return (
-    <Ask
-      icon={IconHelpCircle}
-      title={questions.length > 1 ? `Claude has ${questions.length} questions` : "Claude has a question"}
-      action={
-        <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => answer(item, { allow: false, message: "The user skipped the question." })}>
-          Skip
-        </Button>
-      }
+    <div
+      ref={host}
+      tabIndex={-1}
+      className="flex min-h-0 flex-col outline-none"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") return dismiss();
+        // In the typing row, keys are letters, not shortcuts.
+        if (e.target instanceof HTMLInputElement) return;
+        if (/^[1-9]$/.test(e.key)) {
+          e.preventDefault();
+          choose(Number(e.key) - 1);
+        } else if (e.key === "ArrowLeft" && at > 0) setAt(at - 1);
+        else if (e.key === "ArrowRight" && at < n - 1) setAt(at + 1);
+      }}
     >
-      <Questionnaire items={defs} defaultItem="q0" shortcuts="numbers" onSubmit={submit} className="gap-3">
-        {questions.length > 1 && <QuestionnaireProgress />}
-        {questions.map((q, i) => (
-          <QuestionnaireItem key={i} name={`q${i}`} required multiple={q.multiSelect} className="gap-3">
-            <QuestionnaireTitle className="mb-0! text-sm">{q.question}</QuestionnaireTitle>
-            <QuestionnaireChoices className="gap-1.5">
-              {q.options.map((o, j) => (
-                <QuestionnaireChoice key={j} value={`o${j}`} className="min-h-0 rounded-[7px] py-2">
-                  <span className="font-medium">{o.label}</span>
-                  {o.description && <QuestionnaireChoiceDescription className="text-xs">{o.description}</QuestionnaireChoiceDescription>}
-                </QuestionnaireChoice>
-              ))}
-              <QuestionnaireInput aria-label="Your own answer" placeholder="Or type your own answer" className="h-8.5 rounded-[7px] text-sm" />
-            </QuestionnaireChoices>
-            <QuestionnaireError />
-          </QuestionnaireItem>
-        ))}
-        <QuestionnaireActions className="min-h-0">
-          {questions.length > 1 && <QuestionnairePrevious size="xs" />}
-          <QuestionnaireNext size="xs">Next</QuestionnaireNext>
-          <QuestionnaireSubmit size="xs">
-            <IconCheck />
-            Answer
-          </QuestionnaireSubmit>
-        </QuestionnaireActions>
-      </Questionnaire>
-    </Ask>
+      <DockHeader
+        end={
+          <>
+            {n > 1 && (
+              <>
+                <Button variant="ghost" size="icon-xs" aria-label="Previous question" disabled={at === 0} onClick={() => setAt(at - 1)}>
+                  <IconChevronLeft />
+                </Button>
+                <span className="px-0.5 text-xs text-muted-foreground tabular-nums">
+                  {at + 1} of {n}
+                </span>
+                <Button variant="ghost" size="icon-xs" aria-label="Next question" disabled={at === n - 1} onClick={() => setAt(at + 1)}>
+                  <IconChevronRight />
+                </Button>
+              </>
+            )}
+            <Button variant="ghost" size="icon-xs" aria-label="Set the questions aside" title="Set aside (Esc)" onClick={dismiss}>
+              <IconX />
+            </Button>
+          </>
+        }
+      >
+        {q.question}
+      </DockHeader>
+      <DockDivider />
+      <DockResize role={q.multiSelect ? "group" : "radiogroup"} aria-label={q.question} className="relative isolate">
+        <SidebarHoverPill rows='[data-slot="dock-option"]' className="menu-hover-pill" />
+        {q.options.map((o, j) => {
+          const on = picks[at].includes(j);
+          return (
+            <button
+              key={j}
+              type="button"
+              role={q.multiSelect ? "checkbox" : "radio"}
+              aria-checked={on}
+              data-slot="dock-option"
+              onClick={() => choose(j)}
+              className="relative flex w-full cursor-default items-center gap-2.5 rounded-md corner-smooth py-2.5 pr-8 pl-2.5 text-left text-sm outline-hidden select-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <span className="dock-key">{j + 1}</span>
+              <span className="min-w-0 flex-1">
+                {o.label}
+                {o.description && <span className="block text-xs text-muted-foreground">{o.description}</span>}
+              </span>
+              {on && <IconCheck className="absolute top-1/2 right-2.5 size-4.5 shrink-0 -translate-y-1/2" />}
+            </button>
+          );
+        })}
+      </DockResize>
+      <DockDivider />
+      <div className="flex shrink-0 items-center gap-2.5 pl-2.5">
+        <span className="dock-key">
+          <IconPencil />
+        </span>
+        <input
+          value={typed[at]}
+          onChange={(e) => {
+            const v = e.target.value;
+            setTyped(typed.map((x, i) => (i === at ? v : x)));
+            // Your own words stand in for the options.
+            if (v && picks[at].length) setPicks(picks.map((x, i) => (i === at ? [] : x)));
+          }}
+          onKeyDown={(e) => e.key === "Enter" && typed[at].trim() && next()}
+          placeholder="Something else"
+          aria-label="Your own answer"
+          className="h-9.5 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+        />
+        <Button size="sm" variant={answered ? "default" : "ghost"} onClick={() => (answered ? next() : skip())}>
+          {!answered ? "Skip" : at < n - 1 ? "Next" : "Send"}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -567,7 +1605,7 @@ function AnsweredQuestions({ item, questions }: { item: AgentToolItem; questions
   const first = questions[0];
   const title = skipped ? "Skipped Claude's question" : questions.length === 1 ? `Answered: ${answers?.[first.question] ?? ""}` : `Answered ${questions.length} questions`;
   return (
-    <Trace>
+    <Line>
       <TraceCollapsible>
         <TraceCollapsibleTrigger>
           <TraceLine>
@@ -577,52 +1615,43 @@ function AnsweredQuestions({ item, questions }: { item: AgentToolItem; questions
             <TraceTitle>{title}</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent className="space-y-1.5">
-          {questions.map((q) => (
-            <p key={q.question}>
-              {q.question} <span className="font-medium text-foreground">{answers?.[q.question] ?? "(no answer)"}</span>
-            </p>
-          ))}
-          {outcomeNote(item) && <p className="text-xs">{outcomeNote(item)}</p>}
+        <TraceCollapsibleContent className={PANEL_CONTENT}>
+          <div className={cn(PANEL, "divide-y")}>
+            {questions.map((q) => (
+              <PanelRow key={q.question} icon={IconHelpCircle}>
+                {q.question} <strong>{answers?.[q.question] ?? "(no answer)"}</strong>
+              </PanelRow>
+            ))}
+            <OutcomeRow item={item} />
+          </div>
         </TraceCollapsibleContent>
       </TraceCollapsible>
-    </Trace>
+    </Line>
   );
 }
 
-/** Claude's plan in plan mode (ExitPlanMode): approve it to let Claude start, or keep planning. */
-function PlanCard({ item }: { item: AgentToolItem }) {
-  const plan = str(item.input?.plan);
-  const pending = item.approval?.state === "pending";
-  const body = <Markdown text={plan || "_Claude didn't include the plan's text._"} className="rounded-[7px] border bg-background px-3 py-2.5 text-foreground" />;
-  if (!pending) {
-    const approved = item.approval?.state === "allowed";
-    return (
-      <Trace>
-        <TraceCollapsible>
-          <TraceCollapsibleTrigger>
-            <TraceLine>
-              <TraceIcon>
-                <IconListCheck />
-              </TraceIcon>
-              <TraceTitle>{approved ? "Approved the plan" : item.approval ? "Kept planning" : "Plan"}</TraceTitle>
-            </TraceLine>
-          </TraceCollapsibleTrigger>
-          <TraceCollapsibleContent className="space-y-1.5">
-            {body}
-            {outcomeNote(item) && <p className="text-xs">{outcomeNote(item)}</p>}
-          </TraceCollapsibleContent>
-        </TraceCollapsible>
-      </Trace>
-    );
-  }
+/** Claude's plan once answered: a line that opens to the plan, and what you said. */
+function PlanLine({ item }: { item: AgentToolItem }) {
+  const text = str(item.input?.plan) || "_Claude didn't include the plan's text._";
+  const approved = item.approval?.state === "allowed";
   return (
-    <Ask
-      icon={IconListCheck}
-      title="Claude's plan is ready"
-      footer={<ApprovalButtons item={item} allowLabel="Approve plan" denyLabel="Keep planning" notePlaceholder="Optional: what to change in the plan" />}
-    >
-      {body}
-    </Ask>
+    <Line>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine>
+            <TraceIcon>
+              <IconListCheck />
+            </TraceIcon>
+            <TraceTitle>{approved ? "Approved the plan" : item.approval ? "Kept planning" : "Plan"}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className={PANEL_CONTENT}>
+          <div className={cn(PANEL, "divide-y")}>
+            <Markdown text={text} className="px-2.5 py-2 text-foreground" />
+            <OutcomeRow item={item} />
+          </div>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Line>
   );
 }

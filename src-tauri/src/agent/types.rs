@@ -20,8 +20,10 @@ pub struct Project {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
-    /// Asks before commands and file edits.
+    /// Asks before commands and file edits ("Manual" in the menu, as in the Claude app).
     Supervised,
+    /// Claude Code decides what needs asking (the CLI's `auto` mode).
+    Auto,
     /// Edits files without asking; still asks before other actions.
     AcceptEdits,
     /// Never asks.
@@ -32,6 +34,7 @@ impl Mode {
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Supervised => "supervised",
+            Mode::Auto => "auto",
             Mode::AcceptEdits => "acceptEdits",
             Mode::FullAccess => "fullAccess",
         }
@@ -39,6 +42,7 @@ impl Mode {
 
     pub fn parse(s: &str) -> Mode {
         match s {
+            "auto" => Mode::Auto,
             "acceptEdits" => Mode::AcceptEdits,
             "fullAccess" => Mode::FullAccess,
             _ => Mode::Supervised,
@@ -71,6 +75,10 @@ pub struct Session {
     pub running: bool,
     /// Not stored: approvals, questions or plans waiting for an answer.
     pub waiting: usize,
+    /// Not stored: Claude is mid-turn in this conversation in another app (the Claude app or the
+    /// CLI), as read from the file it saves: its last message isn't a finished reply, and the file
+    /// changed in the last few minutes. Relay can only watch that turn, not stop or answer it.
+    pub busy_elsewhere: bool,
     /// Started outside Relay (the Claude app or the CLI). Its history is read from the file Claude
     /// Code saved, which also has anything said in it since, in either app.
     pub from_claude: bool,
@@ -122,6 +130,13 @@ pub enum ItemBody {
         output: Option<String>,
         is_error: bool,
         approval: Option<Approval>,
+        /// A file change's hunks with real line numbers (Claude Code's `structuredPatch`: oldStart,
+        /// newStart, and lines starting " ", "+" or "-"), once the edit has run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch: Option<Value>,
+        /// Pictures the tool sent back (a screenshot), as data URLs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<String>>,
     },
     /// The end of a turn.
     #[serde(rename_all = "camelCase")]

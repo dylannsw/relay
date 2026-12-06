@@ -299,6 +299,10 @@ export const api = {
   /** The Code page: Claude Code sessions run by the CLI installed on this PC. */
   agent: {
     cliStatus: () => call<AgentCliStatus>("agent_cli_status"),
+    /** The newest published Claude Code version. */
+    cliLatest: () => call<string>("agent_cli_latest"),
+    /** Runs `claude update` and returns the CLI's status afterwards. */
+    cliUpdate: () => call<AgentCliStatus>("agent_cli_update"),
     projects: () => call<AgentProject[]>("agent_projects"),
     addProject: (path: string) => call<AgentProject>("agent_add_project", { path }),
     /** Removes it from Relay; the folder is untouched. */
@@ -315,9 +319,17 @@ export const api = {
       call<void>("agent_answer", { sessionId, requestId, answer }),
     setMode: (sessionId: string, mode: AgentMode, plan: boolean) =>
       call<AgentSession>("agent_set_mode", { sessionId, mode, plan }),
+    /** The Claude app's "Allow bypass permissions mode", read from its config. */
+    bypassAllowed: () => call<boolean>("agent_bypass_allowed"),
+    /** Turns it on or off in the Claude app's config; what it is afterwards. */
+    setBypassAllowed: (on: boolean) => call<boolean>("agent_set_bypass_allowed", { on }),
     rename: (sessionId: string, title: string) => call<void>("agent_rename_session", { sessionId, title }),
     /** Archives a session (hidden from Relay, kept for the Claude app); `forever` deletes its saved conversation too. */
     deleteSession: (sessionId: string, forever = false) => call<void>("agent_delete_session", { sessionId, forever }),
+    /** The project's git changes against its last commit, new files included, as unified diff text. */
+    gitDiff: (cwd: string) => call<{ branch: string | null; diff: string }>("agent_git_diff", { cwd }),
+    /** A file of the project's repository as it is on disk; `path` as git names it. */
+    readFile: (cwd: string, path: string) => call<string>("agent_read_file", { cwd, path }),
     /** Session changes, new or changed items, streamed text, and saved conversations changing. */
     onEvent: (cb: (e: AgentEvent) => void): Promise<() => void> => {
       if (!isTauri) return Promise.resolve(mockAgentEvents(cb));

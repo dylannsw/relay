@@ -70,10 +70,20 @@ pub fn permission_mode(mode: Mode, plan: bool) -> &'static str {
     }
     match mode {
         Mode::Supervised => "default",
+        Mode::Auto => "auto",
         Mode::AcceptEdits => "acceptEdits",
         Mode::FullAccess => "bypassPermissions",
     }
 }
+
+/// Added to Claude's instructions in every session Relay runs, as the Claude app adds its own: keep
+/// a task list for most jobs, so the Code page's task box shows as often as the app's does.
+/// Plain Claude Code only makes one for bigger multi-step work.
+const TASK_LIST_PROMPT: &str = "The user follows your progress through your task list, shown above your live status line. \
+For every request that edits files or runs more than one command, first make a task list with your task tools \
+(TaskCreate, or TodoWrite if that's what you have): the whole plan in order, short imperative steps of a few words. \
+Mark a step in_progress as you start it and completed as soon as it's done, keeping exactly one in progress. \
+If the plan changes, update the list. Skip the list for a question, a quick read-and-explain, or a single command.";
 
 /// Arguments for one session's process. A new session gets its id with `--session-id`, so Relay's
 /// id and Claude's are the same; a started one is resumed. `model` and `effort` are the ones picked
@@ -99,6 +109,8 @@ pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool, model: Opti
     ]
     .map(String::from)
     .to_vec();
+    a.push("--append-system-prompt".into());
+    a.push(TASK_LIST_PROMPT.into());
     a.push(if started { "--resume" } else { "--session-id" }.into());
     a.push(session_id.into());
     for (flag, value) in [("--model", model), ("--effort", effort)] {
@@ -296,6 +308,8 @@ impl Adapter {
                     output: None,
                     is_error: false,
                     approval: None,
+                    patch: None,
+                    images: None,
                 },
             );
             self.tools.insert(id.into(), item);
@@ -386,6 +400,12 @@ impl Adapter {
                         ));
                     }
                 }
+                // A narration line: shown as a reply, as the Claude app shows it.
+                "thinking" => {
+                    if let Some(text) = narration(block) {
+                        out.push(Action::Upsert(self.item(format!("{msg_id}:narration{i}"), ItemBody::Text { text, streaming: false })));
+                    }
+                }
                 "tool_use" => {
                     let id = block["id"].as_str().unwrap_or("").to_string();
                     let name = block["name"].as_str().unwrap_or("");
@@ -405,15 +425,20 @@ impl Adapter {
 
     fn tool_results(&mut self, v: &Value) -> Vec<Action> {
         let mut out = vec![];
+        let patch = patch_of(v, &v["message"]["content"]);
         for block in v["message"]["content"].as_array().into_iter().flatten() {
             if block["type"] != "tool_result" {
                 continue;
             }
             let id = block["tool_use_id"].as_str().unwrap_or("");
             let Some(item) = self.tools.get_mut(id) else { continue };
-            if let ItemBody::Tool { output, is_error, .. } = &mut item.body {
+            if let ItemBody::Tool { output, is_error, patch: p, images, .. } = &mut item.body {
                 *output = Some(clip(&result_text(&block["content"]), 20_000));
+                *images = result_images(&block["content"]);
                 *is_error = block["is_error"].as_bool().unwrap_or(false);
+                if patch.is_some() {
+                    *p = patch.clone();
+                }
             }
             out.push(Action::Upsert(item.clone()));
         }
@@ -525,6 +550,20 @@ pub fn project_slug(path: &str) -> String {
 /// organisation: `claude-code-sessions/<account>/<org>/` under its data folder (`Claude-Data\<package>`
 /// in LOCALAPPDATA for the Store build, `Claude` in APPDATA or Application Support otherwise).
 pub fn desktop_session_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![];
+    for base in desktop_data_dirs() {
+        let Ok(accounts) = std::fs::read_dir(base.join("claude-code-sessions")) else { continue };
+        for account in accounts.flatten() {
+            let Ok(orgs) = std::fs::read_dir(account.path()) else { continue };
+            dirs.extend(orgs.flatten().map(|o| o.path()).filter(|p| p.is_dir()));
+        }
+    }
+    dirs
+}
+
+/// The Claude desktop app's data folders: `Claude-Data\<package>` in LOCALAPPDATA for the Store
+/// build, `Claude` in APPDATA or Application Support otherwise.
+fn desktop_data_dirs() -> Vec<PathBuf> {
     let mut bases = vec![];
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         if let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("Claude-Data")) {
@@ -537,15 +576,67 @@ pub fn desktop_session_dirs() -> Vec<PathBuf> {
     if let Some(home) = std::env::var_os("HOME").filter(|_| cfg!(target_os = "macos")) {
         bases.push(PathBuf::from(home).join("Library/Application Support/Claude"));
     }
-    let mut dirs = vec![];
-    for base in bases {
-        let Ok(accounts) = std::fs::read_dir(base.join("claude-code-sessions")) else { continue };
-        for account in accounts.flatten() {
-            let Ok(orgs) = std::fs::read_dir(account.path()) else { continue };
-            dirs.extend(orgs.flatten().map(|o| o.path()).filter(|p| p.is_dir()));
+    bases
+}
+
+/// Where the Claude app keeps "Allow bypass permissions mode" (its Settings, Claude Code), per
+/// account, in its `claude_desktop_config.json`.
+const BYPASS_OPT_IN: &str = "/preferences/bypassPermissionsOptInByAccount";
+
+/// Whether the Claude app allows Bypass permissions: on for any account in any of its data folders.
+pub fn bypass_allowed() -> bool {
+    desktop_data_dirs().iter().any(|dir| {
+        let Ok(text) = std::fs::read_to_string(dir.join("claude_desktop_config.json")) else { return false };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
+        v.pointer(BYPASS_OPT_IN).and_then(Value::as_object).is_some_and(|m| m.values().any(|x| x == true))
+    })
+}
+
+/// Turns the Claude app's "Allow bypass permissions mode" on or off, as its own switch does: for
+/// every account it already lists there and every account with Code sessions in that folder. The
+/// rest of the file is kept as it was (same keys, same order, 2-space indent) and replaced in one
+/// step. Returns how many config files it changed.
+pub fn set_bypass_allowed(on: bool) -> std::io::Result<usize> {
+    let mut changed = 0;
+    for dir in desktop_data_dirs() {
+        let path = dir.join("claude_desktop_config.json");
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
+        if set_bypass_in(&mut v, &dir, on) == 0 {
+            continue;
+        }
+        let tmp = path.with_extension("json.relay-tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&v)?)?;
+        std::fs::rename(&tmp, &path)?;
+        changed += 1;
+    }
+    Ok(changed)
+}
+
+/// Sets the opt-in in one config for its accounts (see `set_bypass_allowed`); how many it set.
+fn set_bypass_in(v: &mut Value, dir: &Path, on: bool) -> usize {
+    let mut accounts: Vec<String> =
+        v.pointer(BYPASS_OPT_IN).and_then(Value::as_object).map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    if let Ok(entries) = std::fs::read_dir(dir.join("claude-code-sessions")) {
+        for name in entries.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+            if !accounts.contains(&name) {
+                accounts.push(name);
+            }
         }
     }
-    dirs
+    let Some(root) = v.as_object_mut() else { return 0 };
+    let Some(prefs) = root.entry("preferences").or_insert_with(|| Value::Object(Default::default())).as_object_mut() else { return 0 };
+    let Some(map) = prefs
+        .entry("bypassPermissionsOptInByAccount")
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+    else {
+        return 0;
+    };
+    for a in &accounts {
+        map.insert(a.clone(), Value::Bool(on));
+    }
+    accounts.len()
 }
 
 /// A Code session as the Claude desktop app lists it.
@@ -599,6 +690,8 @@ pub struct TranscriptInfo {
     /// The model and reasoning effort of the latest reply, whichever app asked for it.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Its last message isn't a finished reply: a turn is still going (or was cut off).
+    pub mid_turn: bool,
 }
 
 /// Reads a saved conversation's title, origin, and the model and effort of its latest reply. None
@@ -612,8 +705,16 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
     let (mut custom, mut ai, mut first, mut entry) = (None::<String>, None::<String>, None::<String>, None::<String>);
     // The latest reply's line, kept raw and parsed once at the end (a subagent's has isSidechain set).
     let mut last_reply: Option<String> = None;
+    // The last message of the conversation itself, yours or Claude's, to tell whether a turn is still going.
+    let mut last_msg: Option<String> = None;
     for line in std::io::BufReader::new(file).lines() {
         let Ok(line) = line else { break };
+        if (line.contains("\"type\":\"assistant\"") || line.contains("\"type\":\"user\""))
+            && !line.contains("\"isSidechain\":true")
+            && !line.contains("\"isMeta\":true")
+        {
+            last_msg = Some(line.clone());
+        }
         if line.contains("\"type\":\"assistant\"") && !line.contains("\"isSidechain\":true") {
             // A reply Claude Code made up itself (an interrupted turn) doesn't say what ran.
             if last_reply.is_none() || !line.contains("<synthetic>") {
@@ -652,7 +753,20 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
         Some(e) if e.contains("desktop") => "Claude app",
         _ => "Claude Code",
     };
-    Some(TranscriptInfo { title, origin: origin.into(), model, effort })
+    let mid_turn = last_msg.and_then(|l| serde_json::from_str::<Value>(&l).ok()).is_some_and(|m| mid_turn(&m));
+    Some(TranscriptInfo { title, origin: origin.into(), model, effort, mid_turn })
+}
+
+/// Whether a conversation whose last message is `m` is mid-turn. A turn ends with Claude's reply
+/// marked `end_turn`, or with one Claude Code made up itself (`<synthetic>`: an error or a stop);
+/// a tool call, a tool's result or your message means Claude is still at it. A stopped turn ends
+/// with "[Request interrupted…]" from you, which isn't one.
+fn mid_turn(m: &Value) -> bool {
+    match m["type"].as_str() {
+        Some("assistant") => m["message"]["stop_reason"].as_str() != Some("end_turn") && m["message"]["model"].as_str() != Some("<synthetic>"),
+        Some("user") => !m["message"]["content"].to_string().contains("[Request interrupted"),
+        _ => false,
+    }
 }
 
 /// What you typed in a user message, or None for one that's only tool results or Claude Code's
@@ -718,11 +832,16 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                     items.push(item(format!("t:{uuid}"), at, ItemBody::Notice { text: "Earlier messages were summarized to save space.".into(), error: false }));
                     continue;
                 }
+                let patch = patch_of(&v, content);
                 for block in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                     let Some(&i) = block["tool_use_id"].as_str().and_then(|id| tools.get(id)) else { continue };
-                    if let ItemBody::Tool { output, is_error, .. } = &mut items[i].body {
+                    if let ItemBody::Tool { output, is_error, patch: p, images, .. } = &mut items[i].body {
                         *output = Some(clip(&result_text(&block["content"]), 20_000));
+                        *images = result_images(&block["content"]);
                         *is_error = block["is_error"].as_bool().unwrap_or(false);
+                        if patch.is_some() {
+                            *p = patch.clone();
+                        }
                     }
                 }
                 if v["isMeta"].as_bool().unwrap_or(false) {
@@ -741,6 +860,11 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                                 items.push(item(format!("t:{uuid}:{i}"), at, ItemBody::Text { text, streaming: false }));
                             }
                         }
+                        "thinking" => {
+                            if let Some(text) = narration(block) {
+                                items.push(item(format!("t:{uuid}:{i}"), at, ItemBody::Text { text, streaming: false }));
+                            }
+                        }
                         "tool_use" => {
                             let id = block["id"].as_str().unwrap_or("").to_string();
                             let name = block["name"].as_str().unwrap_or("").to_string();
@@ -749,7 +873,7 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                             items.push(item(
                                 id,
                                 at,
-                                ItemBody::Tool { summary: summarize(&name, &input), name, input, output: None, is_error: false, approval: None },
+                                ItemBody::Tool { summary: summarize(&name, &input), name, input, output: None, is_error: false, approval: None, patch: None, images: None },
                             ));
                         }
                         _ => {}
@@ -779,6 +903,31 @@ pub fn summarize(name: &str, input: &Value) -> String {
     clip(&s.unwrap_or_default().replace('\n', " "), 160)
 }
 
+/// A file change's hunks (`structuredPatch`), which Claude Code puts beside a tool result: as
+/// `tool_use_result` when it streams, `toolUseResult` in its files. It's for the message as a
+/// whole, so it's only taken when the message carries one tool result.
+/// The text of a narration block: a thinking block Claude writes as a short line to you while it
+/// works ("Found the table…"), which the Claude app shows as a reply. Its signature says which
+/// kind it is (an encoded "narration" near its start; plain thinking says "thinking" there).
+fn narration(block: &Value) -> Option<String> {
+    use base64::Engine;
+    let text = block["thinking"].as_str()?.trim();
+    let sig = block["signature"].as_str()?;
+    let head = &sig[..sig.len().min(64) / 4 * 4];
+    let bytes = base64::engine::general_purpose::STANDARD.decode(head).ok()?;
+    let marked = bytes.windows(9).any(|w| w == b"narration");
+    (marked && !text.is_empty()).then(|| text.to_string())
+}
+
+fn patch_of(v: &Value, content: &Value) -> Option<Value> {
+    let results = content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result").count();
+    if results != 1 {
+        return None;
+    }
+    let r = if v["tool_use_result"].is_object() { &v["tool_use_result"] } else { &v["toolUseResult"] };
+    r["structuredPatch"].as_array().filter(|h| !h.is_empty()).map(|h| Value::Array(h.clone()))
+}
+
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -790,6 +939,20 @@ fn result_text(content: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// Pictures a tool sent back (a screenshot), as data URLs: at most four, so a long session of
+/// screenshots stays a reasonable size to send to the page.
+fn result_images(content: &Value) -> Option<Vec<String>> {
+    let images: Vec<String> = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "image" && p["source"]["type"] == "base64")
+        .filter_map(|p| Some(format!("data:{};base64,{}", p["source"]["media_type"].as_str()?, p["source"]["data"].as_str()?)))
+        .take(4)
+        .collect();
+    (!images.is_empty()).then_some(images)
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -869,6 +1032,43 @@ mod tests {
         assert!(matches!(item.body, ItemBody::Tool { approval: Some(Approval { state: ApprovalState::Allowed, .. }), .. }));
         let out = feed(&mut a, &[r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a\nb","is_error":false}]},"parent_tool_use_id":null}"#]);
         assert!(matches!(&out[..], [Action::Upsert(Item { body: ItemBody::Tool { output: Some(o), .. }, .. })] if o == "a\nb"));
+    }
+
+    #[test]
+    fn narration_shows_as_a_reply_but_thinking_does_not() {
+        let narr = json!({"type": "thinking", "thinking": "Found the table.
+
+", "signature": "CAQSwwYKEQgUGAI4AUIJbmFycmF0aW9uEgw8iZwQyuS06PUwsmwaDJZdyKi93EN0"});
+        let plain = json!({"type": "thinking", "thinking": "hm", "signature": "CAQShj4KEAgUGAI4AUIIdGhpbmtpbmcSDK14AXQ//7MBlvNwChoMBqSrM0PC0zdy"});
+        assert_eq!(narration(&narr).as_deref(), Some("Found the table."));
+        assert_eq!(narration(&plain), None);
+    }
+
+    #[test]
+    fn tool_result_pictures_become_data_urls() {
+        let content = json!([
+            {"type": "text", "text": "Took a screenshot"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        ]);
+        assert_eq!(result_images(&content), Some(vec!["data:image/png;base64,AAAA".to_string()]));
+        assert_eq!(result_images(&json!("just text")), None);
+    }
+
+    #[test]
+    fn edit_keeps_its_patch() {
+        let mut a = Adapter::new("s");
+        let out = feed(
+            &mut a,
+            &[
+                r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"a.ts","old_string":"x","new_string":"y"}}]},"parent_tool_use_id":null}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]},"tool_use_result":{"structuredPatch":[{"oldStart":12,"oldLines":1,"newStart":12,"newLines":1,"lines":["-x","+y"]}]},"parent_tool_use_id":null}"#,
+            ],
+        );
+        let patch = out.iter().find_map(|x| match x {
+            Action::Upsert(Item { body: ItemBody::Tool { patch: Some(p), .. }, .. }) => Some(p.clone()),
+            _ => None,
+        });
+        assert_eq!(patch.unwrap()[0]["oldStart"], 12);
     }
 
     #[test]
@@ -1051,15 +1251,48 @@ mod tests {
     }
 
     #[test]
+    fn tells_a_turn_still_going() {
+        let m = |v: Value| mid_turn(&v);
+        // Claude's last word was a tool call, or a tool's result is in: still working.
+        assert!(m(json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "stop_reason": "tool_use", "content": []}})));
+        assert!(m(json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}})));
+        // You just sent it.
+        assert!(m(json!({"type": "user", "message": {"content": "Fix the build"}})));
+        // A finished reply, an error or stop Claude Code wrote itself, or a stop from you: done.
+        assert!(!m(json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "stop_reason": "end_turn", "content": []}})));
+        assert!(!m(json!({"type": "assistant", "message": {"model": "<synthetic>", "stop_reason": "stop_sequence", "content": []}})));
+        assert!(!m(json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}})));
+    }
+
+    #[test]
     fn args_start_or_resume() {
         let new = args("abc", false, Mode::Supervised, false, None, None);
         assert!(new.windows(2).any(|w| w == ["--session-id", "abc"]));
         assert!(new.windows(2).any(|w| w == ["--permission-mode", "default"]));
+        assert!(new.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == TASK_LIST_PROMPT));
         let resumed = args("abc", true, Mode::FullAccess, true, Some("opus"), Some("high"));
         assert!(resumed.windows(2).any(|w| w == ["--resume", "abc"]));
         assert!(resumed.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(resumed.windows(2).any(|w| w == ["--model", "opus"]));
         assert!(resumed.windows(2).any(|w| w == ["--effort", "high"]));
         assert!(!new.iter().any(|a| a == "--model" || a == "--effort"));
+        assert_eq!(permission_mode(Mode::Auto, false), "auto");
+    }
+
+    #[test]
+    fn bypass_opt_in_keeps_the_rest_of_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("claude-code-sessions/acct-b/org")).unwrap();
+        let mut v: Value = serde_json::from_str(
+            r#"{"globalShortcut":"x","preferences":{"zeta":1,"bypassPermissionsOptInByAccount":{"acct-a":false},"alpha":2}}"#,
+        )
+        .unwrap();
+        assert_eq!(set_bypass_in(&mut v, dir.path(), true), 2);
+        assert_eq!(v.pointer(BYPASS_OPT_IN).unwrap(), &json!({"acct-a": true, "acct-b": true}));
+        // Keys stay where they were.
+        let keys: Vec<_> = v["preferences"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["zeta", "bypassPermissionsOptInByAccount", "alpha"]);
+        assert_eq!(v["globalShortcut"], "x");
+        assert_eq!(Mode::parse(Mode::Auto.as_str()), Mode::Auto);
     }
 }

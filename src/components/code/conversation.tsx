@@ -1,13 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   IconCheck,
   IconChevronDown,
   IconDots,
+  IconFileDiff,
   IconListCheck,
   IconPencil,
   IconPlayerStopFilled,
   IconShieldCheck,
   IconArchive,
+  IconX,
 } from "@tabler/icons-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
@@ -20,7 +22,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InputGroupTextarea } from "@/components/ui/input-group";
@@ -30,34 +31,72 @@ import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { ProviderIcon } from "@/agent/provider-icon";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { CHAT_WIDTHS, useChatWidth } from "@/telegram/chat-width";
+import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { deleteSession, loadItems, setMode, useAgent } from "@/agent/store";
 import { EFFORTS, MODELS, modelFor, pickFor, setSessionPick, usePickVersion } from "@/agent/model-pick";
-import type { AgentMode, AgentProject, AgentSession } from "@/agent/types";
-import { ItemList } from "./items";
+import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
+import { loadBypass, useBypassAllowed } from "@/agent/bypass";
+import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
+import { ItemList, OpenChange, PendingDock, pendingOf, planText, replyInstead } from "./items";
+import { Markdown } from "./markdown";
+import { GitDiffPanel, useGitDiff } from "./diff-panel";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { smooth } from "@/lib/motion";
 import {
   Conversation as AiConversation,
   ConversationContent,
   ConversationEmptyState,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Shimmer } from "@/components/ai-elements/shimmer";
+import { UsageComposer, UsageHeader, usageMock } from "./usage-meter-mock";
 
+/** The modes as the Claude app names them. Supervised is its Manual, Full access its Bypass permissions. */
 export const MODES: { id: AgentMode; label: string; hint: string }[] = [
-  { id: "supervised", label: "Supervised", hint: "Asks before commands and file edits" },
-  { id: "acceptEdits", label: "Auto-accept edits", hint: "Edits files; asks before commands" },
-  { id: "fullAccess", label: "Full access", hint: "Never asks" },
+  { id: "auto", label: "Auto", hint: "Claude handles permission decisions" },
+  { id: "supervised", label: "Manual", hint: "Always ask before making changes" },
+  { id: "acceptEdits", label: "Accept edits", hint: "Automatically accept all file edits" },
+  { id: "fullAccess", label: "Bypass permissions", hint: "Never ask, for commands or file changes" },
 ];
+/** What a new session starts in when there's no earlier one to copy (agent/mod.rs): the menu's Default. */
+const DEFAULT_MODE: AgentMode = "supervised";
 
 export const modeLabel = (s: Pick<AgentSession, "mode" | "plan">) =>
   s.plan ? "Plan" : (MODES.find((m) => m.id === s.mode)?.label ?? s.mode);
 
-/** The mode button and its menu, under the composer. */
-function ModeMenu({ session }: { session: AgentSession }) {
-  const change = (mode: AgentMode, plan: boolean) => setMode(session.id, mode, plan).catch((e) => toast.error(errorText(e)));
+/**
+ * The mode button and its menu, under the composer, laid out as the Claude app's Mode menu: Auto,
+ * Manual, Accept edits and Plan with what each does, the current one's number in the accent, 1 to
+ * 5 picking them while it's open. Bypass permissions is the fifth: until the Claude app's "Allow
+ * bypass permissions mode" is on (agent/bypass.ts) it shows greyed out, and picking it opens
+ * Settings > Code to turn that on. Plan keeps the mode underneath (Relay sends plan mode on top of it), so picking
+ * another mode leaves plan mode.
+ */
+function ModeMenu({ session, onOpenSettings }: { session: AgentSession; onOpenSettings: () => void }) {
+  const [open, setOpen] = useState(false);
+  const allowed = useBypassAllowed();
+  const change = (mode: AgentMode, plan: boolean) => {
+    setOpen(false);
+    setMode(session.id, mode, plan).catch((e) => toast.error(errorText(e)));
+  };
+  const bypass = !session.plan && session.mode === "fullAccess";
+  const rows = [
+    ...MODES.slice(0, 3).map((m) => ({ ...m, on: !session.plan && session.mode === m.id, pick: () => change(m.id, false) })),
+    { id: "plan", label: "Plan", hint: "Create a plan before making changes", on: session.plan, pick: () => change(session.mode, true) },
+    // Usable while it's the session's mode even if the setting was turned off since.
+    allowed || bypass
+      ? { ...MODES[3], on: bypass, pick: () => change("fullAccess", false) }
+      : { ...MODES[3], hint: "Click to enable in settings.", on: false, locked: true, pick: () => (setOpen(false), onOpenSettings()) },
+  ];
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(o) => {
+        // The switch may have changed in the Claude app since the menu last opened.
+        if (o) loadBypass();
+        setOpen(o);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         {/* Styled as the chat's Attach button, in its place. */}
         <Button type="button" variant="outline" size="sm" className={cn("text-muted-foreground", session.plan && "text-primary")}>
@@ -65,27 +104,55 @@ function ModeMenu({ session }: { session: AgentSession }) {
           {modeLabel(session)}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuLabel>Permissions</DropdownMenuLabel>
-        {MODES.map((m) => (
-          <DropdownMenuItem key={m.id} onSelect={() => change(m.id, session.plan)} className="items-start">
-            <IconCheck className={cn("mt-0.5", m.id !== session.mode && "invisible")} />
-            <span>
-              {m.label}
-              <span className="block text-xs text-muted-foreground">{m.hint}</span>
+      {/* As wide as its longest line, so every mode's line stays on one row. */}
+      <DropdownMenuContent
+        align="start"
+        className="w-max min-w-75"
+        onKeyDown={(e) => {
+          const n = Number(e.key);
+          if (n >= 1 && n <= rows.length) {
+            e.preventDefault();
+            rows[n - 1].pick();
+          }
+        }}
+      >
+        <DropdownMenuLabel>Mode</DropdownMenuLabel>
+        {rows.map((r, i) => (
+          // A locked row stays clickable (it opens Settings), so it's dimmed rather than disabled.
+          <DropdownMenuItem key={r.id} onSelect={r.pick} className={cn("gap-4 pr-2.5", "locked" in r && "[&>*]:opacity-50")}>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-2">
+                {r.label}
+                {r.id === DEFAULT_MODE && <span className="rounded-md bg-foreground/8 px-1.5 text-xs leading-5 text-muted-foreground!">Default</span>}
+              </span>
+              <span className="block text-[0.8125rem] whitespace-nowrap text-muted-foreground">{r.hint}</span>
             </span>
+            <ModeKey n={i + 1} on={r.on} />
           </DropdownMenuItem>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => change(session.mode, !session.plan)} className="items-start">
-          <IconCheck className={cn("mt-0.5", !session.plan && "invisible")} />
-          <span>
-            Plan mode
-            <span className="block text-xs text-muted-foreground">Claude reads and plans; you approve before it changes anything</span>
-          </span>
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** The plan side panel's width. */
+const PLAN_W = 420;
+
+/**
+ * A mode's number key, boxed like a keycap. Corners step down from the menu's: 14px glass, 8px
+ * padding, so rows are 6.4px; the key sits further in than a strict concentric step allows, so it
+ * takes 4px, the next step down. The current mode's key takes the accent; its name stays as it is.
+ */
+function ModeKey({ n, on }: { n: number; on: boolean }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] border text-xs leading-none tabular-nums",
+        on ? "border-primary/60 text-primary!" : "border-foreground/12 text-muted-foreground!",
+      )}
+    >
+      {n}
+    </span>
   );
 }
 
@@ -147,7 +214,7 @@ function ModelMenu({ session }: { session: AgentSession }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm" className="ml-auto text-muted-foreground" aria-label="Model and effort">
+        <Button type="button" variant="outline" size="sm" className={cn(usageMock !== "composer" && "ml-auto", "text-muted-foreground")} aria-label="Model and effort">
           <ProviderIcon provider={current.provider} />
           {current.label}
           <span className="text-muted-foreground/60">{EFFORTS[level].label}</span>
@@ -199,19 +266,109 @@ function ModelMenu({ session }: { session: AgentSession }) {
 }
 
 /**
+ * Messages waiting for Claude's turn to end, docked above the box like a request: each can go now
+ * (Claude stops), go back into the box to edit, or be dropped.
+ */
+function QueueDock({
+  items,
+  canSendNow,
+  onSendNow,
+  onEdit,
+  onRemove,
+}: {
+  items: Queued[];
+  canSendNow: boolean;
+  onSendNow: (id: string) => void;
+  onEdit: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <div
+      data-slot="queue-dock"
+      aria-label="Queued messages"
+      className="menu-glass flex max-h-[30vh] min-h-0 flex-col gap-1 overflow-y-auto rounded-[14px] p-2 text-popover-foreground duration-150 ease-(--ease-out-soft) animate-in fade-in-0 slide-in-from-bottom-2"
+    >
+      {items.map((q, i) => (
+        <div key={q.id} className="flex items-center gap-2 py-0.5 pl-2.5">
+          <p className="line-clamp-2 min-w-0 flex-1 text-sm whitespace-pre-wrap">
+            <span className="text-muted-foreground">{i === 0 ? "Next: " : "Queued: "}</span>
+            {q.text}
+          </p>
+          {canSendNow && (
+            <Button variant="ghost" size="sm" onClick={() => onSendNow(q.id)}>
+              Send Now
+            </Button>
+          )}
+          <Button variant="ghost" size="icon-sm" aria-label="Edit" title="Edit" onClick={() => onEdit(q.id)}>
+            <IconPencil />
+          </Button>
+          <Button variant="ghost" size="icon-sm" aria-label="Remove" title="Remove" onClick={() => onRemove(q.id)}>
+            <IconX />
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
  * The chat's writing box, for a session: the same tray, field and send button, floating over the
  * conversation's end at the same width. Permissions sit where the chat has Attach and Stickers, and
  * the send button stops Claude while it works.
  */
-function Composer({ session, boxRef }: { session: AgentSession; boxRef: React.Ref<HTMLDivElement> }) {
+function Composer({
+  session,
+  boxRef,
+  pending,
+  projectPath,
+  onOpenPlan,
+  onOpenSettings,
+}: {
+  session: AgentSession;
+  boxRef: React.Ref<HTMLDivElement>;
+  /** A request waiting on you: docked above the box, and what you send answers it instead. */
+  pending: AgentToolItem | null;
+  projectPath?: string;
+  /** The plan card's Open plan. */
+  onOpenPlan: () => void;
+  /** Settings > Code, from the Mode menu's Enable. */
+  onOpenSettings: () => void;
+}) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const queued = useQueue(session.id);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), [session.id]);
 
-  const send = async () => {
+  // Behind the tray's lower half the page shows, so nothing peeks out below it; with a request
+  // docked above, from the dock's middle down, so nothing peeks through the gap between them.
+  const dock = useRef<HTMLDivElement>(null);
+  const [dockH, setDockH] = useState(0);
+  useLayoutEffect(() => {
+    const el = dock.current;
+    if (!el) return setDockH(0);
+    const ro = new ResizeObserver(() => setDockH(el.offsetHeight));
+    ro.observe(el);
+    setDockH(el.offsetHeight);
+    return () => ro.disconnect();
+  }, [pending?.id, queued.length > 0]);
+
+  /** `now`: Ctrl+Enter, which stops Claude so this goes next rather than waiting for the turn. */
+  const send = async (now = false) => {
     const t = text.trim();
-    if (!t || session.running || sending) return;
+    if (pending && t) {
+      replyInstead(pending, t);
+      setText("");
+      return;
+    }
+    if (!t || sending) return;
+    // While Claude works (here or in the Claude app), or behind messages already waiting, it queues.
+    if (session.running || session.busyElsewhere || queued.length) {
+      const id = queueMessage(session.id, t);
+      setText("");
+      if (now && session.running) sendNow(session.id, id);
+      return;
+    }
     setSending(true);
     try {
       const { model, effort } = pickFor(session);
@@ -229,33 +386,55 @@ function Composer({ session, boxRef }: { session: AgentSession; boxRef: React.Re
     // As in a chat: 8px wider each side than the messages, and no wider than Settings > Chats allows.
     // Behind its lower half the page shows, so nothing peeks out below it.
     <div ref={boxRef} className="absolute inset-x-0 bottom-0 px-2 pb-3 @3xl/chat:px-[max(92px,calc((100cqw_-_var(--chat-max))/2_-_8px))]">
-      <div aria-hidden className="absolute inset-x-0 top-1/2 bottom-0 bg-background" />
+      <div aria-hidden className="absolute inset-x-0 bottom-0 bg-background" style={{ top: dockH ? dockH / 2 : "50%" }} />
+      {(pending || queued.length > 0) && (
+        <div ref={dock} className="relative mb-2 space-y-2">
+          {queued.length > 0 && (
+            <QueueDock
+              items={queued}
+              // Only a turn Relay runs can be stopped to make room.
+              canSendNow={session.running && !session.busyElsewhere}
+              onSendNow={(id) => sendNow(session.id, id)}
+              onEdit={(id) => {
+                const q = unqueue(session.id, id);
+                if (q) setText((t) => (t.trim() ? `${q.text}\n${t}` : q.text));
+                box.current?.focus();
+              }}
+              onRemove={(id) => unqueue(session.id, id)}
+            />
+          )}
+          {pending && <PendingDock key={pending.id} item={pending} projectPath={projectPath} onOpenPlan={onOpenPlan} />}
+        </div>
+      )}
       <ComposerTray>
         <ComposerField>
           <InputGroupTextarea
             ref={box}
+            // The caret glides as fast as in a Telegram chat's box (src/lib/caret-glide.ts).
+            data-fast-caret-glide=""
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void send();
+                void send(e.ctrlKey || e.metaKey);
               }
             }}
             rows={1}
-            placeholder={session.waiting ? "Answer Claude above to continue" : session.title ? "Reply to Claude" : "What should Claude do?"}
+            placeholder={pending ? "Or reply directly…" : session.title ? "Reply to Claude" : "What should Claude do?"}
             aria-label="Message to Claude"
             // The chat box's type and padding.
             className="no-scrollbar max-h-50 min-h-[calc(1.4em+16px)] pt-3 pr-4 pb-1 pl-[18px] text-title leading-[1.4] md:text-title"
           />
-          {session.running ? (
+          {session.running && !text.trim() ? (
             <ComposerSubmit ready label="Stop" icon={<IconPlayerStopFilled />} onClick={stop} />
           ) : (
             <ComposerSubmit ready={!!text.trim()} busy={sending} label="Send" onClick={() => void send()} />
           )}
         </ComposerField>
         <ComposerOptions>
-          <ModeMenu session={session} />
+          <ModeMenu session={session} onOpenSettings={onOpenSettings} />
+          {usageMock === "composer" && <UsageComposer />}
           <ModelMenu session={session} />
         </ComposerOptions>
       </ComposerTray>
@@ -263,18 +442,27 @@ function Composer({ session, boxRef }: { session: AgentSession; boxRef: React.Re
   );
 }
 
-export function Conversation({ session, project }: { session: AgentSession; project: AgentProject | undefined }) {
+export function Conversation({ session, project, onOpenSettings }: { session: AgentSession; project: AgentProject | undefined; onOpenSettings: () => void }) {
   const agent = useAgent();
   const items = agent.items[session.id];
   const [renaming, setRenaming] = useState(false);
 
+  // Opening a conversation lands at its end at once: while it loads and lays out (code, diffs),
+  // the view jumps along with it rather than visibly scrolling down. After that, new output
+  // scrolls in smoothly.
+  const [settled, setSettled] = useState(false);
   useEffect(() => {
+    setSettled(false);
+    let t: ReturnType<typeof setTimeout> | undefined;
     // Read again from Claude Code's file each time: it may have moved on in the Claude app.
-    void loadItems(session.id, !session.live).catch((e) => toast.error(errorText(e)));
+    void loadItems(session.id, !session.live)
+      .catch((e) => toast.error(errorText(e)))
+      .finally(() => (t = setTimeout(() => setSettled(true), 800)));
+    return () => clearTimeout(t);
   }, [session.id]);
 
   // The floating composer's height, which the conversation leaves room for at its end.
-  const chatWidth = useChatWidth();
+  const chatWidth = useCodeWidth();
   const zoom = useChatZoom();
   useChatZoomKeys();
   const composerBox = useRef<HTMLDivElement>(null);
@@ -289,6 +477,48 @@ export function Conversation({ session, project }: { session: AgentSession; proj
     return () => ro.disconnect();
   }, []);
 
+  // The plan panel shows the plan waiting on you; once it's answered (or another request takes
+  // its place) there's nothing to show, so it goes. Esc closes it.
+  const pending = pendingOf(items);
+  const [planFor, setPlanFor] = useState<string | null>(null);
+  const plan = pending?.name === "ExitPlanMode" && pending.id === planFor ? pending : null;
+  const openPlan = () => {
+    if (!pending) return;
+    setPlanFor(pending.id);
+    setGitW(null);
+  };
+  // The project's git changes, as the Claude app's diff view: read again as each turn ends. Its
+  // panel is as wide as the window allows (null: closed), fixed while it's open; one side panel at
+  // a time.
+  const git = useGitDiff(project?.path, `${session.running}${session.busyElsewhere}`);
+  const [gitW, setGitW] = useState<number | null>(null);
+  const page = useRef<HTMLDivElement>(null);
+  // The file it scrolls to, when opened from a changed-files card (its full path).
+  const [gitFocus, setGitFocus] = useState<{ path: string } | null>(null);
+  const openGit = (path?: string) => {
+    // 60% of the page, so the conversation keeps the rest; 360 to 860px.
+    if (!gitW) setGitW(Math.round(Math.min(860, Math.max(360, (page.current?.clientWidth ?? 1200) * 0.6))));
+    git.reload();
+    setPlanFor(null);
+    setGitFocus(path ? { path } : null);
+  };
+  const toggleGit = () => (gitW ? setGitW(null) : openGit());
+  // Stable, as is onReply, so opening and closing a panel doesn't draw the whole conversation again.
+  const openGitNow = useRef(openGit);
+  openGitNow.current = openGit;
+  const openChange = useCallback((path: string) => openGitNow.current(path), []);
+  const reply = useCallback((text: string) => queueMessage(session.id, text), [session.id]);
+  useEffect(() => {
+    if (!plan && !gitW) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      setPlanFor(null);
+      setGitW(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [plan, gitW]);
+
   const rename = async (title: string) => {
     setRenaming(false);
     if (title.trim() && title.trim() !== session.title) {
@@ -297,8 +527,9 @@ export function Conversation({ session, project }: { session: AgentSession; proj
   };
 
   return (
-    <div className="flex h-full min-w-0 flex-col">
-      {/* The session, then its project in the lighter grey the calendar gives the year. */}
+    <div ref={page} data-chat-page className="flex h-full min-w-0">
+    <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+      {/* Just the session's title: its project already heads its group in the sidebar. */}
       <PageHeader etched className="gap-2">
         {renaming ? (
           <input
@@ -313,12 +544,13 @@ export function Conversation({ session, project }: { session: AgentSession; proj
             className="min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none"
           />
         ) : (
-          <PageTitle>
-            {session.title || "New session"}{" "}
-            <span className="font-normal text-muted-foreground" title={project?.path}>
-              – {project?.name ?? "Project removed"}
-            </span>
-          </PageTitle>
+          <PageTitle>{session.title || "New session"}</PageTitle>
+        )}
+        {usageMock === "header" && <UsageHeader />}
+        {project && !git.error && (
+          <Button variant="ghost" size="icon" title="Changes since the last commit" aria-pressed={!!gitW} className={cn("size-8", gitW && "bg-muted")} onClick={toggleGit}>
+            <IconFileDiff />
+          </Button>
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -344,16 +576,18 @@ export function Conversation({ session, project }: { session: AgentSession; proj
       <div className="@container/chat relative min-h-0 flex-1" style={{ "--chat-max": `${CHAT_WIDTHS[chatWidth].px}px` } as CSSProperties}>
       {/* AI Elements' Conversation: follows new output while you're at the bottom, stays put if
           you've scrolled up to read. Keyed by session so each opens at its end. */}
-      <AiConversation key={session.id} initial="instant" className="absolute inset-0">
+      <AiConversation key={session.id} initial="instant" resize={settled ? "smooth" : "instant"} className="absolute inset-0">
         <ConversationContent
           scrollClassName="no-scrollbar overscroll-contain"
           // Room at the end for the composer floating over it.
-          style={{ paddingBottom: composerH + 20 }}
+          style={{ paddingBottom: composerH + 60 }}
           className="px-4 pt-5 @3xl/chat:px-[max(100px,calc((100cqw_-_var(--chat-max))/2))]"
         >
           {/* Ctrl+= / Ctrl+- zoom what's said, as in a Telegram chat (the same zoom); the
               column's width and the composer stay as they are. */}
-          <div className="flex flex-col gap-3" style={zoom === 1 ? undefined : { zoom }}>
+          {/* One rhythm: 12px between entries, 8px between lines in a row (tool calls,
+              thinking, notices), so a run of them reads as one block. */}
+          <div className="chat-items flex flex-col gap-3 [&>[data-line]+[data-line]]:-mt-1" style={zoom === 1 ? undefined : { zoom }}>
           {!items ? (
             <div className="flex justify-center py-10">
               <Spinner className="text-muted-foreground" />
@@ -367,21 +601,87 @@ export function Conversation({ session, project }: { session: AgentSession; proj
               </p>
             </ConversationEmptyState>
           ) : (
-            <ItemList items={items} running={session.running} projectPath={project?.path} />
-          )}
-          {session.running && !session.waiting && (
-            <p className="flex items-center gap-2 text-xs" aria-live="polite">
-              <Spinner className="size-3.5 text-muted-foreground" />
-              <Shimmer className="text-xs">Working…</Shimmer>
-            </p>
+            <OpenChange.Provider value={openChange}>
+            <ItemList
+              items={items}
+              // Working in the Claude app counts too: its file shows each step as it lands.
+              running={session.running || session.busyElsewhere}
+              live={(session.running && !session.waiting) || session.busyElsewhere}
+              projectPath={project?.path}
+              // Through the queue: it goes now if Claude is free, else once the turn ends.
+              onReply={reply}
+            />
+            </OpenChange.Provider>
           )}
           </div>
         </ConversationContent>
         <ConversationScrollButton style={{ bottom: composerH + 12 }} title="Jump to the latest" />
       </AiConversation>
 
-      <Composer session={session} boxRef={composerBox} />
+      <Composer session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />
+
       </div>
     </div>
+
+    {/* The plan waiting on you, read in full, in a side panel as in the Claude app: the
+        conversation narrows to make room rather than being covered. */}
+    <AnimatePresence initial={false}>
+      {plan && (
+        <SlideAside key="plan" label="Plan" width={PLAN_W}>
+          <div className="flex h-full flex-col">
+            {/* Level with the page's header, its etched line the divider. The 38px close button
+                sits 9px in from the top and, to match, 9px in from the right. */}
+            <PageHeader etched className="pr-2.25 pl-5">
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">Plan</span>
+              <Button variant="ghost" size="icon-sm" onClick={() => setPlanFor(null)}>
+                <IconX />
+                <span className="sr-only">Close</span>
+              </Button>
+            </PageHeader>
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="px-5 pt-4 pb-6">
+                <Markdown text={planText(plan)} className="text-foreground" />
+              </div>
+            </ScrollArea>
+          </div>
+        </SlideAside>
+      )}
+      {/* A changed file, as the Claude app opens one: beside the conversation, with its changes. */}
+      {gitW && project && (
+        <SlideAside key="git" label="Changes since the last commit" width={gitW}>
+          <GitDiffPanel cwd={project.path} diff={git} focus={gitFocus} onClose={() => setGitW(null)} />
+        </SlideAside>
+      )}
+    </AnimatePresence>
+    </div>
+  );
+}
+
+/**
+ * A side panel that widens in beside the conversation and narrows away again, the conversation's
+ * edge moving with it. While it moves, messages out of view skip being laid out (`data-sliding`,
+ * styles.css): a long conversation wrapping all its text again on every frame couldn't keep up.
+ * The panel's own content keeps its width, so it isn't laid out again either.
+ */
+function SlideAside({ label, width, children }: { label: string; width: number; children: ReactNode }) {
+  const sliding = (on: boolean) => {
+    const page = document.querySelector<HTMLElement>("[data-chat-page]");
+    if (page) page.toggleAttribute("data-sliding", on);
+  };
+  return (
+    <motion.aside
+      aria-label={label}
+      className="h-full shrink-0 overflow-hidden border-l"
+      initial={{ width: 0 }}
+      animate={{ width }}
+      exit={{ width: 0 }}
+      transition={smooth}
+      onAnimationStart={() => sliding(true)}
+      onAnimationComplete={() => sliding(false)}
+    >
+      <div className="h-full" style={{ width, contain: "strict" }}>
+        {children}
+      </div>
+    </motion.aside>
   );
 }

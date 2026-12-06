@@ -7,8 +7,11 @@ export interface AgentProject {
   createdAt: number;
 }
 
-/** Supervised asks before commands and edits; Accept edits only before commands; Full access never asks. */
-export type AgentMode = "supervised" | "acceptEdits" | "fullAccess";
+/**
+ * Supervised ("Manual") asks before commands and edits; Auto lets Claude Code decide what to ask;
+ * Accept edits asks only before commands; Full access ("Bypass permissions") never asks.
+ */
+export type AgentMode = "supervised" | "auto" | "acceptEdits" | "fullAccess";
 
 export interface AgentSession {
   id: string;
@@ -30,6 +33,8 @@ export interface AgentSession {
   running: boolean;
   /** Requests waiting for your answer. */
   waiting: number;
+  /** Mid-turn in the Claude app or the CLI, read from its saved file: Relay can watch it, not stop or answer it. */
+  busyElsewhere: boolean;
   /** Started outside Relay (the Claude app or the CLI); its history is read from Claude Code's saved file. */
   fromClaude: boolean;
   /** Found in Claude Code's files but not used in Relay yet. Sending a message brings it in. */
@@ -71,12 +76,19 @@ export type AgentItem = ItemBase &
         output: string | null;
         isError: boolean;
         approval: AgentApproval | null;
+        /** A file change's hunks with real line numbers, once the edit has run (Claude Code's structuredPatch). */
+        patch?: AgentHunk[] | null;
+        /** Pictures the tool sent back (a screenshot), as data URLs. */
+        images?: string[] | null;
       }
     | { kind: "turnEnd"; outcome: TurnOutcome; costUsd: number; durationMs: number; detail: string | null }
     | { kind: "notice"; text: string; error: boolean }
   );
 
 export type AgentToolItem = Extract<AgentItem, { kind: "tool" }>;
+
+/** One hunk of a file change: where it starts on each side, and its lines, each starting " ", "+" or "-". */
+export type AgentHunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] };
 
 /** Your answer to an approval, a question or a plan. */
 export interface AgentAnswer {

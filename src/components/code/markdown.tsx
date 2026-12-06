@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { defaultRehypePlugins, type Components, type ExtraProps } from "streamdown";
 import { api } from "@/api";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { cn } from "@/lib/utils";
 import { MarkdownCodeBlock } from "./code-view";
 
@@ -18,7 +19,7 @@ const rehypePlugins = Object.entries(defaultRehypePlugins)
 function Code({ node: _, className, children, ...props }: ComponentProps<"code"> & ExtraProps) {
   if (!("data-block" in props)) {
     return (
-      <code className="rounded-sm bg-muted px-1 py-px font-mono text-[0.9em]" {...props}>
+      <code className="rounded-sm bg-muted px-1 py-px font-['IBM_Plex_Mono',ui-monospace,monospace] text-[0.9em]" {...props}>
         {children}
       </code>
     );
@@ -31,12 +32,44 @@ function Code({ node: _, className, children, ...props }: ComponentProps<"code">
   );
 }
 
+/** A node of the reply's syntax tree, as much of it as reading a table's text needs. */
+type HNode = { type: string; value?: string; tagName?: string; children?: HNode[] };
+
+const textOf = (n: HNode): string => (n.type === "text" ? (n.value ?? "") : (n.children ?? []).map(textOf).join(""));
+
+/** The table back as Markdown, for Copy: its rows, the headings first, then the divider. */
+function tableMarkdown(node: HNode | undefined): string {
+  const rows: string[][] = [];
+  const walk = (n: HNode) => {
+    if (n.tagName === "tr") {
+      rows.push((n.children ?? []).filter((c) => c.tagName === "th" || c.tagName === "td").map((c) => textOf(c).trim().replace(/\|/g, "\\|")));
+    } else n.children?.forEach(walk);
+  };
+  if (node) walk(node);
+  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
+  return rows.length ? [line(rows[0]), line(rows[0].map(() => "---")), ...rows.slice(1).map(line)].join("\n") : "";
+}
+
+/** A table in the file diff's frame (styles.css, .reply-table), with Copy at the headings' end. */
+function ReplyTable({ node, children }: ComponentProps<"table"> & ExtraProps) {
+  return (
+    <div data-slot="reply-table" className="reply-table card-rim relative rounded-[10px] border bg-card [--reply-table-body:var(--muted)] dark:[--reply-table-body:color-mix(in_oklab,var(--card),var(--background)_50%)]">
+      <CodeBlockCopyButton value={tableMarkdown(node as HNode | undefined)} className="reply-table-copy" />
+      <div className="reply-table-scroll">
+        <table>{children}</table>
+      </div>
+    </div>
+  );
+}
+
 const components: Components = {
   code: Code,
+  table: ReplyTable,
   a: ({ node: _, href, children }) => (
     <a
       href={href}
-      className="text-primary underline underline-offset-2 hover:no-underline"
+      // The underline stays: a darker shade of the link's colour, the link's own colour on hover.
+      className="text-primary underline decoration-[color-mix(in_oklab,var(--primary),black_45%)] underline-offset-2 transition-colors hover:decoration-primary"
       onClick={(e) => {
         e.preventDefault();
         if (href && /^https?:/i.test(href)) void api.openExternal(href);
@@ -47,8 +80,8 @@ const components: Components = {
   ),
 };
 
-/** Tables keep only Copy, shown on hover; code blocks bring their own. */
-const controls = { table: { copy: true, download: false, fullscreen: false }, code: false, mermaid: false } as const;
+/** Tables and code blocks bring their own Copy (ReplyTable, MarkdownCodeBlock). */
+const controls = { table: false, code: false, mermaid: false } as const;
 
 export function Markdown({ text, streaming = false, className }: { text: string; streaming?: boolean; className?: string }) {
   return (
@@ -58,7 +91,7 @@ export function Markdown({ text, streaming = false, className }: { text: string;
         "text-sm leading-relaxed break-words [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_h4]:text-sm [&_h4]:font-semibold",
         // Chat spacing for lists, and numbered lists indented like bullets.
         "[&_li]:my-0.5 [&_li]:py-0 [&_ol]:my-2 [&_ol]:pl-5 [&_ul]:my-2 [&_ul]:pl-5 [&_li>p]:my-0",
-        // One frame for tables, with Copy on hover (styles.css).
+        // Block rhythm (styles.css); tables are ReplyTable.
         "reply-md",
         className,
       )}

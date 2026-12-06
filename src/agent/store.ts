@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { api, errorText, type AgentEvent } from "@/api";
 import type { AgentCliStatus, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
+import { drainQueues } from "./queue";
 
 export interface AgentState {
   cli: AgentCliStatus | null;
@@ -26,6 +27,8 @@ let started = false;
 function set(patch: Partial<AgentState>) {
   state = { ...state, ...patch };
   listeners.forEach((l) => l());
+  // A turn may have ended: queued messages go out (agent/queue.ts).
+  if (patch.sessions) drainQueues(state.sessions);
 }
 
 const byRecent = (a: AgentSession, b: AgentSession) => b.updatedAt - a.updatedAt;

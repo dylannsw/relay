@@ -41,7 +41,7 @@ type Deleting = { sessions: AgentSession[]; project?: AgentProject } | null;
 /** A session's state at a glance: waiting for you, working, or nothing. */
 function SessionDot({ s }: { s: AgentSession }) {
   if (s.waiting > 0) return <span role="img" aria-label="Waiting for you" className="size-2 shrink-0 rounded-full bg-star" title="Waiting for you" />;
-  if (s.running) return <Spinner aria-label="Working" className="size-3 shrink-0 text-muted-foreground" />;
+  if (s.running || s.busyElsewhere) return <Spinner aria-label="Working" className="size-3 shrink-0 text-muted-foreground" />;
   return null;
 }
 

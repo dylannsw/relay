@@ -121,7 +121,7 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         hidden: r.get(11)?,
         live: false,
         running: false,
-        waiting: 0,
+        waiting: 0, busy_elsewhere: false,
         external: false,
         origin: None,
     })

@@ -1,71 +1,27 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ComponentProps, type ComponentType, type CSSProperties, type ReactNode } from "react";
+import { IconChevronDown, IconChevronUp, IconCode } from "@tabler/icons-react";
 import { useIsCodeFenceIncomplete } from "streamdown";
+import type { AgentHunk } from "@/agent/types";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockLine,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
+import { Button } from "@/components/ui/button";
+import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { cn } from "@/lib/utils";
+
+/** Chevrons pointing in, down over up (lucide's chevrons-down-up), drawn as Tabler draws its icons: lines hidden here. */
+function IconChevronsDownUp(props: ComponentProps<"svg">) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden {...props}>
+      <path d="m7 20 5-5 5 5" />
+      <path d="m7 4 5 5 5-5" />
+    </svg>
+  );
+}
 
 /** The highlighter's language for a file, from its extension; "text" when it has none it knows. */
 export function langOf(path: unknown): string {
   if (typeof path !== "string") return "text";
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return ext && ext !== path.toLowerCase() ? ext : "text";
-}
-
-type Size = "default" | "sm";
-
-/**
- * Code with syntax colours, in shadcn's Code Block. One look for tool input and output and for
- * fenced code in Claude's replies. Long code scrolls inside the block.
- */
-export function CodeView({
-  code,
-  language = "text",
-  size = "sm",
-  title,
-  copy = true,
-  wrap = false,
-  lineNumbers = false,
-  error = false,
-  className,
-}: {
-  code: string;
-  language?: string;
-  size?: Size;
-  /** A header with this title and the copy button; without it, the copy button floats on hover. */
-  title?: ReactNode;
-  copy?: boolean;
-  wrap?: boolean;
-  lineNumbers?: boolean;
-  error?: boolean;
-  className?: string;
-}) {
-  const lines = useHighlightedCode(code, error ? "text" : language);
-  const copyButton = copy && code ? <CodeBlockCopyButton value={code} /> : null;
-  return (
-    <CodeBlock size={size} variant={error ? "destructive" : "default"} className={cn("bg-card", className)}>
-      {title ? (
-        <CodeBlockHeader>
-          <CodeBlockTitle>{title}</CodeBlockTitle>
-          {copyButton && <CodeBlockActions>{copyButton}</CodeBlockActions>}
-        </CodeBlockHeader>
-      ) : (
-        copyButton && <CodeBlockActions>{copyButton}</CodeBlockActions>
-      )}
-      <CodeBlockContent wrap={wrap} lineNumbers={lineNumbers} className="max-h-80">
-        {lines.map((line, i) => (
-          <CodeBlockLine key={i}>{line}</CodeBlockLine>
-        ))}
-      </CodeBlockContent>
-    </CodeBlock>
-  );
 }
 
 type Op = { kind: "same" | "added" | "removed"; a?: number; b?: number };
@@ -99,10 +55,10 @@ export function diffStat(before: string, after: string) {
   return { added: ops.filter((o) => o.kind === "added").length, removed: ops.filter((o) => o.kind === "removed").length };
 }
 
-/** "+3 −1", for a Trace line's description. */
+/** "+3 −1", for a Trace line's description, in the line's font and size (tabular digits come from the description). */
 export function DiffStat({ added, removed }: { added: number; removed: number }) {
   return (
-    <span className="font-mono text-xs">
+    <span>
       {added > 0 && <span className="text-success">+{added}</span>}
       {added > 0 && removed > 0 && " "}
       {removed > 0 && <span className="text-destructive">−{removed}</span>}
@@ -110,44 +66,218 @@ export function DiffStat({ added, removed }: { added: number; removed: number })
   );
 }
 
-/** A file change as tinted removed and added lines, each side in the file's syntax colours. */
-export function DiffView({ before, after, language = "text" }: { before: string; after: string; language?: string }) {
-  const a = useHighlightedCode(before, language);
-  const b = useHighlightedCode(after, language);
-  const ops = useMemo(() => diffLines(before.split("\n"), after.split("\n")), [before, after]);
-  return (
-    <CodeBlock size="sm" className="bg-card">
-      <CodeBlockActions>
-        <CodeBlockCopyButton value={after} />
-      </CodeBlockActions>
-      <CodeBlockContent className="max-h-80">
-        {ops.map((o, i) => (
-          <CodeBlockLine key={i} variant={o.kind === "same" ? "default" : o.kind}>
-            {o.kind === "added" ? b[o.b!] : a[o.a!]}
-          </CodeBlockLine>
-        ))}
-      </CodeBlockContent>
-    </CodeBlock>
+/** One row of a file diff: unchanged, added or removed, with its line number on each side it's on. */
+export type DiffRow = {
+  type: "ctx" | "add" | "del" | "gap";
+  old?: number;
+  cur?: number;
+  text: string;
+  /** A gap that can be opened (FileDiff `onGap`): its id, and how many lines it hides if known. */
+  gap?: string;
+  count?: number;
+  /** An opened gap: its lines follow, and the row folds them away again. */
+  open?: boolean;
+};
+
+/** Rows from Claude Code's hunks, with real line numbers; a gap row between hunks. */
+export function rowsFromPatch(hunks: AgentHunk[]): DiffRow[] {
+  const rows: DiffRow[] = [];
+  hunks.forEach((h, i) => {
+    if (i > 0) rows.push({ type: "gap", text: "" });
+    let old = h.oldStart;
+    let cur = h.newStart;
+    for (const line of h.lines) {
+      const text = line.slice(1);
+      if (line[0] === "+") rows.push({ type: "add", cur: cur++, text });
+      else if (line[0] === "-") rows.push({ type: "del", old: old++, text });
+      else if (line[0] === " ") rows.push({ type: "ctx", old: old++, cur: cur++, text });
+      // "\ No newline at end of file" isn't a line.
+    }
+  });
+  return rows;
+}
+
+/** Rows from the text before and after, when the file's line numbers aren't known (yet). */
+export function rowsFromStrings(before: string, after: string): DiffRow[] {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  return diffLines(a, b).map((o) =>
+    o.kind === "added" ? { type: "add", text: b[o.b!] } : o.kind === "removed" ? { type: "del", text: a[o.a!] } : { type: "ctx", text: a[o.a!] },
   );
 }
 
-/** Fenced code in a reply; the copy button waits until the closing fence has arrived. */
+/**
+ * A file change as aicss.dev's File Diff draws it, in Relay's colours: a header with the file and
+ * +N −M, then rows with the old and new line numbers, a +/− column and the code, added rows tinted
+ * green with a solid bar on the left and removed rows red with a hatched one. Unchanged lines'
+ * plain code is grey (styles.css, .file-diff). Without line numbers the two number columns go.
+ *
+ * `flat`: no frame of its own, for inside a panel row; otherwise a card like the panels.
+ */
+/** `header`: the file's name and counts above the lines; off where the row above already says them. */
+export function FileDiff({
+  file,
+  rows,
+  language = "text",
+  flat = false,
+  header = true,
+  wrap = false,
+  onGap,
+  className,
+}: {
+  file: string;
+  rows: DiffRow[];
+  language?: string;
+  flat?: boolean;
+  header?: boolean;
+  /** Long lines wrap instead of scrolling sideways. */
+  wrap?: boolean;
+  /** Opens a gap row that has an id: "N unmodified lines", or "Show more lines" past the last change. */
+  onGap?: (row: DiffRow) => void;
+  className?: string;
+}) {
+  // Each side highlighted as one text, so a line's colours follow from the lines above it.
+  const oldSide = useMemo(() => rows.filter((r) => r.type === "ctx" || r.type === "del"), [rows]);
+  const newSide = useMemo(() => rows.filter((r) => r.type === "ctx" || r.type === "add"), [rows]);
+  const a = useHighlightedCode(oldSide.map((r) => r.text).join("\n"), language);
+  const b = useHighlightedCode(newSide.map((r) => r.text).join("\n"), language);
+  const code = useMemo(() => {
+    const out = new Map<DiffRow, ReactNode>();
+    newSide.forEach((r, i) => out.set(r, b[i]));
+    oldSide.forEach((r, i) => r.type === "del" && out.set(r, a[i]));
+    return out;
+  }, [a, b, oldSide, newSide]);
+  const numbered = rows.some((r) => r.old != null || r.cur != null);
+  // Number columns as wide as the longest number: the reference's 2rem holds two digits.
+  const digits = String(Math.max(0, ...rows.map((r) => Math.max(r.old ?? 0, r.cur ?? 0)))).length;
+  const added = rows.filter((r) => r.type === "add").length;
+  const removed = rows.filter((r) => r.type === "del").length;
+  return (
+    <div
+      data-slot="file-diff"
+      data-numbered={numbered || undefined}
+      data-wrap={wrap || undefined}
+      style={{ "--file-diff-digits": digits } as CSSProperties}
+      className={cn("file-diff", flat ? "file-diff-flat" : "card-rim rounded-[10px] border bg-card", className)}
+    >
+      {header && (
+        <div className="file-diff-head">
+          <IconCode className="file-diff-icon" aria-hidden />
+          <span className="min-w-0 truncate text-foreground">{file}</span>
+          <span className="file-diff-stat">
+            {added > 0 && <span className="text-success">+{added}</span>}
+            {removed > 0 && <span className="text-destructive">-{removed}</span>}
+          </span>
+        </div>
+      )}
+      <div className="file-diff-body scroll-fade-x">
+        <div className="file-diff-lines">
+          {rows.map((r, i) =>
+            r.type === "gap" && r.gap && onGap ? (
+              // A row-wide ghost Button, so its icon (18px) and the gap to its label are every other
+              // button's. Its icon sits under the file header's chevron (both centred 20px in; no side borders,
+              // which would push it 1px right).
+              // One icon whatever its state, so opening and folding never change the row's height.
+              <Button
+                key={i}
+                type="button"
+                variant="ghost"
+                className="file-diff-gap w-full justify-start rounded-none border-x-0 pl-[11px] font-sans font-normal text-muted-foreground active:not-aria-[haspopup]:translate-y-0 data-icon-start:pl-[11px]"
+                data-type="gap"
+                data-open={r.open || undefined}
+                title={r.open ? "Hide these lines" : undefined}
+                onClick={() => onGap(r)}
+              >
+                {r.open ? <IconChevronUp /> : r.count == null ? <IconChevronDown /> : <IconChevronsDownUp />}
+                {r.count == null ? "Show more lines" : r.count === 1 ? "1 unmodified line" : `${r.count} unmodified lines`}
+              </Button>
+            ) : r.type === "gap" ? (
+              <div key={i} className="file-diff-row" data-type="gap" aria-hidden>
+                <span className="file-diff-ln">⋯</span>
+              </div>
+            ) : (
+              <div key={i} className="file-diff-row" data-type={r.type}>
+                {numbered && <span className="file-diff-ln" data-side="old">{r.old ?? ""}</span>}
+                {numbered && <span className="file-diff-ln" data-side="new">{r.cur ?? ""}</span>}
+                <span className="file-diff-sign">{r.type === "add" ? "+" : r.type === "del" ? "-" : ""}</span>
+                <code>{code.get(r) ?? r.text}</code>
+              </div>
+            ),
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Code under a header, in the file diff's look: an icon and a title where the diff has its file,
+ * Copy where it has +N −M, then the code in the diff's font, size and row height, with no number
+ * or sign columns. `framed` gives it the diff's card; without, it's a section of a panel.
+ * `wrap` wraps long lines instead of scrolling; `error` turns the header red. Past
+ * `maxHeight` the code scrolls. Without `header`, Copy floats at the top right on hover.
+ */
+export function CodeSection({
+  title,
+  icon: Icon = IconCode,
+  code,
+  language = "text",
+  wrap = false,
+  error = false,
+  framed = false,
+  copyDisabled = false,
+  maxHeight = "30rem",
+  header = true,
+  prompt = false,
+}: {
+  header?: boolean;
+  /** A shell command: a muted `$` before its first line, wrapped lines hanging past it. */
+  prompt?: boolean;
+  title: ReactNode;
+  icon?: ComponentType<{ className?: string }>;
+  code: string;
+  language?: string;
+  wrap?: boolean;
+  error?: boolean;
+  framed?: boolean;
+  copyDisabled?: boolean;
+  maxHeight?: string;
+}) {
+  const text = code.replace(/\n$/, "");
+  const lines = useHighlightedCode(text, language);
+  return (
+    <div
+      data-slot="code-section"
+      data-plain=""
+      data-wrap={wrap || undefined}
+      data-error={error || undefined}
+      data-prompt={prompt || undefined}
+      className={cn("file-diff", framed && "card-rim rounded-[10px] border bg-card")}
+    >
+      {header ? (
+        <div className="file-diff-head">
+          <Icon className="file-diff-icon" aria-hidden />
+          <span className="file-diff-title min-w-0 truncate">{title}</span>
+          {text && <CodeBlockCopyButton value={text} disabled={copyDisabled} className="file-diff-copy" />}
+        </div>
+      ) : (
+        text && <CodeBlockCopyButton value={text} disabled={copyDisabled} className="file-diff-copy-float" />
+      )}
+      <div className="file-diff-body scroll-fade-x" style={{ maxHeight }}>
+        <div className="file-diff-lines">
+          {lines.map((line, i) => (
+            <div key={i} className="file-diff-row">
+              <code>{line}</code>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Fenced code in a reply: titled with its language. Copy waits until the closing fence has arrived. */
 export function MarkdownCodeBlock({ code, language }: { code: string; language: string }) {
   const incomplete = useIsCodeFenceIncomplete();
-  const lines = useHighlightedCode(code, language || "text");
-  return (
-    <CodeBlock className="my-3 bg-card">
-      <CodeBlockHeader>
-        <CodeBlockTitle className="font-mono text-xs font-normal text-muted-foreground">{language || "text"}</CodeBlockTitle>
-        <CodeBlockActions>
-          <CodeBlockCopyButton value={code} disabled={incomplete} />
-        </CodeBlockActions>
-      </CodeBlockHeader>
-      <CodeBlockContent className="max-h-120 text-xs">
-        {lines.map((line, i) => (
-          <CodeBlockLine key={i}>{line}</CodeBlockLine>
-        ))}
-      </CodeBlockContent>
-    </CodeBlock>
-  );
+  return <CodeSection framed title={language || "text"} code={code} language={language || "text"} copyDisabled={incomplete} />;
 }

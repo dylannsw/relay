@@ -188,6 +188,8 @@ fn main() {
             telegram::stickers::telegram_sticker_file,
             telegram::stickers::telegram_send_sticker,
             agent::agent_cli_status,
+            agent::agent_cli_latest,
+            agent::agent_cli_update,
             agent::agent_projects,
             agent::agent_add_project,
             agent::agent_remove_project,
@@ -198,8 +200,12 @@ fn main() {
             agent::agent_stop,
             agent::agent_answer,
             agent::agent_set_mode,
+            agent::agent_bypass_allowed,
+            agent::agent_set_bypass_allowed,
             agent::agent_rename_session,
             agent::agent_delete_session,
+            agent::git::agent_git_diff,
+            agent::git::agent_read_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Relay")

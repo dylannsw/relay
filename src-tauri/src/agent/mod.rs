@@ -11,6 +11,7 @@
 //! starts it again with `--resume`. All of them end when Relay quits.
 
 mod claude;
+pub mod git;
 mod store;
 mod types;
 
@@ -42,6 +43,14 @@ pub const TRANSCRIPT_EVENT: &str = "agent-transcript";
 
 /// How often the watcher looks at Claude Code's saved conversations.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
+
+/// How long after its file last changed a conversation that ends mid-turn still counts as working
+/// in another app: long enough for a slow build, short enough that a turn cut off clears itself.
+const BUSY_ELSEWHERE_FOR: Duration = Duration::from_secs(10 * 60);
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
 
 /// How long a session's process stays up after its last turn.
 #[cfg(not(test))]
@@ -244,6 +253,11 @@ impl Agent {
             .and_then(|p| Self::transcript_dir(&p))
             .map(|d| d.join(format!("{}.jsonl", s.id)));
         if let Some((info, updated)) = path.filter(|p| p.is_file()).and_then(|p| self.transcript_info(&p)) {
+            // Mid-turn in another app. A turn cut off (the app quit, the PC slept) also ends
+            // mid-turn, so only while the file is still changing, allowing for a long command.
+            if !s.live && info.mid_turn && now_ms() - updated < BUSY_ELSEWHERE_FOR.as_millis() as i64 {
+                s.busy_elsewhere = true;
+            }
             if !s.renamed && !info.title.is_empty() {
                 s.title = info.title;
             }
@@ -642,12 +656,11 @@ impl Agent {
                 continue;
             }
             let Some(project) = projects.get(&folder_key(&d.cwd)) else { continue };
-            let title = if d.title.is_empty() {
-                let file = claude::projects_dir().map(|dir| dir.join(claude::project_slug(&d.cwd)).join(format!("{}.jsonl", d.id)));
-                file.and_then(|f| self.transcript_info(&f)).map(|(i, _)| i.title).unwrap_or_default()
-            } else {
-                d.title.clone()
-            };
+            // Its file, for a title the app hasn't set and whether a turn is going there now.
+            let file = claude::projects_dir().map(|dir| dir.join(claude::project_slug(&d.cwd)).join(format!("{}.jsonl", d.id)));
+            let info = file.filter(|f| f.is_file()).and_then(|f| self.transcript_info(&f));
+            let title = if d.title.is_empty() { info.as_ref().map(|(i, _)| i.title.clone()).unwrap_or_default() } else { d.title.clone() };
+            let busy_elsewhere = info.as_ref().is_some_and(|(i, updated)| i.mid_turn && now_ms() - updated < BUSY_ELSEWHERE_FOR.as_millis() as i64);
             out.push(Session {
                 id: d.id.clone(),
                 project_id: project.id.clone(),
@@ -665,6 +678,7 @@ impl Agent {
                 live: false,
                 running: false,
                 waiting: 0,
+                busy_elsewhere,
                 external: true,
                 origin: Some("Claude app".into()),
             });
@@ -732,7 +746,7 @@ impl Agent {
             hidden: false,
             live: false,
             running: false,
-            waiting: 0,
+            waiting: 0, busy_elsewhere: false,
             external: false,
             origin: Some(info.origin),
         };
@@ -893,6 +907,49 @@ pub async fn agent_cli_status() -> CliStatus {
     }
 }
 
+/// The newest Claude Code version published (npm's `latest` tag, which the native installer's
+/// default channel follows). `claude update` has no check-only mode, so Relay asks the registry.
+#[tauri::command]
+pub async fn agent_cli_latest() -> Result<String> {
+    let body: Value = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?
+        .get("https://registry.npmjs.org/@anthropic-ai/claude-code/latest")
+        .header("accept", "application/json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    body.get("version")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| msg("The npm registry didn't say which version is newest."))
+}
+
+/// Runs `claude update`, then reports what `claude --version` says afterwards. Sessions already
+/// running keep the old version until they restart.
+#[tauri::command]
+pub async fn agent_cli_update() -> Result<CliStatus> {
+    let Some(path) = claude::find_cli() else {
+        return Err(msg(NOT_INSTALLED));
+    };
+    let mut cmd = tokio::process::Command::new(&path);
+    cmd.arg("update").stdin(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
+        .await
+        .map_err(|_| msg("`claude update` took more than five minutes, so Relay stopped waiting."))?
+        .map_err(|e| msg(format!("Couldn't run `claude update`: {e}")))?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stderr);
+        let text = if text.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { text };
+        return Err(msg(format!("`claude update` failed: {}", text.trim())));
+    }
+    Ok(agent_cli_status().await)
+}
+
 #[tauri::command]
 pub async fn agent_projects(agent: Ag<'_>) -> Result<Vec<Project>> {
     // The folders of the Claude app's sessions, read from its session list, and the ones you added.
@@ -956,7 +1013,7 @@ pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bo
         updated_at: now,
         live: false,
         running: false,
-        waiting: 0,
+        waiting: 0, busy_elsewhere: false,
         from_claude: false,
         renamed: false,
         hidden: false,
@@ -1010,6 +1067,22 @@ pub fn agent_set_mode(agent: Ag<'_>, session_id: String, mode: Mode, plan: bool)
     }
     agent.emit_session(&session_id);
     Ok(agent.view(s))
+}
+
+/// The Claude app's "Allow bypass permissions mode": Bypass permissions is offered only while it's on.
+#[tauri::command]
+pub fn agent_bypass_allowed() -> bool {
+    claude::bypass_allowed()
+}
+
+/// Turns the Claude app's "Allow bypass permissions mode" on or off from Relay's settings.
+#[tauri::command]
+pub fn agent_set_bypass_allowed(on: bool) -> Result<bool> {
+    let changed = claude::set_bypass_allowed(on).map_err(|e| msg(format!("Couldn't change the Claude app's setting: {e}")))?;
+    if changed == 0 {
+        return Err(msg("Couldn't find the Claude app's settings. Is the Claude app installed and signed in?"));
+    }
+    Ok(claude::bypass_allowed())
 }
 
 #[tauri::command]
@@ -1144,7 +1217,7 @@ mod tests {
         agent.remember(&Item {
             id: "tu1".into(), session_id: id.into(), seq: 0, created_at: 0,
             body: ItemBody::Tool {
-                name: "Bash".into(), input: Value::Null, summary: String::new(), output: None, is_error: false,
+                name: "Bash".into(), input: Value::Null, summary: String::new(), output: None, is_error: false, patch: None, images: None,
                 approval: Some(Approval { request_id: "r1".into(), state: types::ApprovalState::Allowed, answers: None, message: None }),
             },
         });
@@ -1205,7 +1278,7 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project)).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false,
             from_claude: false, renamed: false, hidden: false, external: false, origin: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();

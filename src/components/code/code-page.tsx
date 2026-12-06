@@ -33,7 +33,7 @@ function Setup({ error }: { error: string | null }) {
   );
 }
 
-export function CodePage() {
+export function CodePage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const agent = useAgent();
   // The list again each time the page opens: new conversations may have started in the Claude app.
   useEffect(() => {
@@ -70,7 +70,7 @@ export function CodePage() {
       ) : (
         <section className="min-h-0 min-w-0 flex-1">
           {selected ? (
-            <Conversation key={selected.id} session={selected} project={project} />
+            <Conversation key={selected.id} session={selected} project={project} onOpenSettings={onOpenSettings} />
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
               {agent.projects.length ? "Pick a session in the sidebar, or start one with +." : "Start a session in the Claude app and its project shows in the sidebar."}

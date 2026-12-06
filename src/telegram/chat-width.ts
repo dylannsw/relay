@@ -1,5 +1,5 @@
-// How wide an open chat's (or Code session's) messages may grow, chosen in Settings > Chats. Past it the chat stays
-// centred and the gutters grow. Stored per device.
+// How wide a conversation's messages may grow: chats (Settings > Chats) and Code sessions (Settings > Code) each
+// have their own. Past it the conversation stays centred and the gutters grow. Stored per device.
 
 import { useSyncExternalStore } from "react";
 
@@ -9,28 +9,32 @@ export const CHAT_WIDTHS = {
 } as const;
 export type ChatWidth = keyof typeof CHAT_WIDTHS;
 
-const KEY = "chatWidth";
+const isWidth = (v: string | null): v is ChatWidth => v === "narrow" || v === "wide";
 
-function read(): ChatWidth {
-  const v = localStorage.getItem(KEY);
-  return v === "narrow" || v === "wide" ? v : "narrow";
+function widthStore(key: string, fallback: () => ChatWidth) {
+  const stored = localStorage.getItem(key);
+  let width: ChatWidth = isWidth(stored) ? stored : fallback();
+  const listeners = new Set<() => void>();
+  const set = (next: ChatWidth) => {
+    width = next;
+    localStorage.setItem(key, next);
+    listeners.forEach((l) => l());
+  };
+  const use = (): ChatWidth =>
+    useSyncExternalStore(
+      (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      () => width,
+    );
+  return [set, use] as const;
 }
 
-let width = read();
-const listeners = new Set<() => void>();
+export const [setChatWidth, useChatWidth] = widthStore("chatWidth", () => "narrow");
 
-export function setChatWidth(next: ChatWidth) {
-  width = next;
-  localStorage.setItem(KEY, next);
-  listeners.forEach((l) => l());
-}
-
-export function useChatWidth(): ChatWidth {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => width,
-  );
-}
+// Code sessions start from whatever chats used, since the two shared one setting before.
+export const [setCodeWidth, useCodeWidth] = widthStore("codeWidth", () => {
+  const chat = localStorage.getItem("chatWidth");
+  return isWidth(chat) ? chat : "narrow";
+});

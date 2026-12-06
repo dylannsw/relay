@@ -44,7 +44,8 @@ export function MailWindow({
       {...props}
     >
       {title || icon ? (
-        <div className="flex h-14 shrink-0 items-center gap-3 pr-2.5 pl-3.5">
+        // The 38px close button sits 9px in from the top, so 9px in from the right too.
+        <div className="flex h-14 shrink-0 items-center gap-3 pr-2.25 pl-3.5">
           {icon && (
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground [&_svg]:size-4.5">
               {icon}
