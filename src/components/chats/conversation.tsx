@@ -49,7 +49,6 @@ import {
   IconPencil,
   IconPhoto,
   IconPlayerPlayFilled,
-  IconPaperclip,
   IconSticker,
   IconUser,
   IconVideo,
@@ -100,7 +99,7 @@ import { TOPICS_BAR_ROOM, TopicsBar } from "./topics-bar";
 import { ChatAvatar, nameColorClass, peerColor } from "./chat-avatar";
 import { MessageText } from "./message-text";
 import { InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
-import { ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
+import { ComposerAttach, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
 import { GlanceHost, openGlance, SaveButton } from "./glance";
 import { VoiceMessage } from "./voice-message";
 import { RoundVideo } from "./round-video";
@@ -2201,10 +2200,7 @@ function Composer(props: {
           />
         </ComposerField>
         <ComposerOptions>
-          <Button type="button" variant="outline" size="sm" onClick={attach} disabled={!!editing || recording} className="text-muted-foreground">
-            <IconPaperclip />
-            Attach
-          </Button>
+          <ComposerAttach onClick={attach} disabled={!!editing || recording} />
           <StickerPicker onPick={props.onSticker} onClosed={() => area.current?.focus()} disabled={!!editing || recording} />
           {/* pr-1.5 matches the send button's inset, so the waveform ends where the button does. */}
           <div ref={setWaveSlot} className="flex min-w-0 flex-1 justify-end pr-1.5" />

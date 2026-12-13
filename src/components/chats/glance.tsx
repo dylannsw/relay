@@ -24,6 +24,8 @@ export interface GlanceItem {
   source: HTMLElement;
   /** The picture shown while it opens: the photo itself, or a video's preview. */
   preview: string | null;
+  /** A picture that isn't a Telegram message's (the Code page's): shown as it is, with nothing to save. */
+  src?: string;
   width: number | null;
   height: number | null;
 }
@@ -37,6 +39,21 @@ const setCurrent = (item: GlanceItem | null) => {
 
 export function openGlance(item: GlanceItem) {
   if (!current) setCurrent(item);
+}
+
+let pictureId = 0;
+/** Opens a picture that's just a URL (a data URL, say), from the thumbnail clicked. Its natural size sets the shape. */
+export function openPicture(source: HTMLImageElement) {
+  openGlance({
+    chatId: "",
+    messageId: ++pictureId,
+    kind: "photo",
+    source,
+    preview: source.currentSrc || source.src,
+    src: source.currentSrc || source.src,
+    width: source.naturalWidth || null,
+    height: source.naturalHeight || null,
+  });
 }
 
 /** How far each media download has got, by `chatId:messageId`. */
@@ -167,7 +184,7 @@ function Glance({ item, onDone }: { item: GlanceItem; onDone: () => void }) {
           <GlanceVideo item={item} closing={closing} />
         )}
       </motion.div>
-      {!closing && (
+      {!closing && !item.src && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -179,7 +196,7 @@ function Glance({ item, onDone }: { item: GlanceItem; onDone: () => void }) {
           <SaveButton chatId={item.chatId} messageId={item.messageId} />
         </motion.div>
       )}
-      {closing && (
+      {closing && !item.src && (
         // The buttons fade a touch ahead of the glance.
         <motion.div
           initial={{ opacity: 1 }}
@@ -234,12 +251,13 @@ function GlancePhoto({ item }: { item: GlanceItem }) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     let live = true;
+    if (item.src) return;
     // If the original can't load, the smaller copy stays up.
     api.telegram.mediaUrl(item.chatId, item.messageId).then((u) => live && setUrl(u), () => {});
     return () => {
       live = false;
     };
-  }, [item.chatId, item.messageId]);
+  }, [item.chatId, item.messageId, item.src]);
   return (
     <div className="relative size-full">
       {item.preview && <img src={item.preview} alt="" draggable={false} className="absolute inset-0 size-full object-contain" />}
