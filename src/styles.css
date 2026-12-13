@@ -383,6 +383,16 @@
   html {
     @apply font-sans font-normal;
     }
+  /* No keyboard focus ring except on text fields. Tab still moves focus; only the ring is gone.
+     The ring is box-shadow built from these variables (focus-visible:ring-*) or an outline, so
+     both are cleared; other shadows on the element stay. !important beats the unflagged utilities.
+     Text fields keep theirs: it's the "you're typing here" cue and shows on click too. */
+  :focus-visible:not(textarea, select, [contenteditable]:not([contenteditable="false"]), [data-slot="select-trigger"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="file"])) {
+    outline: none !important;
+    --tw-ring-shadow: 0 0 #0000 !important;
+    --tw-ring-offset-shadow: 0 0 #0000 !important;
+    --tw-inset-ring-shadow: 0 0 #0000 !important;
+  }
   /* Tooltips are labels only and never take the pointer. They're portalled outside their
      trigger, so catching it would end hover on whatever opened them (an email row's
      actions would hide and flicker). Radix's positioning wrapper catches the pointer too
@@ -872,9 +882,6 @@
 }
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button][data-action]:hover {
   background: var(--toast-tile-hover);
-}
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button][data-action]:focus-visible {
-  box-shadow: 0 0 0 2px var(--toast-description);
 }
 
 /* ==== Frosted glass for menus, tooltips and surfaces marked .menu-glass ====

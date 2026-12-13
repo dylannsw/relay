@@ -1751,7 +1751,7 @@ function ThemeCard({ id, label, selected, onSelect }: {
     <button type="button" onClick={onSelect} aria-pressed={selected} className="group flex flex-col gap-2 text-left outline-none">
       <span
         className={cn(
-          "relative block aspect-[16/10] overflow-hidden rounded-xl border transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) group-focus-visible:border-ring",
+          "relative block aspect-[16/10] overflow-hidden rounded-xl border transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft)",
           selected ? "border-primary ring-1 ring-primary" : "group-hover:border-border-strong",
         )}
       >
@@ -1875,7 +1875,7 @@ function AppearanceTab() {
                   >
                     <img src={appIconSrc(icon.id)} alt="" draggable={false} className="size-10" />
                     {/* The outline follows the icon's own corner shape, 3px out from it. */}
-                    <svg viewBox="0 0 48 48" fill="none" strokeWidth="2" aria-hidden className={cn("pointer-events-none absolute inset-0 size-full transition-[stroke] duration-200", selected ? "stroke-primary" : "stroke-transparent group-focus-visible:stroke-ring")}>
+                    <svg viewBox="0 0 48 48" fill="none" strokeWidth="2" aria-hidden className={cn("pointer-events-none absolute inset-0 size-full transition-[stroke] duration-200", selected ? "stroke-primary" : "stroke-transparent")}>
                       <path d={iconOutlinePath(icon.id, 40, 3)} />
                     </svg>
                   </button>
