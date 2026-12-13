@@ -4,6 +4,7 @@ import {
   IconChevronDown,
   IconDots,
   IconFileDiff,
+  IconLayoutSidebarRight,
   IconListCheck,
   IconPencil,
   IconPlayerStopFilled,
@@ -41,6 +42,7 @@ import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/q
 import { ItemList, OpenChange, PendingDock, pendingOf, planText, replyInstead } from "./items";
 import { Markdown } from "./markdown";
 import { GitDiffPanel, useGitDiff } from "./diff-panel";
+import { RAIL_W, SessionRail } from "./session-rail";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { smooth } from "@/lib/motion";
 import {
@@ -446,6 +448,9 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   const agent = useAgent();
   const items = agent.items[session.id];
   const [renaming, setRenaming] = useState(false);
+  // The session rail on the right (environment, context, changes); kept across sessions and restarts.
+  const [rail, setRail] = useState(() => localStorage.getItem("sessionRail") === "open");
+  useEffect(() => localStorage.setItem("sessionRail", rail ? "open" : "closed"), [rail]);
 
   // Opening a conversation lands at its end at once: while it loads and lays out (code, diffs),
   // the view jumps along with it rather than visibly scrolling down. After that, new output
@@ -552,6 +557,9 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
             <IconFileDiff />
           </Button>
         )}
+        <Button variant="ghost" size="icon" title="Session info" aria-pressed={rail} className={cn("size-8", rail && "bg-muted")} onClick={() => setRail((r) => !r)}>
+          <IconLayoutSidebarRight />
+        </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="size-8" title="Session">
@@ -650,6 +658,11 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
       {gitW && project && (
         <SlideAside key="git" label="Changes since the last commit" width={gitW}>
           <GitDiffPanel cwd={project.path} diff={git} focus={gitFocus} onClose={() => setGitW(null)} />
+        </SlideAside>
+      )}
+      {rail && (
+        <SlideAside key="rail" label="Session info" width={RAIL_W}>
+          <SessionRail session={session} project={project} git={git} onOpenChanges={() => { setRail(false); openGit(); }} />
         </SlideAside>
       )}
     </AnimatePresence>
