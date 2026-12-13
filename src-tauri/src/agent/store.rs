@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::types::{Mode, Project, Session};
+use super::types::{Item, ItemBody, Mode, Project, Session};
 use crate::error::Result;
 
 const SCHEMA: &str = r#"
@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     renamed    INTEGER NOT NULL DEFAULT 0,
     hidden     INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS turn_changes (
+    id         TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    files      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turn_changes_by_session ON turn_changes(session_id, created_at);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions(project_id, updated_at DESC);
 "#;
 
@@ -100,6 +107,7 @@ pub fn added_projects(conn: &Connection) -> Result<std::collections::HashSet<Str
 }
 
 pub fn delete_project(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM turn_changes WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?1)", [id])?;
     conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -154,6 +162,30 @@ pub fn save_session(conn: &Connection, s: &Session) -> Result<()> {
 }
 
 pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM turn_changes WHERE session_id = ?1", [id])?;
     conn.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
     Ok(())
+}
+
+/// A turn's changed files (an `ItemBody::Changes` item), kept because Claude Code's file doesn't
+/// have them.
+pub fn save_changes(conn: &Connection, item: &Item) -> Result<()> {
+    let ItemBody::Changes { files } = &item.body else { return Ok(()) };
+    conn.execute(
+        "INSERT OR REPLACE INTO turn_changes (id, session_id, created_at, files) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![item.id, item.session_id, item.created_at, serde_json::to_string(files).unwrap_or_default()],
+    )?;
+    Ok(())
+}
+
+pub fn changes(conn: &Connection, session_id: &str) -> Result<Vec<Item>> {
+    let mut st = conn.prepare("SELECT id, created_at, files FROM turn_changes WHERE session_id = ?1 ORDER BY created_at")?;
+    let rows = st.query_map([session_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+    Ok(rows
+        .filter_map(|r| r.ok())
+        .filter_map(|(id, created_at, files)| {
+            let files = serde_json::from_str(&files).ok()?;
+            Some(Item { id, session_id: session_id.into(), seq: 0, created_at, body: ItemBody::Changes { files } })
+        })
+        .collect())
 }

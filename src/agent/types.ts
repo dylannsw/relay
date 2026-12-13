@@ -84,7 +84,12 @@ export type AgentItem = ItemBase &
       }
     | { kind: "turnEnd"; outcome: TurnOutcome; costUsd: number; durationMs: number; detail: string | null }
     | { kind: "notice"; text: string; error: boolean }
+    /** The files a turn run in Relay changed, read from git when it ended. */
+    | { kind: "changes"; files: ChangedFile[] }
   );
+
+/** A file a turn changed: its full path and lines added and removed (null for a binary file). */
+export type ChangedFile = { path: string; added: number | null; removed: number | null };
 
 export type AgentToolItem = Extract<AgentItem, { kind: "tool" }>;
 

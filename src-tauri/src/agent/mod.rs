@@ -110,6 +110,9 @@ struct Live {
     /// The conversation as shown while this process runs: the file as it was at the start, then
     /// the live output.
     items: Mutex<Vec<Item>>,
+    /// The project as it was when you last sent (git::snapshot), being taken: compared with how it
+    /// is when the turn ends, for the turn's changed-files card.
+    turn_start: Mutex<Option<tauri::async_runtime::JoinHandle<Option<(PathBuf, String)>>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -393,6 +396,7 @@ impl Agent {
             stderr: Mutex::new(VecDeque::new()),
             exited: AtomicBool::new(false),
             items: Mutex::new(items),
+            turn_start: Mutex::new(None),
         });
         self.live.lock().unwrap().insert(session.id.clone(), live.clone());
 
@@ -475,6 +479,7 @@ impl Agent {
                     self.touch(id);
                     self.emit_session(id);
                     self.schedule_idle(id, live);
+                    self.record_changes(id, live);
                 }
                 Action::Reply(line) => {
                     let _ = self.write(live, line);
@@ -716,6 +721,10 @@ impl Agent {
                 items.insert(at, extra.clone());
             }
         }
+        for extra in self.db(|c| store::changes(c, session_id)).unwrap_or_default() {
+            let at = items.partition_point(|i| i.created_at <= extra.created_at);
+            items.insert(at, extra);
+        }
         for (i, item) in items.iter_mut().enumerate() {
             item.seq = i as i64 + 1;
         }
@@ -794,12 +803,58 @@ impl Agent {
             store::save_session(c, &s)
         })?;
         live.running.store(true, Ordering::SeqCst);
+        // Taken alongside Claude's first answer rather than before it, so sending isn't held up;
+        // Claude can't change a file before the model has answered.
+        if let Ok(project) = self.db(|c| store::session(c, session_id).and_then(|s| store::project(c, &s.project_id))) {
+            let dir = PathBuf::from(project.path);
+            *live.turn_start.lock().unwrap() = Some(tauri::async_runtime::spawn(async move { git::snapshot(&dir).await }));
+        }
         if let Err(e) = self.write(&live, claude::user_message_with(text, images)) {
             live.running.store(false, Ordering::SeqCst);
             return Err(e);
         }
         self.emit_session(session_id);
         Ok(())
+    }
+
+    /// A turn ended: what changed in the project since you sent, from git, becomes the turn's
+    /// changed-files card. Counted from the files themselves, so changes made by commands count
+    /// too, and a file whose line endings alone changed doesn't.
+    fn record_changes(self: &Arc<Self>, id: &str, live: &Arc<Live>) {
+        let Some(start) = live.turn_start.lock().unwrap().take() else { return };
+        // Placed at the turn's end even if your next message has gone out by the time git answers.
+        let ended = claude::now();
+        let agent = self.clone();
+        let id = id.to_string();
+        tauri::async_runtime::spawn(async move {
+            let Ok(Some((root, before))) = start.await else { return };
+            let Some((_, after)) = git::snapshot(&root).await else { return };
+            let files = match git::changes(&root, &before, &after).await {
+                Ok(f) if !f.is_empty() => f,
+                Ok(_) => return,
+                Err(e) => return eprintln!("[agent] couldn't read a turn's changes: {e}"),
+            };
+            let item = Item { id: format!("changes:{}", new_id()), session_id: id, seq: 0, created_at: ended, body: ItemBody::Changes { files } };
+            if let Err(e) = agent.db(|c| store::save_changes(c, &item)) {
+                eprintln!("[agent] couldn't keep a turn's changes: {e}");
+            }
+            agent.insert_changes(item);
+        });
+    }
+
+    /// Puts a turn's changes in the conversation at its time: in the live list while Claude runs
+    /// (read from the database otherwise), then sends the whole list, since it may land before
+    /// your next message rather than at the end.
+    fn insert_changes(&self, item: Item) {
+        if let Some(live) = self.live_for(&item.session_id) {
+            let mut list = live.items.lock().unwrap();
+            let at = list.partition_point(|i| i.created_at <= item.created_at);
+            list.insert(at, item.clone());
+            for (i, x) in list.iter_mut().enumerate() {
+                x.seq = i as i64 + 1;
+            }
+        }
+        self.emit_items(&item.session_id);
     }
 
     /// Your answer to an approval, a question or a plan.
@@ -1326,7 +1381,7 @@ mod tests {
         let items = agent.items(&s.id).unwrap();
         let kinds: Vec<&str> = items.iter().map(|i| match i.body {
             ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
-            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice",
+            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::Changes { .. } => "changes",
         }).collect();
         println!("{kinds:?}");
         assert_eq!(kinds.iter().filter(|k| **k == "turnEnd").count(), 3);

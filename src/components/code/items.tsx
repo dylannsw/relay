@@ -48,7 +48,7 @@ import {
   TraceTitle,
 } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import type { AgentAnswer, AgentItem, AgentQuestion, AgentToolItem } from "@/agent/types";
+import type { AgentAnswer, AgentItem, AgentQuestion, AgentToolItem, ChangedFile } from "@/agent/types";
 import { FileIcon } from "./file-icon";
 import { CodeSection, DiffStat, FileDiff, diffStat, langOf, rowsFromPatch, rowsFromStrings, type DiffRow } from "./code-view";
 import { Markdown } from "./markdown";
@@ -120,11 +120,29 @@ type Entry =
   | { kind: "item"; item: AgentItem }
   | { kind: "group"; id: string; tools: AgentToolItem[] }
   /** The files a finished turn changed, under its last reply. */
-  | { kind: "changes"; id: string; edits: AgentToolItem[] }
+  | { kind: "changes"; id: string; files: TurnFile[] }
   /** The Claude app's wrap-up from the conversation's last turn: its recap, question and answers. */
   | { kind: "followUp"; item: AgentToolItem }
   /** A finished turn's work before its reply, folded into one line (foldWork). */
   | { kind: "work"; id: string; entries: Entry[]; ms: number | null };
+
+/** A row of the changed-files card. `stat` is null for a binary file. */
+type TurnFile = { path: string; stat: { added: number; removed: number } | null };
+
+/**
+ * A turn's changed files. A turn run in Relay inside a git repository has them from git, counting
+ * every change (commands included) and ignoring line-ending flips; other turns add up their edit
+ * tool calls.
+ */
+function turnFiles(fromGit: ChangedFile[] | null, edits: AgentToolItem[]): TurnFile[] {
+  if (fromGit) return fromGit.map((f) => ({ path: f.path, stat: f.added === null || f.removed === null ? null : { added: f.added, removed: f.removed } }));
+  const by = new Map<string, AgentToolItem[]>();
+  for (const e of edits) {
+    const path = str(e.input?.file_path ?? e.input?.notebook_path);
+    by.set(path, [...(by.get(path) ?? []), e]);
+  }
+  return [...by].map(([path, tools]) => ({ path, stat: sumStats(tools) }));
+}
 
 /**
  * Runs of two or more tool calls in a row become one group, as in the Claude app. A turn that has
@@ -135,6 +153,7 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
   const out: Entry[] = [];
   let run: AgentToolItem[] = [];
   let edits: AgentToolItem[] = [];
+  let fromGit: ChangedFile[] | null = null;
   let wrapUp: AgentToolItem | null = null;
   const flush = () => {
     if (run.length === 1) out.push({ kind: "item", item: run[0] });
@@ -143,13 +162,19 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
   };
   const endTurn = () => {
     flush();
-    if (edits.length) out.push({ kind: "changes", id: `changes-${edits[0].id}`, edits });
+    const files = turnFiles(fromGit, edits);
+    if (files.length) out.push({ kind: "changes", id: `changes-${out.length}`, files });
     edits = [];
+    fromGit = null;
   };
   for (const it of items) {
     if (it.kind === "user") {
       endTurn();
       wrapUp = null;
+    }
+    if (it.kind === "changes") {
+      fromGit = it.files;
+      continue;
     }
     if (it.kind === "tool" && EDIT_TOOLS.includes(it.name) && editStat(it)) edits.push(it);
     if (it.kind === "tool" && it.name === APP_WRAP_UP && !it.isError) wrapUp = it;
@@ -214,7 +239,7 @@ function turnTime(turn: Entry[], start: number | null): number | null {
   if (end?.kind === "item" && end.item.kind === "turnEnd" && end.item.durationMs > 0) return end.item.durationMs;
   if (!start) return null;
   const at = turn.flatMap((e) =>
-    e.kind === "group" ? e.tools : e.kind === "changes" ? e.edits : e.kind === "work" ? [] : [e.item],
+    e.kind === "group" ? e.tools : e.kind === "changes" || e.kind === "work" ? [] : [e.item],
   ).map((it) => it.createdAt);
   const last = Math.max(0, ...at);
   return last > start ? last - start : null;
@@ -369,7 +394,7 @@ export const ItemList = memo(function ItemList({
       // Only the last group can still be working.
       <ToolGroup key={e.id} tools={e.tools} running={running && last} />
     ) : e.kind === "changes" ? (
-      <ChangedFiles key={e.id} edits={e.edits} />
+      <ChangedFiles key={e.id} files={e.files} />
     ) : e.kind === "followUp" ? (
       <FollowUp key={e.item.id} item={e.item} onReply={onReply} />
     ) : e.kind === "work" ? (
@@ -538,17 +563,9 @@ export const OpenChange = createContext<((path: string) => void) | null>(null);
  * a row per file (its type's icon, its name, the lines added and removed), the first three and
  * "Show N more". A row opens the file in the changes panel.
  */
-function ChangedFiles({ edits }: { edits: AgentToolItem[] }) {
+function ChangedFiles({ files }: { files: TurnFile[] }) {
   const shorten = useShorten();
   const openChange = useContext(OpenChange);
-  const files = useMemo(() => {
-    const by = new Map<string, AgentToolItem[]>();
-    for (const e of edits) {
-      const path = str(e.input?.file_path ?? e.input?.notebook_path);
-      by.set(path, [...(by.get(path) ?? []), e]);
-    }
-    return [...by].map(([path, tools]) => ({ path, stat: sumStats(tools) }));
-  }, [edits]);
   const [more, setMore] = useState(false);
   const shown = more ? files : files.slice(0, FILES_SHOWN);
   const row = "flex w-full items-center gap-2.5 rounded-[4px] px-2 py-1.5 text-left transition-colors outline-none hover:bg-tint-hover focus-visible:ring-3 focus-visible:ring-ring/50";

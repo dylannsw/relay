@@ -106,3 +106,116 @@ pub async fn agent_read_file(cwd: String, path: String) -> Result<String> {
     let bytes = std::fs::read(&file).map_err(|e| msg(e.to_string()))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
+
+/// A file a turn changed, with the lines it added and removed (None for a binary file).
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    pub path: String,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+/// The working tree as it is now, new files included and ignored ones left out, saved as a git
+/// tree without touching your index, branch or stash: a copy of the index takes the changes and
+/// `write-tree` names the result. Line endings are stored as git stores them, so a file that only
+/// changed from LF to CRLF is the same tree. None outside a git repository.
+pub async fn snapshot(cwd: &Path) -> Option<(PathBuf, String)> {
+    let root = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"]).await.ok()?.trim());
+    let index = git(&root, &["rev-parse", "--git-path", "index"]).await.ok()?;
+    let index = root.join(index.trim());
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp = std::env::temp_dir().join(format!("relay-index-{}-{nanos}", std::process::id()));
+    // The real index carries each file's last known state, so only changed files get read again.
+    if std::fs::copy(&index, &tmp).is_err() {
+        let _ = std::fs::write(&tmp, b"");
+    }
+    let tree = async {
+        git_index(&root, &tmp, &["add", "-A"]).await?;
+        git_index(&root, &tmp, &["write-tree"]).await
+    }
+    .await;
+    let _ = std::fs::remove_file(&tmp);
+    Some((root, tree.ok()?.trim().to_string()))
+}
+
+/// The files that differ between two snapshots of `root`, with full paths.
+pub async fn changes(root: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
+    let out = git(root, &["diff", "--numstat", "--no-renames", "-z", from, to]).await?;
+    Ok(parse_numstat(root, &out))
+}
+
+fn parse_numstat(root: &Path, out: &str) -> Vec<FileChange> {
+    out.split('\0')
+        .filter_map(|rec| {
+            let mut f = rec.splitn(3, '\t');
+            let (added, removed, rel) = (f.next()?, f.next()?, f.next()?.trim_start_matches('\n'));
+            if rel.is_empty() {
+                return None;
+            }
+            let path = root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            Some(FileChange { path: path.to_string_lossy().into_owned(), added: added.parse().ok(), removed: removed.parse().ok() })
+        })
+        .collect()
+}
+
+/// `git` against another index file.
+async fn git_index(cwd: &Path, index: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C").arg(cwd).args(["-c", "core.quotepath=off"]).args(args).env("GIT_INDEX_FILE", index);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .map_err(|_| msg("git took too long to answer."))?
+        .map_err(|e| msg(format!("Couldn't run git: {e}")))?;
+    if !out.status.success() {
+        return Err(msg(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A turn's changes come from the files: edits made any way count, new files count, ignored
+    /// files and line-ending flips don't, and your index is left alone.
+    #[test]
+    fn turn_changes_come_from_the_files() {
+        let dir = std::env::temp_dir().join(format!("relay-git-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run(&dir, &["init", "-q"]);
+        run(&dir, &["config", "core.autocrlf", "true"]);
+        std::fs::write(dir.join(".gitignore"), "out/\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "x\ny\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+
+        let (root, before) = tauri::async_runtime::block_on(snapshot(&dir)).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap(); // CRLF + one line
+        std::fs::write(dir.join("b.txt"), "x\r\ny\r\n").unwrap(); // line endings only
+        std::fs::write(dir.join("new.txt"), "n\n").unwrap();
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::write(dir.join("out/skip.txt"), "z\n").unwrap();
+        let (_, after) = tauri::async_runtime::block_on(snapshot(&dir)).unwrap();
+        let files = tauri::async_runtime::block_on(changes(&root, &before, &after)).unwrap();
+
+        let name = |f: &FileChange| Path::new(&f.path).file_name().unwrap().to_string_lossy().into_owned();
+        let got: Vec<(String, Option<u64>, Option<u64>)> = files.iter().map(|f| (name(f), f.added, f.removed)).collect();
+        assert_eq!(got, [("a.txt".into(), Some(1), Some(0)), ("new.txt".into(), Some(1), Some(0))]);
+        assert!(Path::new(&files[0].path).is_absolute());
+        // Nothing was staged in the real index.
+        let staged = std::process::Command::new("git").arg("-C").arg(&dir).args(["diff", "--cached", "--name-only"]).output().unwrap();
+        assert!(staged.stdout.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

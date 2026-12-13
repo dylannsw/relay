@@ -151,6 +151,9 @@ pub enum ItemBody {
         duration_ms: i64,
         detail: Option<String>,
     },
+    /// The files a turn changed, read from git when it ended (see git::snapshot): what the
+    /// changed-files card shows. Only for turns run in Relay inside a git repository.
+    Changes { files: Vec<super::git::FileChange> },
     /// Something Relay itself has to say (Claude stopped unexpectedly, a session resumed).
     #[serde(rename_all = "camelCase")]
     Notice { text: String, error: bool },
