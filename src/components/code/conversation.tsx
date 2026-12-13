@@ -15,7 +15,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
+import { ComposerAttach, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,6 +51,7 @@ import {
   ConversationEmptyState,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
+import { GlanceHost, openPicture } from "@/components/chats/glance";
 import { UsageComposer, UsageHeader, usageMock } from "./usage-meter-mock";
 
 /** The modes as the Claude app names them. Supervised is its Manual, Full access its Bypass permissions. */
@@ -295,6 +296,7 @@ function QueueDock({
           <p className="line-clamp-2 min-w-0 flex-1 text-sm whitespace-pre-wrap">
             <span className="text-muted-foreground">{i === 0 ? "Next: " : "Queued: "}</span>
             {q.text}
+            {!!q.images?.length && <span className="text-muted-foreground"> [{q.images.length} picture{q.images.length === 1 ? "" : "s"}]</span>}
           </p>
           {canSendNow && (
             <Button variant="ghost" size="sm" onClick={() => onSendNow(q.id)}>
@@ -337,10 +339,31 @@ function Composer({
   onOpenSettings: () => void;
 }) {
   const [text, setText] = useState("");
+  // Pictures waiting to go with the message, as data URLs.
+  const [pics, setPics] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
   const queued = useQueue(session.id);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), [session.id]);
+
+  const addImages = (files: File[]) => {
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    for (const f of images) {
+      const r = new FileReader();
+      r.onload = () => setPics((list) => (list.includes(String(r.result)) ? list : [...list, String(r.result)]));
+      r.onerror = () => toast.error(`Couldn't read ${f.name}`);
+      r.readAsDataURL(f);
+    }
+  };
+  // Pictures on the clipboard are attached; text still pastes as text.
+  const paste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData.files);
+    if (!files.some((f) => f.type.startsWith("image/")) || e.clipboardData.types.includes("text/plain")) return;
+    e.preventDefault();
+    addImages(files);
+  };
 
   // Behind the tray's lower half the page shows, so nothing peeks out below it; with a request
   // docked above, from the dock's middle down, so nothing peeks through the gap between them.
@@ -363,19 +386,21 @@ function Composer({
       setText("");
       return;
     }
-    if (!t || sending) return;
+    if ((!t && !pics.length) || sending) return;
     // While Claude works (here or in the Claude app), or behind messages already waiting, it queues.
     if (session.running || session.busyElsewhere || queued.length) {
-      const id = queueMessage(session.id, t);
+      const id = queueMessage(session.id, t, pics);
       setText("");
+      setPics([]);
       if (now && session.running) sendNow(session.id, id);
       return;
     }
     setSending(true);
     try {
       const { model, effort } = pickFor(session);
-      await api.agent.send(session.id, t, model, effort);
+      await api.agent.send(session.id, t, model, effort, pics);
       setText("");
+      setPics([]);
     } catch (e) {
       toast.error(errorText(e));
     } finally {
@@ -399,7 +424,10 @@ function Composer({
               onSendNow={(id) => sendNow(session.id, id)}
               onEdit={(id) => {
                 const q = unqueue(session.id, id);
-                if (q) setText((t) => (t.trim() ? `${q.text}\n${t}` : q.text));
+                if (q) {
+                  setText((t) => (t.trim() ? `${q.text}\n${t}` : q.text));
+                  if (q.images?.length) setPics((list) => [...q.images!, ...list]);
+                }
                 box.current?.focus();
               }}
               onRemove={(id) => unqueue(session.id, id)}
@@ -408,10 +436,47 @@ function Composer({
           {pending && <PendingDock key={pending.id} item={pending} projectPath={projectPath} onOpenPlan={onOpenPlan} />}
         </div>
       )}
-      <ComposerTray>
+      <ComposerTray
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(e) => {
+          setDragging(false);
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          addImages(Array.from(e.dataTransfer.files));
+        }}
+        className={cn(dragging && "ring-2 ring-primary/50")}
+      >
         <ComposerField>
+          {pics.length > 0 && (
+            // Every picture the same height, as wide as its shape; 8px in from the field's 14px corners, so 6px.
+            <div className="order-first flex w-full flex-wrap gap-2 p-2 pb-0">
+              {pics.map((src, i) => (
+                <div key={src.slice(-64) + i} className="group/pic relative h-16">
+                  <button type="button" className="block h-full cursor-zoom-in rounded-md outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
+                    <img src={src} alt="Attached picture" className="h-full w-auto rounded-md corner-smooth border object-cover" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPics((list) => list.filter((_, j) => j !== i))}
+                    className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-xs outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <IconX className="size-3" />
+                    <span className="sr-only">Remove picture</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <InputGroupTextarea
             ref={box}
+            onPaste={paste}
             // The caret glides as fast as in a Telegram chat's box (src/lib/caret-glide.ts).
             data-fast-caret-glide=""
             value={text}
@@ -428,13 +493,26 @@ function Composer({
             // The chat box's type and padding.
             className="no-scrollbar max-h-50 min-h-[calc(1.4em+16px)] pt-3 pr-4 pb-1 pl-[18px] text-title leading-[1.4] md:text-title"
           />
-          {session.running && !text.trim() ? (
+          {session.running && !text.trim() && !pics.length ? (
             <ComposerSubmit ready label="Stop" icon={<IconPlayerStopFilled />} onClick={stop} />
           ) : (
-            <ComposerSubmit ready={!!text.trim()} busy={sending} label="Send" onClick={() => void send()} />
+            <ComposerSubmit ready={!!text.trim() || pics.length > 0} busy={sending} label="Send" onClick={() => void send()} />
           )}
         </ComposerField>
         <ComposerOptions>
+          <input
+            ref={picker}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            onChange={(e) => {
+              addImages(Array.from(e.target.files ?? []));
+              e.target.value = "";
+              box.current?.focus();
+            }}
+          />
+          <ComposerAttach onClick={() => picker.current?.click()} />
           <ModeMenu session={session} onOpenSettings={onOpenSettings} />
           {usageMock === "composer" && <UsageComposer />}
           <ModelMenu session={session} />
@@ -533,6 +611,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
 
   return (
     <div ref={page} data-chat-page className="flex h-full min-w-0">
+    <GlanceHost />
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {/* Just the session's title: its project already heads its group in the sidebar. */}
       <PageHeader etched className="gap-2">

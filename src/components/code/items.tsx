@@ -30,7 +30,9 @@ import {
 } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { setMode } from "@/agent/store";
+import { openPicture } from "@/components/chats/glance";
+import { selectSession, setMode, useAgent } from "@/agent/store";
+import { modelFor } from "@/agent/model-pick";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -50,7 +52,7 @@ import { cn } from "@/lib/utils";
 import type { AgentAnswer, AgentItem, AgentQuestion, AgentToolItem } from "@/agent/types";
 import { FileIcon } from "./file-icon";
 import { CodeSection, DiffStat, FileDiff, diffStat, langOf, rowsFromPatch, rowsFromStrings, type DiffRow } from "./code-view";
-import { Markdown } from "./markdown";
+import { Markdown, SessionLinks } from "./markdown";
 import { actionLabel, appLabel, batchActions, shortName, summarize, type Segment } from "./tool-labels";
 
 const TOOL_ICONS: Record<string, Icon> = {
@@ -113,6 +115,8 @@ const standsAlone = (it: AgentToolItem) =>
 const APP_PLAN = "mcp__ccd_turn__update_plan";
 const APP_WRAP_UP = "mcp__ccd_turn__wrap_up";
 const TASK_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", APP_PLAN, APP_WRAP_UP]);
+/** Relay's own tool for starting a nested session (src-tauri/src/agent/claude.rs). */
+const START_SESSION_TOOL = "mcp__relay__start_session";
 const isTaskTool = (it: AgentItem) => it.kind === "tool" && TASK_TOOLS.has(it.name);
 
 type Entry =
@@ -153,6 +157,8 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
     if (it.kind === "tool" && EDIT_TOOLS.includes(it.name) && editStat(it)) edits.push(it);
     if (it.kind === "tool" && it.name === APP_WRAP_UP && !it.isError) wrapUp = it;
     if (isTaskTool(it)) continue;
+    // Starting a nested session shows as its card (a childStart item), not as a tool line.
+    if (it.kind === "tool" && it.name === START_SESSION_TOOL && it.approval?.state !== "pending" && !it.isError) continue;
     if (it.kind === "tool" && !standsAlone(it)) run.push(it);
     // Empty text between tool calls shows nothing, so it doesn't break a run.
     else if (it.kind === "text" && !it.text.trim()) continue;
@@ -188,8 +194,11 @@ function foldWork(list: Entry[], running: boolean): Entry[] {
     }
     // With no reply, the work runs up to the turn's end.
     const end = reply >= 0 ? reply : turn.findIndex((e) => e.kind === "changes" || e.kind === "followUp" || (e.kind === "item" && e.item.kind === "turnEnd"));
-    const work = turn.slice(0, end < 0 ? turn.length : end);
-    if (finished && work.length > 1) out.push({ kind: "work", id: `work-${entryId(work[0])}`, entries: work, ms: turnTime(turn, start) }, ...turn.slice(work.length));
+    const all = turn.slice(0, end < 0 ? turn.length : end);
+    // Nested-session rows stay visible: they're what the conversation is about, not work to fold away.
+    const isChild = (e: Entry) => e.kind === "item" && (e.item.kind === "childStart" || e.item.kind === "childMessage" || e.item.kind === "reportBack" || e.item.kind === "received");
+    const work = all.filter((e) => !isChild(e));
+    if (finished && work.length > 1) out.push({ kind: "work", id: `work-${entryId(work[0])}`, entries: work, ms: turnTime(turn, start) }, ...all.filter(isChild), ...turn.slice(all.length));
     else out.push(...turn);
     turn = [];
   };
@@ -349,7 +358,24 @@ export const ItemList = memo(function ItemList({
 }) {
   const run = useMemo(() => (live ? liveRun(items) : []), [items, live]);
   const list = useMemo(() => entries(run.length ? items.filter((it) => !run.includes(it)) : items, running), [items, run, running]);
-  const tasks = useMemo(() => taskList(items), [items]);
+  // A task list belongs to its turn: once you send something new (or the app asks Claude to report
+  // back) and Claude hasn't made a list since, the old one is no longer pinned.
+  const tasks = useMemo(() => {
+    let from = 0;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].kind === "user" || items[i].kind === "reportBack" || items[i].kind === "received") {
+        from = i + 1;
+        break;
+      }
+    }
+    return taskList(items.slice(from));
+  }, [items]);
+  // Where a `#local_…` link in Claude's replies leads: the sessions its nested-session reports name.
+  const localIds = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const it of items) if (it.kind === "childMessage" && it.localId) m[it.localId] = it.childId;
+    return m;
+  }, [items]);
   const last = items[items.length - 1];
   const streamingReply = last?.kind === "text" && last.streaming;
   const render = (e: Entry, last: boolean): ReactNode =>
@@ -370,9 +396,11 @@ export const ItemList = memo(function ItemList({
     );
   return (
     <ProjectPath.Provider value={projectPath}>
+     <SessionLinks.Provider value={localIds}>
       {list.map((e, i) => render(e, i === list.length - 1))}
       {live && tasks.some((t) => t.status !== "completed") && <TaskBox tasks={tasks} />}
       {live && !streamingReply && <LiveLine run={run} tasks={tasks} since={turnStart(items)} />}
+     </SessionLinks.Provider>
     </ProjectPath.Provider>
   );
 });
@@ -1082,6 +1110,136 @@ function Thinking({ item }: { item: Extract<AgentItem, { kind: "thinking" }> }) 
   );
 }
 
+/** A child session, by id, from the session list (it may have been archived since). */
+function useChild(id: string) {
+  return useAgent().sessions.find((s) => s.id === id);
+}
+
+/** A session started by this one: its title, the model it runs on and a chevron; click to open it. */
+function ChildCard({ childId }: { childId: string }) {
+  const child = useChild(childId);
+  if (!child) return null;
+  const working = child.running || child.busyElsewhere;
+  const model = child.model ? modelFor(child.model).label.replace(/^Claude /, "") : null;
+  return (
+    <button
+      type="button"
+      onClick={() => selectSession(childId)}
+      className="card-rim flex w-full max-w-xl items-center gap-3 rounded-[10px] border bg-card px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent"
+    >
+      {working && <Spinner aria-label="Working" className="size-3.5 shrink-0 text-muted-foreground" />}
+      <span className="min-w-0 flex-1 truncate">{child.title || "New session"}</span>
+      {model && <span className="shrink-0 text-xs text-muted-foreground">{model}</span>}
+      <IconChevronRight className="size-4 shrink-0 text-muted-foreground" />
+    </button>
+  );
+}
+
+/** "Message from nested session <title>": the child's report, closed like a thought; the title opens the child. */
+function ChildMessage({ item }: { item: Extract<AgentItem, { kind: "childMessage" }> }) {
+  const child = useChild(item.childId);
+  const title = child?.title || item.title || "";
+  return (
+    <Line>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine>
+            <TraceTitle className="overflow-visible">
+              Message from nested session{" "}
+              {/* A child Relay doesn't list (another project, archived) has a name but nowhere to go. */}
+              {title && !child && <span className="text-foreground" title="This session isn't in Relay's list">{title}</span>}
+              {child && (
+                <span
+                  role="link"
+                  tabIndex={0}
+                  className="text-foreground underline underline-offset-2"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectSession(item.childId);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.stopPropagation();
+                      selectSession(item.childId);
+                    }
+                  }}
+                >
+                  {title || "New session"}
+                </span>
+              )}
+            </TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className={cn(PANEL_CONTENT, "pl-0")}>
+          <Markdown text={item.text} className="text-muted-foreground" />
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Line>
+  );
+}
+
+/** "Received message from <title>": what another session sent this one, closed like a thought; the title opens the sender when Relay lists it. */
+function Received({ item }: { item: Extract<AgentItem, { kind: "received" }> }) {
+  const { sessions } = useAgent();
+  const sender = item.localId ? sessions.find((s) => s.localId === item.localId) : undefined;
+  const open = () => sender && selectSession(sender.id);
+  return (
+    <Line>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine>
+            <TraceTitle className="overflow-visible">
+              Received message from{" "}
+              {sender ? (
+                <span
+                  role="link"
+                  tabIndex={0}
+                  className="text-foreground underline underline-offset-2"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    open();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.stopPropagation();
+                      open();
+                    }
+                  }}
+                >
+                  {item.title}
+                </span>
+              ) : (
+                <span className="text-foreground">{item.title}</span>
+              )}
+            </TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className={cn(PANEL_CONTENT, "pl-0")}>
+          <Markdown text={item.text} className="text-muted-foreground" />
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Line>
+  );
+}
+
+/** The app's nudge that wakes the parent once its children finish, closed to one muted line. */
+function ReportBack({ text, title = "The app asked Claude to report back" }: { text: string; title?: string }) {
+  return (
+    <Line>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine>
+            <TraceTitle>{title}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className={cn(PANEL_CONTENT, "pl-0")}>
+          <Markdown text={text} className="text-muted-foreground" />
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Line>
+  );
+}
+
 /** One entry of the conversation. `running`: the session's turn is still going. */
 export function ItemView({ item, running }: { item: AgentItem; running: boolean }) {
   switch (item.kind) {
@@ -1089,7 +1247,17 @@ export function ItemView({ item, running }: { item: AgentItem; running: boolean 
       return (
         // As wide as a Telegram bubble may be, with room above and below so it stands apart from Claude's replies.
         <Message from="user" className="my-4 max-w-[min(78%,40rem)] first:mt-0">
-          <MessageContent className="bubble-in whitespace-pre-wrap">{item.text}</MessageContent>
+          {/* Attached pictures: one height, each as wide as its shape, wrapping onto more lines. */}
+          {!!item.images?.length && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {item.images.map((src, i) => (
+                <button key={i} type="button" className="block cursor-zoom-in rounded-[10px] outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
+                  <img src={src} alt="Attached picture" className="h-28 max-w-56 rounded-[10px] border object-cover" />
+                </button>
+              ))}
+            </div>
+          )}
+          {item.text && <MessageContent className="bubble-in whitespace-pre-wrap">{item.text}</MessageContent>}
         </Message>
       );
     case "text":
@@ -1119,6 +1287,14 @@ export function ItemView({ item, running }: { item: AgentItem; running: boolean 
           {item.outcome === "stopped" ? "Stopped" : item.detail || "Something went wrong."}
         </StatusLine>
       );
+    case "childStart":
+      return <ChildCard childId={item.childId} />;
+    case "childMessage":
+      return <ChildMessage item={item} />;
+    case "received":
+      return <Received item={item} />;
+    case "reportBack":
+      return <ReportBack text={item.text} />;
     case "notice":
       return (
         <StatusLine icon={item.error ? IconAlertTriangle : IconInfoCircle} error={item.error}>

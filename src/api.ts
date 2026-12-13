@@ -312,8 +312,9 @@ export const api = {
       call<AgentSession>("agent_new_session", { projectId, mode, plan }),
     items: (sessionId: string) => call<AgentItem[]>("agent_items", { sessionId }),
     /** `model` and `effort` are the composer's picks; null leaves them to Claude Code's defaults. */
-    send: (sessionId: string, text: string, model: string | null = null, effort: string | null = null) =>
-      call<void>("agent_send", { sessionId, text, model: model || null, effort }),
+    /** `images`: pictures attached to the message, as data URLs. */
+    send: (sessionId: string, text: string, model: string | null = null, effort: string | null = null, images: string[] = []) =>
+      call<void>("agent_send", { sessionId, text, images: images.length ? images : null, model: model || null, effort }),
     stop: (sessionId: string) => call<void>("agent_stop", { sessionId }),
     answer: (sessionId: string, requestId: string, answer: AgentAnswer) =>
       call<void>("agent_answer", { sessionId, requestId, answer }),

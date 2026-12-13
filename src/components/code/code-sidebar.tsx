@@ -58,7 +58,13 @@ async function archive(sessions: AgentSession[]) {
 }
 
 /** A session under its project, inside a <FoldRow>. Right-click to rename, archive or delete it; renaming edits it in place. */
-function SessionItem({ s, selected, onDelete }: { s: AgentSession; selected: boolean; onDelete: () => void }) {
+function SessionItem({ s, selected, onDelete, fold }: {
+  s: AgentSession;
+  selected: boolean;
+  onDelete: () => void;
+  /** A session that started others: whether they're shown, how many are working, and how to toggle. */
+  fold?: { open: boolean; working: number; toggle: () => void };
+}) {
   const [renaming, setRenaming] = useState(false);
   const finish = (title: string) => {
     setRenaming(false);
@@ -86,11 +92,14 @@ function SessionItem({ s, selected, onDelete }: { s: AgentSession; selected: boo
           </div>
         </SidebarMenuSubButton>
       ) : (
+        <div className="relative">
         <ContextMenu>
           <ContextMenuTrigger asChild>
-            <SidebarMenuSubButton asChild isActive={selected}>
+            <SidebarMenuSubButton asChild isActive={selected} className={fold && "pr-8"}>
               <button type="button" className="w-full" onClick={() => selectSession(s.id)}>
                 <span className={cn("min-w-0 flex-1 truncate", !s.title && "text-muted-foreground")}>{s.title || "New session"}</span>
+                {/* Folded away, children that are working still show on their parent. */}
+                {fold && !fold.open && fold.working > 0 && !s.running && <Spinner aria-label="Nested sessions working" className="size-3 shrink-0 text-muted-foreground" />}
                 <SessionDot s={s} />
               </button>
             </SidebarMenuSubButton>
@@ -111,6 +120,18 @@ function SessionItem({ s, selected, onDelete }: { s: AgentSession; selected: boo
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
+        {fold && (
+          <button
+            type="button"
+            aria-expanded={fold.open}
+            aria-label={fold.open ? "Hide nested sessions" : "Show nested sessions"}
+            onClick={fold.toggle}
+            className="absolute top-1/2 right-1 grid size-6 -translate-y-1/2 place-items-center rounded-md outline-hidden hover:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-sidebar-ring"
+          >
+            <RowChevron open={fold.open} />
+          </button>
+        )}
+        </div>
       )}
     </>
   );
@@ -137,13 +158,13 @@ function FolderIcon({ open }: { open: boolean }) {
  * A row under a project that folds away on its own: its height closes (260ms; opens in 220ms) while
  * its content dissolves faster, fading, blurring and drifting up, as the sidebar's other folds do.
  */
-function FoldRow({ children }: { children: React.ReactNode }) {
+function FoldRow({ children, nested = false, last = false }: { children: React.ReactNode; nested?: boolean; last?: boolean }) {
   const gone = { height: 0, opacity: 0, filter: "blur(4px)", y: -6 };
   return (
     <motion.li
       data-slot="sidebar-menu-sub-item"
       data-sidebar="menu-sub-item"
-      className="group/menu-sub-item relative overflow-hidden"
+      className="group/menu-sub-item relative overflow-hidden [--tree-line:color-mix(in_oklab,var(--sidebar-foreground)_20%,var(--sidebar))]"
       initial={gone}
       animate={{ height: "auto", opacity: 1, filter: "blur(0px)", y: 0, transition: { duration: 0.22, ease } }}
       exit={{
@@ -152,7 +173,14 @@ function FoldRow({ children }: { children: React.ReactNode }) {
       }}
     >
       {/* The 4px above each row, inside it, so it folds away with the row. */}
-      <div className="pt-1">{children}</div>
+      {/* A nested row hangs off its parent by a line that curves into it (22px: the 4px above the row + half its 36px). */}
+      {nested && (
+        <>
+          <span aria-hidden className="pointer-events-none absolute top-0 left-2.5 h-[22px] w-2.5 rounded-bl-lg border-b-[1.5px] border-l-[1.5px] border-(--tree-line)" />
+          {!last && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-2.5 border-l-[1.5px] border-(--tree-line)" />}
+        </>
+      )}
+      <div className={cn("pt-1", nested && "pl-5")}>{children}</div>
     </motion.li>
   );
 }
@@ -207,7 +235,31 @@ function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
     });
   // Folded, the session you're on stays under its project (as in the Claude app) and the rest fold
   // away around it. One list throughout, so that row never moves or redraws: only the others go.
-  const shown = open ? sessions : sessions.filter((s) => s.id === selectedId);
+  // Sessions another one started sit under it, indented, and fold with it.
+  const [shut, setShut] = useState<string[]>([]);
+  const ids = new Set(sessions.map((s) => s.id));
+  const kids = new Map<string, AgentSession[]>();
+  for (const s of sessions) {
+    if (s.parentSessionId && ids.has(s.parentSessionId)) kids.set(s.parentSessionId, [...(kids.get(s.parentSessionId) ?? []), s]);
+  }
+  const rows: { s: AgentSession; nested: boolean; last: boolean }[] = [];
+  for (const s of sessions) {
+    if (s.parentSessionId && ids.has(s.parentSessionId)) continue;
+    rows.push({ s, nested: false, last: true });
+    if (!shut.includes(s.id)) {
+      const list = kids.get(s.id) ?? [];
+      list.forEach((c, i) => rows.push({ s: c, nested: true, last: i === list.length - 1 }));
+    }
+  }
+  // Folded, the selected session stays, and under its parent if it's a nested one.
+  const picked = sessions.find((s) => s.id === selectedId);
+  const pickedParent = picked?.parentSessionId ? sessions.find((s) => s.id === picked.parentSessionId) : undefined;
+  const kept = !picked
+    ? []
+    : pickedParent
+      ? [{ s: pickedParent, nested: false, last: true }, { s: picked, nested: true, last: true }]
+      : [{ s: picked, nested: false, last: true }];
+  const shown = open ? rows : kept;
   const startHere = () => {
     setOpen(true);
     void start(project.id, all);
@@ -269,11 +321,25 @@ function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
               </SidebarMenuSubButton>
             </FoldRow>
           ) : (
-            shown.map((s) => (
-              <FoldRow key={s.id}>
-                <SessionItem s={s} selected={s.id === selectedId} onDelete={() => onDelete({ sessions: [s] })} />
-              </FoldRow>
-            ))
+            shown.map(({ s, nested, last }) => {
+              const children = kids.get(s.id);
+              return (
+                <FoldRow key={s.id} nested={nested} last={last}>
+                  <SessionItem
+                    s={s}
+                    selected={s.id === selectedId}
+                    onDelete={() => onDelete({ sessions: [s] })}
+                    fold={
+                      children && {
+                        open: !shut.includes(s.id),
+                        working: children.filter((c) => c.running || c.busyElsewhere).length,
+                        toggle: () => setShut((x) => (x.includes(s.id) ? x.filter((i) => i !== s.id) : [...x, s.id])),
+                      }
+                    }
+                  />
+                </FoldRow>
+              );
+            })
           )}
         </AnimatePresence>
       </SidebarMenuSub>

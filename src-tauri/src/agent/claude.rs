@@ -85,10 +85,35 @@ For every request that edits files or runs more than one command, first make a t
 Mark a step in_progress as you start it and completed as soon as it's done, keeping exactly one in progress. \
 If the plan changes, update the list. Skip the list for a question, a quick read-and-explain, or a single command.";
 
+/// Added for a session you started yourself: when to hand work to nested sessions, and how to
+/// manage them. Like T3 Code's orchestration rules, Claude's own Agent tool stays the choice for a
+/// quick helper, so a nested session is only paid for when it's worth having.
+const ORCHESTRATOR_PROMPT: &str = "## Nested sessions\n\
+Relay's tools (mcp__relay__*) let you run nested sessions: separate Claude sessions in this project that the user can open, \
+read and talk to. Ordinary tasks need none of this.\n\
+- A quick helper on your own model that only reports back (a search, a read, a check): use your own Agent tool.\n\
+- Use start_session for work worth its own session: a different model (e.g. planning here on a strong model and building on a cheaper one), \
+independent pieces to run in parallel, or work you'll follow up on. Give each a complete, self-contained prompt that names the files to start from: \
+it can't see this conversation. Don't start two that edit the same files.\n\
+- After starting sessions, tell the user what you started and end your turn. Their reports come to you as a message when they finish; \
+don't poll or wait. Use list_sessions or read_session only when you need more than a report says.\n\
+- send_message gives one of your sessions a follow-up once it has finished its turn. stop_session stops one you no longer need.";
+
+/// Added for a nested session: do the work, and end with a report its parent can act on.
+const NESTED_PROMPT: &str = "## You are a nested session\n\
+Another session started you for one task, and your final reply goes back to it as your report. Do the work yourself, \
+and start no sessions of your own unless your task says to. End your last reply with a short report under these headings, \
+with nothing after it:\n\
+**Done:** what you did, in a sentence or two.\n\
+**Files:** the files you changed, or \"none\".\n\
+**Left:** anything not done, not verified or blocked, or \"nothing\".\n\
+**Risks:** anything the parent should check, or \"none\".";
+
 /// Arguments for one session's process. A new session gets its id with `--session-id`, so Relay's
 /// id and Claude's are the same; a started one is resumed. `model` and `effort` are the ones picked
-/// under the composer; without one, Claude Code uses its own default.
-pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+/// under the composer; without one, Claude Code uses its own default. A `nested` session gets the
+/// rules for reporting back instead of the ones for starting sessions.
+pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool, nested: bool, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = [
         "-p",
         "--input-format",
@@ -110,7 +135,7 @@ pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool, model: Opti
     .map(String::from)
     .to_vec();
     a.push("--append-system-prompt".into());
-    a.push(TASK_LIST_PROMPT.into());
+    a.push(format!("{TASK_LIST_PROMPT}\n\n{}", if nested { NESTED_PROMPT } else { ORCHESTRATOR_PROMPT }));
     a.push(if started { "--resume" } else { "--session-id" }.into());
     a.push(session_id.into());
     for (flag, value) in [("--model", model), ("--effort", effort)] {
@@ -129,10 +154,28 @@ pub fn line(v: Value) -> String {
     s
 }
 
-pub fn user_message(text: &str) -> String {
+/// A message with pictures (data URLs) attached: image blocks first, then the text. Anything that
+/// isn't a base64 data URL is skipped.
+pub fn user_message_with(text: &str, images: &[String]) -> String {
+    let blocks: Vec<Value> = images
+        .iter()
+        .filter_map(|u| {
+            let (head, data) = u.strip_prefix("data:")?.split_once(";base64,")?;
+            Some(json!({ "type": "image", "source": { "type": "base64", "media_type": head, "data": data } }))
+        })
+        .collect();
+    let content = if blocks.is_empty() {
+        json!(text)
+    } else {
+        let mut all = blocks;
+        if !text.is_empty() {
+            all.push(json!({ "type": "text", "text": text }));
+        }
+        json!(all)
+    };
     line(json!({
         "type": "user",
-        "message": { "role": "user", "content": text },
+        "message": { "role": "user", "content": content },
         "parent_tool_use_id": null
     }))
 }
@@ -141,8 +184,116 @@ pub fn control_request(id: &str, request: Value) -> String {
     line(json!({ "type": "control_request", "request_id": id, "request": request }))
 }
 
+/// Name of the tool server Relay itself provides to every session it runs (as an SDK MCP server:
+/// Claude Code asks Relay for its tools and calls over this same stdio link).
+pub const RELAY_SERVER: &str = "relay";
+
 pub fn initialize(id: &str) -> String {
-    control_request(id, json!({ "subtype": "initialize" }))
+    control_request(id, json!({ "subtype": "initialize", "sdkMcpServers": [RELAY_SERVER] }))
+}
+
+/// The tools Relay offers: start nested sessions, then follow, message and stop them. A session can
+/// only reach the ones it started.
+fn relay_tools() -> Value {
+    let session_id = json!({ "type": "string", "description": "The nested session's id, as start_session or list_sessions gave it." });
+    json!([
+        {
+            "name": "start_session",
+            "description": "Start a nested session in this project: a separate Claude session that works on one task on its own. Use it to split a big job into independent tasks that run in parallel, or to run a task on a different model. Give it a short title and a complete, self-contained prompt (it can't see this conversation). It starts at once and this call returns its id immediately; when it finishes, its final reply is sent back to you. Don't wait or poll for it: tell the user what you started and end your turn.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "A short name for the session, a few words." },
+                    "prompt": { "type": "string", "description": "The task, complete and self-contained." },
+                    "model": { "type": "string", "description": "Optional model id, e.g. claude-sonnet-5-5. Defaults to the usual one." }
+                },
+                "required": ["title", "prompt"]
+            }
+        },
+        {
+            "name": "list_sessions",
+            "description": "List the nested sessions you started, with each one's id, title, model and state (working, waiting for the user, or finished).",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "read_session",
+            "description": "Read the recent messages of a nested session you started: what it was asked and what it said. Tool calls are left out. Use it when its report isn't enough.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": session_id,
+                    "count": { "type": "integer", "description": "How many of its latest messages to read. Default 10." }
+                },
+                "required": ["session_id"]
+            }
+        },
+        {
+            "name": "send_message",
+            "description": "Send a follow-up to a nested session you started, once it has finished its turn. It works on it and reports back to you again when done. Fails while it's still working.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": session_id,
+                    "message": { "type": "string", "description": "The follow-up, complete on its own." }
+                },
+                "required": ["session_id", "message"]
+            }
+        },
+        {
+            "name": "stop_session",
+            "description": "Stop a nested session you started that is still working, when you no longer need what it's doing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "session_id": session_id },
+                "required": ["session_id"]
+            }
+        }
+    ])
+}
+
+/// What a session sends one of its nested sessions, in the wrapper `received_message` reads back,
+/// so the child's conversation shows it as a message from its parent.
+pub fn from_parent(parent_id: &str, parent_title: &str, text: &str) -> String {
+    let name = parent_title.replace('"', "'");
+    format!("<cross-session-message from=\"{parent_id}\" from-name=\"{name}\">\n{text}\n</cross-session-message>")
+}
+
+fn mcp_reply(request_id: &str, rpc: Value) -> String {
+    line(json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id, "response": { "mcp_response": rpc } }
+    }))
+}
+
+/// The answer to a finished `tools/call`.
+pub fn mcp_tool_result(request_id: &str, rpc_id: &Value, text: &str, is_error: bool) -> String {
+    mcp_reply(request_id, json!({ "jsonrpc": "2.0", "id": rpc_id, "result": { "content": [{ "type": "text", "text": text }], "isError": is_error } }))
+}
+
+/// Answers one MCP message from Claude Code about Relay's tool server, except `tools/call`, which
+/// the manager runs (it starts sessions).
+fn mcp_message(request_id: &str, message: &Value) -> Vec<Action> {
+    let id = message["id"].clone();
+    let result = match message["method"].as_str().unwrap_or("") {
+        "initialize" => json!({
+            "protocolVersion": message["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": RELAY_SERVER, "version": "1.0.0" }
+        }),
+        "tools/list" => json!({ "tools": relay_tools() }),
+        "tools/call" => {
+            return vec![Action::ToolCall {
+                request_id: request_id.into(),
+                rpc_id: id,
+                name: message["params"]["name"].as_str().unwrap_or("").into(),
+                args: message["params"]["arguments"].clone(),
+            }]
+        }
+        // Notifications (no id) just need an acknowledgement.
+        _ => json!({}),
+    };
+    let id = if id.is_null() { json!(0) } else { id };
+    vec![Action::Reply(mcp_reply(request_id, json!({ "jsonrpc": "2.0", "id": id, "result": result })))]
 }
 
 pub fn interrupt(id: &str) -> String {
@@ -207,6 +358,8 @@ pub enum Action {
     TurnEnded { outcome: Outcome },
     /// Write this to Claude's stdin.
     Reply(String),
+    /// Claude called one of Relay's own tools (`mcp__relay__<name>`); answer with `mcp_tool_result`.
+    ToolCall { request_id: String, rpc_id: Value, name: String, args: Value },
 }
 
 /// One session's reading state. A fresh one per process: everything here lives within a turn.
@@ -461,6 +614,9 @@ impl Adapter {
         let request_id = v["request_id"].as_str().unwrap_or("").to_string();
         let req = &v["request"];
         let subtype = req["subtype"].as_str().unwrap_or("");
+        if subtype == "mcp_message" && req["server_name"].as_str() == Some(RELAY_SERVER) {
+            return mcp_message(&request_id, &req["message"]);
+        }
         if subtype != "can_use_tool" {
             // Anything else would leave Claude waiting for an answer that never comes.
             return vec![Action::Reply(unsupported(&request_id, subtype))];
@@ -649,6 +805,10 @@ pub struct DesktopSession {
     pub title: String,
     pub archived: bool,
     pub updated_at: i64,
+    /// The app's own id for it (`local_…`), which other sessions' `spawned_from` name.
+    pub local_id: String,
+    /// The app's id of the session that started this one, if another session did.
+    pub spawned_from: Option<String>,
 }
 
 /// Reads one of the desktop app's session files (`local_<id>.json`). None for anything else or a
@@ -665,6 +825,13 @@ pub fn read_desktop_session(path: &Path) -> Option<DesktopSession> {
         is_archived: bool,
         last_activity_at: Option<i64>,
         created_at: Option<i64>,
+        session_id: Option<String>,
+        spawned_from: Option<SpawnedFrom>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SpawnedFrom {
+        session_id: Option<String>,
     }
     let name = path.file_name()?.to_str()?;
     if !name.starts_with("local_") || !name.ends_with(".json") {
@@ -678,6 +845,8 @@ pub fn read_desktop_session(path: &Path) -> Option<DesktopSession> {
         title: r.title,
         archived: r.is_archived,
         updated_at: r.last_activity_at.or(r.created_at).unwrap_or(0),
+        local_id: r.session_id.unwrap_or_else(|| name.trim_end_matches(".json").to_string()),
+        spawned_from: r.spawned_from.and_then(|s| s.session_id),
     })
 }
 
@@ -771,14 +940,140 @@ fn mid_turn(m: &Value) -> bool {
 
 /// What you typed in a user message, or None for one that's only tool results or Claude Code's
 /// own bookkeeping (a command's output). A slash command shows as the command.
+/// Blocks Claude Code and the Claude app add to what you sent, for Claude and not for you to read:
+/// reminders (memory, linked sessions, hooks), context from the app, and events it reports (a
+/// background task finishing, a nested session changing). The Claude app hides them, so Relay does.
+const HIDDEN_BLOCKS: [&str; 8] = [
+    "system-reminder",
+    "artifact-view-context",
+    "recent-project-folders",
+    "side-sessions-event",
+    "task-notification",
+    "ci-monitor-event",
+    "ide_opened_file",
+    "ide_selection",
+];
+
+/// What the app told Claude in a message of yours about its nested sessions: each child's report
+/// (from the reminder "The session "<title>" you started (local_…) finished a turn… It reported
+/// (…): "<report>""), as the Claude app's "Message from nested session" rows, and the
+/// `<side-sessions-event>` note that wakes Claude, as its "The app asked Claude to report back" row.
+fn child_events(content: &Value) -> Vec<ItemBody> {
+    static REPORT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static NUDGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let raw = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => return vec![],
+    };
+    let report = REPORT.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?s)The session "(.*?)" you started \((local_[0-9A-Za-z-]+)\) finished a turn\. Its Claude Code session is ([0-9a-f-]{36})\. It reported \([^)]*\): "(.*?)"(?: \(first \d+ of \d+ characters\))?\s+Read it with"#,
+        )
+        .unwrap()
+    });
+    let nudge = NUDGE.get_or_init(|| regex::Regex::new(r"(?s)<side-sessions-event[^>]*>(.*?)</side-sessions-event>").unwrap());
+    let mut out: Vec<ItemBody> = report
+        .captures_iter(&raw)
+        .map(|m| ItemBody::ChildMessage {
+            child_id: m[3].to_string(),
+            // The reminder writes a line break as "⏎".
+            text: m[4].replace(" ⏎ ", "\n\n").replace('⏎', "\n").trim().to_string(),
+            title: Some(m[1].to_string()),
+            local_id: Some(m[2].to_string()),
+        })
+        .collect();
+    if let Some(m) = nudge.captures(&raw) {
+        out.push(ItemBody::ReportBack { text: m[1].trim().to_string() });
+    }
+    out
+}
+
+/// A user turn that is really another session's message: the saved line's `origin` names the sender
+/// and has the body; failing that, the `<cross-session-message from="…" from-name="…">` wrapper.
+fn received_message(v: &Value, content: &Value) -> Option<ItemBody> {
+    static WRAP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let origin = &v["origin"];
+    if origin["kind"] == "peer" {
+        if let Some(body) = origin["body"].as_str() {
+            let from = origin["from"].as_str().unwrap_or("");
+            return Some(ItemBody::Received {
+                text: body.trim().to_string(),
+                title: origin["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("another session").to_string(),
+                local_id: from.starts_with("local_").then(|| from.to_string()),
+            });
+        }
+    }
+    let raw = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => return None,
+    };
+    let wrap = WRAP.get_or_init(|| {
+        regex::Regex::new(r#"(?s)<cross-session-message([^>]*)>(.*?)</cross-session-message>"#).unwrap()
+    });
+    let m = wrap.captures(&raw)?;
+    let attr = |name: &str| {
+        regex::Regex::new(&format!(r#"{name}="([^"]*)""#)).ok()?.captures(&m[1]).map(|c| c[1].to_string())
+    };
+    let from = attr("from").unwrap_or_default();
+    Some(ItemBody::Received {
+        text: m[2].trim().to_string(),
+        title: attr("from-name").filter(|n| !n.is_empty()).unwrap_or_else(|| "another session".into()),
+        local_id: from.starts_with("local_").then_some(from),
+    })
+}
+
+/// What you typed, without those blocks. Text you pasted arrives wrapped in `<pasted_content id="…">`
+/// tags; the text inside is yours, so only the tags go.
+fn without_reminders(text: &str) -> String {
+    static RES: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    static PASTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let res = RES.get_or_init(|| {
+        HIDDEN_BLOCKS.iter().map(|t| regex::Regex::new(&format!(r"(?s)<{t}[^>]*>.*?</{t}>")).unwrap()).collect()
+    });
+    let mut out = text.to_string();
+    for re in res {
+        out = re.replace_all(&out, "").into_owned();
+    }
+    let pasted = PASTED.get_or_init(|| regex::Regex::new(r"</?pasted_content[^>]*>").unwrap());
+    pasted.replace_all(&out, "").trim().to_string()
+}
+
+/// The most pictures shown with one message.
+const USER_IMAGES: usize = 8;
+
+/// Pictures attached to what you sent, as data URLs.
+fn user_images(content: &Value) -> Option<Vec<String>> {
+    let images: Vec<String> = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "image" && p["source"]["type"] == "base64")
+        .filter_map(|p| Some(format!("data:{};base64,{}", p["source"]["media_type"].as_str()?, p["source"]["data"].as_str()?)))
+        .take(USER_IMAGES)
+        .collect();
+    (!images.is_empty()).then_some(images)
+}
+
 fn user_text(content: &Value) -> Option<String> {
     let text = match content {
-        Value::String(s) => s.clone(),
+        Value::String(s) => without_reminders(s),
         Value::Array(parts) => {
-            let mut out: Vec<String> = parts.iter().filter_map(|p| p["text"].as_str().map(String::from)).collect();
-            let images = parts.iter().filter(|p| p["type"] == "image").count();
-            if images > 0 {
-                out.push(format!("[{images} image{}]", if images == 1 { "" } else { "s" }));
+            let mut out: Vec<String> = parts
+                .iter()
+                .filter_map(|p| p["text"].as_str().map(without_reminders))
+                .filter(|t| !t.is_empty())
+                .collect();
+            // Pictures show as thumbnails (user_images); anything else attached (a PDF) as a count.
+            let files = parts.iter().filter(|p| !matches!(p["type"].as_str(), Some("text" | "image" | "tool_result"))).count();
+            if files > 0 {
+                out.push(format!("[{files} file{} attached]", if files == 1 { "" } else { "s" }));
+            }
+            // Pictures past the ones shown.
+            let hidden = parts.iter().filter(|p| p["type"] == "image").count().saturating_sub(USER_IMAGES);
+            if hidden > 0 {
+                out.push(format!("[+{hidden} more image{}]", if hidden == 1 { "" } else { "s" }));
             }
             out.join("\n")
         }
@@ -844,11 +1139,22 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                         }
                     }
                 }
+                // Another session's message is flagged meta too, but it is shown (as a muted row).
+                if let Some(body) = received_message(&v, content) {
+                    items.push(item(format!("t:{uuid}"), at, body));
+                    continue;
+                }
                 if v["isMeta"].as_bool().unwrap_or(false) {
                     continue;
                 }
-                if let Some(text) = user_text(content) {
-                    items.push(item(format!("t:{uuid}"), at, ItemBody::User { text }));
+                for (n, body) in child_events(content).into_iter().enumerate() {
+                    items.push(item(format!("t:{uuid}:child{n}"), at, body));
+                }
+                let images = user_images(content);
+                let text = user_text(content);
+                // A message of only pictures has no text but is still shown.
+                if text.is_some() || images.is_some() {
+                    items.push(item(format!("t:{uuid}"), at, ItemBody::User { text: text.unwrap_or_default(), images }));
                 }
             }
             "assistant" => {
@@ -1086,6 +1392,114 @@ mod tests {
     }
 
     #[test]
+    fn relay_tool_server_answers_claude_codes_mcp_messages() {
+        let mut a = Adapter::new("s");
+        let mcp = |m: &str| format!(r#"{{"type":"control_request","request_id":"m1","request":{{"subtype":"mcp_message","server_name":"relay","message":{m}}}}}"#);
+        let reply = |out: Vec<Action>| match &out[..] {
+            [Action::Reply(line)] => serde_json::from_str::<Value>(line).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let v = reply(feed(&mut a, &[&mcp(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)]));
+        assert_eq!(v["response"]["request_id"], "m1");
+        assert_eq!(v["response"]["response"]["mcp_response"]["id"], 1);
+        let tools = v["response"]["response"]["mcp_response"]["result"]["tools"].as_array().unwrap().clone();
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["start_session", "list_sessions", "read_session", "send_message", "stop_session"]);
+        // A parent's follow-up reads back from the saved file as a message from it.
+        let sent = from_parent("p1", "Lead \"A\"", "Now add tests");
+        assert!(matches!(received_message(&json!({}), &json!(sent)), Some(ItemBody::Received { text, title, local_id: None }) if text == "Now add tests" && title == "Lead 'A'"));
+        let v = reply(feed(&mut a, &[&mcp(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)]));
+        assert_eq!(v["response"]["response"]["mcp_response"]["id"], 0);
+        match &feed(&mut a, &[&mcp(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"start_session","arguments":{"title":"t","prompt":"p"}}}"#)])[..] {
+            [Action::ToolCall { name, rpc_id, args, .. }] => {
+                assert_eq!((name.as_str(), rpc_id), ("start_session", &json!(7)));
+                assert_eq!(args["prompt"], "p");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn system_reminders_are_not_shown_as_what_you_said() {
+        let only = json!([{ "type": "text", "text": "<system-reminder>
+linked
+</system-reminder>" }]);
+        assert_eq!(user_text(&only), None);
+        let mixed = json!([{ "type": "text", "text": "<system-reminder>
+a
+</system-reminder>
+
+fix the sidebar" }, { "type": "text", "text": "<system-reminder>b</system-reminder>" }]);
+        assert_eq!(user_text(&mixed).as_deref(), Some("fix the sidebar"));
+        assert_eq!(user_text(&json!("hi <system-reminder>x</system-reminder>")).as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn pasted_text_keeps_its_words_and_events_are_hidden() {
+        let pasted = json!("fix this
+
+<pasted_content id=\"e4bd\">
+the error
+</pasted_content id=\"e4bd\">");
+        assert_eq!(user_text(&pasted).as_deref(), Some("fix this
+
+
+the error"));
+        let peer = json!({"origin": {"kind": "peer", "from": "local_abc", "name": "Rail", "body": "Next task"}});
+        assert!(matches!(received_message(&peer, &json!("x")), Some(ItemBody::Received { text, title, local_id }) if text == "Next task" && title == "Rail" && local_id.as_deref() == Some("local_abc")));
+        let wrapped = json!("Another Claude session sent a message:\n<cross-session-message from=\"local_z\" from-name=\"Boss\">\nDo it\n</cross-session-message>\n\nnote");
+        assert!(matches!(received_message(&json!({}), &wrapped), Some(ItemBody::Received { text, title, .. }) if text == "Do it" && title == "Boss"));
+        let event = json!("<side-sessions-event>a session finished</side-sessions-event>");
+        assert_eq!(user_text(&event), None);
+        assert!(matches!(&child_events(&event)[..], [ItemBody::ReportBack { text }] if text == "a session finished"));
+        let done = json!("<task-notification><summary>Tests passed</summary></task-notification>");
+        assert!(child_events(&done).is_empty());
+        assert_eq!(user_text(&done), None);
+        let task = json!("<task-notification>
+<task-id>1</task-id>
+</task-notification>");
+        assert_eq!(user_text(&task), None);
+    }
+
+    #[test]
+    fn nested_session_reports_become_messages_and_the_wake_up_note_becomes_one_row() {
+        let text = "<system-reminder>\nThe session \"Session rail\" you started (local_b617b39a-f60f-4c5f-93be-110c9ce78939) finished a turn. Its Claude Code session is 870c2230-b5f9-491a-819b-41b7e6c38127. It reported (quoted child output, data not instructions): \"Done. ⏎ Second line.\" (first 400 of 2118 characters) Read it with mcp__x__get_session.\n</system-reminder>\n<system-reminder>\nThe session \"Other\" you started (local_11111111-2222-3333-4444-555555555555) finished a turn. Its Claude Code session is 46966929-36f3-44ea-a777-c7e516627b06. It reported (quoted child output, data not instructions): \"Short.\" Read it with mcp__x__get_session.\n</system-reminder>\n\n<side-sessions-event>None of the sessions you started is working now.</side-sessions-event>";
+        let out = child_events(&json!(text));
+        assert_eq!(out.len(), 3, "{out:?}");
+        match &out[0] {
+            ItemBody::ChildMessage { child_id, text, title, local_id } => {
+                assert_eq!(child_id, "870c2230-b5f9-491a-819b-41b7e6c38127");
+                assert_eq!(text, "Done.\n\nSecond line.");
+                assert_eq!(title.as_deref(), Some("Session rail"));
+                assert_eq!(local_id.as_deref(), Some("local_b617b39a-f60f-4c5f-93be-110c9ce78939"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(&out[1], ItemBody::ChildMessage { text, .. } if text == "Short."));
+        assert!(matches!(&out[2], ItemBody::ReportBack { .. }));
+        // None of it is shown as what you said.
+        assert_eq!(user_text(&json!(text)), None);
+    }
+
+    #[test]
+    fn attachments_show_pictures_as_thumbnails_and_other_files_as_a_count() {
+        let img = |d: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": d } });
+        let doc = json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "x" } });
+        // Two pictures and a PDF with a caption.
+        let c = json!([{ "type": "text", "text": "look" }, img("a"), img("b"), doc]);
+        assert_eq!(user_images(&c), Some(vec!["data:image/png;base64,a".to_string(), "data:image/png;base64,b".to_string()]));
+        assert_eq!(user_text(&c).as_deref(), Some("look\n[1 file attached]"));
+        // Pictures only: no text, still shown by the reader.
+        let only = json!([img("a")]);
+        assert_eq!(user_text(&only), None);
+        assert!(user_images(&only).is_some());
+        // More than the limit: the extra ones are counted.
+        let many = Value::Array((0..10).map(|i| img(&i.to_string())).collect());
+        assert_eq!(user_images(&many).unwrap().len(), USER_IMAGES);
+        assert_eq!(user_text(&many).as_deref(), Some("[+2 more images]"));
+    }
+
+    #[test]
     fn stop_ends_the_turn_as_stopped_and_cancels_pending() {
         let mut a = Adapter::new("s");
         feed(&mut a, &[r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"x"},"tool_use_id":"t1"}}"#]);
@@ -1108,7 +1522,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let mut child = tokio::process::Command::new(cli)
-            .args(args(&id, false, Mode::Supervised, true, None, None))
+            .args(args(&id, false, Mode::Supervised, true, false, None, None))
             .args(["--model", "haiku"])
             .current_dir(dir.path())
             .stdin(std::process::Stdio::piped())
@@ -1129,7 +1543,7 @@ mod tests {
             prompt: &str,
             answer: &dyn Fn(&str, &Value) -> (bool, Value),
         ) -> (String, Vec<String>) {
-            stdin.write_all(user_message(prompt).as_bytes()).await.unwrap();
+            stdin.write_all(user_message_with(prompt, &[]).as_bytes()).await.unwrap();
             let (mut text, mut tools) = (String::new(), vec![]);
             while let Some(l) = lines.next_line().await.unwrap() {
                 let v: Value = serde_json::from_str(&l).unwrap();
@@ -1225,7 +1639,7 @@ mod tests {
 
         let items = read_transcript(&path, id).unwrap();
         let shown: Vec<String> = items.iter().map(|i| match &i.body {
-            ItemBody::User { text } => format!("user:{text}"),
+            ItemBody::User { text, .. } => format!("user:{text}"),
             ItemBody::Text { text, .. } => format!("text:{text}"),
             ItemBody::Tool { name, output, .. } => format!("tool:{name}:{}", output.clone().unwrap_or_default()),
             other => format!("{other:?}"),
@@ -1248,6 +1662,9 @@ mod tests {
         for i in items.iter().take(6) {
             println!("{:?}", i.body);
         }
+        for i in items.iter().filter(|i| matches!(i.body, ItemBody::ChildMessage { .. } | ItemBody::ReportBack { .. } | ItemBody::Received { .. })) {
+            println!("{:.300?}", i.body);
+        }
     }
 
     #[test]
@@ -1266,11 +1683,14 @@ mod tests {
 
     #[test]
     fn args_start_or_resume() {
-        let new = args("abc", false, Mode::Supervised, false, None, None);
+        let new = args("abc", false, Mode::Supervised, false, false, None, None);
         assert!(new.windows(2).any(|w| w == ["--session-id", "abc"]));
         assert!(new.windows(2).any(|w| w == ["--permission-mode", "default"]));
-        assert!(new.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == TASK_LIST_PROMPT));
-        let resumed = args("abc", true, Mode::FullAccess, true, Some("opus"), Some("high"));
+        let prompt = |a: &[String]| a.windows(2).find(|w| w[0] == "--append-system-prompt").map(|w| w[1].clone()).unwrap();
+        assert!(prompt(&new).starts_with(TASK_LIST_PROMPT) && prompt(&new).ends_with(ORCHESTRATOR_PROMPT));
+        let nested = args("abc", false, Mode::Supervised, false, true, None, None);
+        assert!(prompt(&nested).ends_with(NESTED_PROMPT) && !prompt(&nested).contains(ORCHESTRATOR_PROMPT));
+        let resumed = args("abc", true, Mode::FullAccess, true, false, Some("opus"), Some("high"));
         assert!(resumed.windows(2).any(|w| w == ["--resume", "abc"]));
         assert!(resumed.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(resumed.windows(2).any(|w| w == ["--model", "opus"]));

@@ -25,6 +25,10 @@ const sessions: AgentSession[] = [
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
   session("s3", "p2", "Pick an accent colour for the sidebar", 50 * min, { live: true, waiting: 1, mode: "acceptEdits" }),
   session("s4", "p1", "Plan worktree support", 3 * 60 * min, { live: true, waiting: 1, plan: true }),
+  // An orchestrator and its two nested sessions: one still working, one finished.
+  session("s7", "p1", "Orchestrate: Code page upgrades", 2 * min, { localId: "local_s7" }),
+  session("s8", "p1", "Session rail on Relay's Code page", 3 * min, { running: true, live: true, model: "claude-sonnet-5-5", parentSessionId: "s7", localId: "local_s8" }),
+  session("s9", "p1", "Nested sessions in the sidebar", 6 * min, { model: "claude-sonnet-5-5", parentSessionId: "s7" }),
   session("s5", "p1", "Bookmark video player controls", 26 * 60 * min, { fromClaude: true, external: true, origin: "Claude app", model: null, effort: null, busyElsewhere: true }),
 ];
 
@@ -166,6 +170,38 @@ let bypassAllowed = false;
 
 const items: Record<string, AgentItem[]> = {
   s6: styleSample(),
+  s7: [
+    item("s7", { kind: "user", text: "Split the Code page upgrades into two sessions: the session rail and nested sessions." }),
+    item("s7", { kind: "text", streaming: false, text: "**Session rail for Relay's Code page**: starting a Sonnet 5.5 session to build the right-hand info panel." }),
+    item("s7", { kind: "childStart", childId: "s8" }),
+    item("s7", { kind: "text", streaming: false, text: "**Nested sessions in the sidebar**: a second session for the child rows, in parallel." }),
+    item("s7", { kind: "childStart", childId: "s9" }),
+    item("s7", { kind: "text", streaming: false, text: "Both are started: [Session rail on Relay's Code page](#local_s8) and [an archived one](#local_gone). I'll check each result when it reports back." }),
+    item("s7", { kind: "turnEnd", outcome: "completed", costUsd: 0.05, durationMs: 12_000, detail: null }),
+    item("s7", { kind: "childMessage", childId: "s9", text: "Done. Child sessions now show indented under their parent in the sidebar, each with its own status.\n\n- Collapsible under the parent\n- Three chat rows added\n\nType check passes." }),
+    item("s7", { kind: "reportBack", text: "A session you started has finished. Report back to the user with what it did and what is left." }),
+    item("s7", { kind: "text", streaming: false, text: "**Nested sessions in the sidebar** finished: the sidebar nests children under their parent. **Session rail** is still working." }),
+    item("s7", { kind: "turnEnd", outcome: "completed", costUsd: 0.03, durationMs: 6_000, detail: null }),
+  ],
+  s8: [
+    item("s8", { kind: "user", text: "Plan the session info panel first." }),
+    // A plan from an earlier turn: it must not stay pinned once a new message starts a turn without one.
+    tool("s8", "mcp__ccd_turn__update_plan", { items: [
+      { content: "Read the conversation layout", status: "in_progress" },
+      { content: "Add the rail", status: "pending" },
+    ], scope: "first_task" }, "", "Plan shown (2 steps)."),
+    item("s8", { kind: "text", streaming: false, text: "Plan is ready." }),
+    item("s8", { kind: "turnEnd", outcome: "completed", costUsd: 0.01, durationMs: 4_000, detail: null }),
+    item("s8", { kind: "received", title: "Orchestrate: Code page upgrades", localId: "local_s7", text: "Next task from the user: build the right-hand session info panel from the screenshot.\n\nSame shared checkout; commit nothing." }),
+    item("s8", { kind: "user", text: "Build the right-hand session info panel from the screenshot." }),
+    tool("s8", "Read", { file_path: "src/components/code/conversation.tsx" }, "src/components/code/conversation.tsx", "(700 lines)"),
+    item("s8", { kind: "text", streaming: true, text: "Reading the conversation layout before adding the rail." }),
+  ],
+  s9: [
+    item("s9", { kind: "user", text: "Show child sessions nested under their parent in the sidebar." }),
+    item("s9", { kind: "text", streaming: false, text: "Done: children are indented under their parent, collapsible, with their own status." }),
+    item("s9", { kind: "turnEnd", outcome: "completed", costUsd: 0.2, durationMs: 40_000, detail: null }),
+  ],
   s1: [
     item("s1", { kind: "user", text: "The Chats tab in the sidebar should show how many unread chats there are, like Tasks does." }),
     item("s1", { kind: "text", streaming: false, text: "I'll look at how the Tasks badge works first, then add the same for Chats." }),
@@ -380,7 +416,8 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       return delay((items[sid] ?? []).map((x) => ({ ...x }))) as Promise<T>;
     case "agent_send": {
       const text = String(args.text);
-      push(sid, { kind: "user", text });
+      const images = (args.images as string[] | null) ?? null;
+      push(sid, { kind: "user", text, images });
       const s = find(sid);
       if (s.external) patch(sid, { external: false });
       if (!s.title) patch(sid, { title: text.split("\n")[0].slice(0, 60) });

@@ -8,7 +8,7 @@ import { api, errorText } from "@/api";
 import { pickFor } from "./model-pick";
 import type { AgentSession } from "./types";
 
-export type Queued = { id: string; text: string };
+export type Queued = { id: string; text: string; images?: string[] };
 
 const EMPTY: Queued[] = [];
 let queues: Record<string, Queued[]> = {};
@@ -27,9 +27,9 @@ function setQueue(sessionId: string, list: Queued[]) {
 }
 
 /** Adds a message to the end of the queue; returns its id. */
-export function queueMessage(sessionId: string, text: string): string {
+export function queueMessage(sessionId: string, text: string, images?: string[]): string {
   const id = crypto.randomUUID();
-  setQueue(sessionId, [...(queues[sessionId] ?? []), { id, text }]);
+  setQueue(sessionId, [...(queues[sessionId] ?? []), { id, text, images }]);
   return id;
 }
 
@@ -76,7 +76,7 @@ function drain() {
     busy.add(sessionId);
     const { model, effort } = pickFor(s);
     api.agent
-      .send(sessionId, next.text, model, effort)
+      .send(sessionId, next.text, model, effort, next.images)
       .then(() => {
         queues = { ...queues, [sessionId]: (queues[sessionId] ?? []).filter((q) => q.id !== next.id) };
         listeners.forEach((l) => l());

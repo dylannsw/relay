@@ -93,6 +93,10 @@ pub struct Session {
     pub external: bool,
     /// Not stored: "Claude app" or "Claude Code", for one started outside Relay.
     pub origin: Option<String>,
+    /// The session that started this one with its `start_session` tool, if any.
+    pub parent_session_id: Option<String>,
+    /// Not stored: the Claude app's own id for it (`local_…`), which its replies link to.
+    pub local_id: Option<String>,
 }
 
 /// An entry in a conversation, in order of `seq`. Not stored: read from Claude Code's file, or from
@@ -115,7 +119,12 @@ pub struct Item {
 pub enum ItemBody {
     /// What you sent.
     #[serde(rename_all = "camelCase")]
-    User { text: String },
+    User {
+        text: String,
+        /// Pictures attached to it (in the Claude app), as data URLs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<String>>,
+    },
     /// Claude's reply text, as Markdown. `streaming` while it's still arriving.
     #[serde(rename_all = "camelCase")]
     Text { text: String, streaming: bool },
@@ -149,6 +158,32 @@ pub enum ItemBody {
     /// Something Relay itself has to say (Claude stopped unexpectedly, a session resumed).
     #[serde(rename_all = "camelCase")]
     Notice { text: String, error: bool },
+    /// This session started a child session (shown as a card that opens it).
+    #[serde(rename_all = "camelCase")]
+    ChildStart { child_id: String },
+    /// A child's report to this session, once its turn ended.
+    #[serde(rename_all = "camelCase")]
+    ChildMessage {
+        child_id: String,
+        text: String,
+        /// The child's name, for a child that isn't in Relay's list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// The Claude app's id for the child (`local_…`), which links in replies name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        local_id: Option<String>,
+    },
+    /// A message another session sent this one ("Received message from <title>").
+    #[serde(rename_all = "camelCase")]
+    Received {
+        text: String,
+        /// The sender's name, and its Claude app id (`local_…`) for the link.
+        title: String,
+        local_id: Option<String>,
+    },
+    /// The nudge Relay sent this session to report back; `text` is what Claude was told.
+    #[serde(rename_all = "camelCase")]
+    ReportBack { text: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
