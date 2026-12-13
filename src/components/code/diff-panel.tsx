@@ -11,7 +11,16 @@ import { FileIcon } from "./file-icon";
 import { DiffStat, FileDiff, langOf, type DiffRow } from "./code-view";
 
 /** One file of a git diff: its path as git names it, what happened to it, and its hunks. */
-export type GitFile = { path: string; status: "modified" | "added" | "deleted"; binary: boolean; hunks: AgentHunk[]; added: number; removed: number };
+export type GitFile = {
+  path: string;
+  status: "modified" | "added" | "deleted";
+  binary: boolean;
+  hunks: AgentHunk[];
+  added: number;
+  removed: number;
+  /** Not a change: a file a reply linked to that has none, shown whole at the top of the panel. */
+  viewed?: boolean;
+};
 
 /** Files from `git diff` text. */
 export function parseGitDiff(text: string): GitFile[] {
@@ -199,7 +208,17 @@ const GitFileSection = memo(function GitFileSection({
   }, [seen, open, root]);
   const [text, setText] = useState<string[] | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
-  const rows = useMemo(() => (open ? gitRows(file, text, opened) : []), [open, file, text, opened]);
+  // A viewed file is read whole as soon as it's open: every line, none marked.
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file.viewed || !open || text) return;
+    api.agent.readFile(cwd, file.path).then((t) => setText(linesOf(t)), (e) => setFailed(errorText(e)));
+  }, [file.viewed, file.path, open, text, cwd]);
+  const rows = useMemo(
+    () =>
+      !open ? [] : file.viewed ? (text ?? []).map((t, i): DiffRow => ({ type: "ctx", old: i + 1, cur: i + 1, text: t })) : gitRows(file, text, opened),
+    [open, file, text, opened],
+  );
   // Opens a gap (reading the file the first time), or folds an open one away again.
   const onGap = async (r: DiffRow) => {
     if (r.open) {
@@ -218,7 +237,13 @@ const GitFileSection = memo(function GitFileSection({
     }
     setOpened((o) => new Set(o).add(r.gap!));
   };
-  const note = file.binary ? <span className="text-muted-foreground">Binary</span> : file.status === "deleted" && !file.hunks.length ? <span className="text-muted-foreground">Deleted</span> : undefined;
+  const note = file.viewed ? (
+    <span className="text-muted-foreground">{failed ?? "No changes"}</span>
+  ) : file.binary ? (
+    <span className="text-muted-foreground">Binary</span>
+  ) : file.status === "deleted" && !file.hunks.length ? (
+    <span className="text-muted-foreground">Deleted</span>
+  ) : undefined;
   return (
     <FileSection path={file.path} stat={{ added: file.added, removed: file.removed }} open={open} onToggle={() => onToggle(file.path)} note={note} isNew={file.status === "added"} sectionRef={sectionRef}>
       {rows.length > 0 &&
@@ -262,11 +287,26 @@ export function GitDiffPanel({
 }: {
   cwd: string;
   diff: ReturnType<typeof useGitDiff>;
-  /** A file to scroll to, by its full path (a changed-files card's row). */
-  focus?: { path: string } | null;
+  /** A file to scroll to, by its full path (a changed-files card's row, a link in a reply), and the line in it. */
+  focus?: { path: string; line?: number } | null;
   onClose: () => void;
 }) {
-  const files = diff.files ?? [];
+  // A card's file: the one git names at the end of its full path (leading "/" so a path already
+  // relative to the repository matches too).
+  const target = useMemo(() => {
+    if (!focus || !diff.files) return null;
+    const full = "/" + focus.path.replace(/\\/g, "/").toLowerCase();
+    return diff.files.filter((f) => full.endsWith("/" + f.path.toLowerCase())).sort((x, y) => y.path.length - x.path.length)[0]?.path ?? null;
+  }, [focus, diff.files]);
+  // A linked file with no changes: shown whole above them, by its path in the project.
+  const viewed = useMemo((): GitFile | null => {
+    if (!focus || !diff.files || target) return null;
+    const path = focus.path.replace(/\\/g, "/");
+    const root = cwd.replace(/\\/g, "/").replace(/\/$/, "") + "/";
+    const rel = path.toLowerCase().startsWith(root.toLowerCase()) ? path.slice(root.length) : path;
+    return { path: rel, status: "modified", binary: false, hunks: [], added: 0, removed: 0, viewed: true };
+  }, [focus, diff.files, target, cwd]);
+  const files = useMemo(() => (viewed ? [viewed, ...(diff.files ?? [])] : (diff.files ?? [])), [viewed, diff.files]);
   // As you left it: folded files and where you'd scrolled (per project, while Relay runs), and the
   // file list shown or hidden (kept across restarts).
   const [kept] = useState(() => KEPT.get(cwd));
@@ -293,7 +333,7 @@ export function GitDiffPanel({
   // unfolded everything.
   const [from, setFrom] = useState<string | null>(null);
   const [fresh, setFresh] = useState(0);
-  const jump = (path: string) => {
+  const jump = (path: string, line?: number) => {
     setActive(path);
     setFrom(path);
     setClosed((c) => {
@@ -301,17 +341,20 @@ export function GitDiffPanel({
       next.delete(path);
       return next;
     });
-    setJumpTo({ path, offset: 0 });
+    setJumpTo({ path, offset: 0, line });
   };
   // Once the file is open, its header to the top, and kept there while files above it draw (their
   // real height differs from the estimate they held), until you scroll yourself or a second passes.
-  const [jumpTo, setJumpTo] = useState<{ path: string; offset: number } | null>(null);
+  // With a line: that line to the middle of the view instead, once it's drawn.
+  const [jumpTo, setJumpTo] = useState<{ path: string; offset: number; line?: number } | null>(null);
   const filesBox = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = jumpTo && sections.current.get(jumpTo.path);
     const box = filesBox.current;
     if (!el || !box || !scroller) return;
     const pin = () => {
+      const row = jumpTo.line ? el.querySelector(`.file-diff-row[data-line="${jumpTo.line}"]`) : null;
+      if (row) return row.scrollIntoView({ block: "center" });
       el.scrollIntoView({ block: "start" });
       scroller.scrollTop += jumpTo.offset;
     };
@@ -331,21 +374,14 @@ export function GitDiffPanel({
       scroller.removeEventListener("keydown", stop);
     };
   }, [jumpTo, scroller]);
-  // A card's file: the one git names at the end of its full path (leading "/" so a path already
-  // relative to the repository matches too).
-  const target = useMemo(() => {
-    if (!focus || !diff.files) return null;
-    const full = "/" + focus.path.replace(/\\/g, "/").toLowerCase();
-    return files.filter((f) => full.endsWith("/" + f.path.toLowerCase())).sort((x, y) => y.path.length - x.path.length)[0]?.path ?? null;
-  }, [focus, diff.files, files]);
   // Jumped to before the first paint, each focus once (the diff being read again doesn't pull the
   // view back to it).
-  const focused = useRef<{ path: string } | null>(null);
+  const focused = useRef<{ path: string; line?: number } | null>(null);
   useLayoutEffect(() => {
     if (!focus || focused.current === focus || !diff.files) return;
     focused.current = focus;
-    if (target) jump(target);
-    else toast(`${baseName(focus.path)} has no changes since the last commit.`);
+    const path = target ?? viewed?.path;
+    if (path) jump(path, focus.line);
   });
   // Opened without a file to go to: back where you were, the file then at the top as far down it.
   const restored = useRef(false);
@@ -391,7 +427,7 @@ export function GitDiffPanel({
     [cwd],
   );
   // The files a screen holds from the one in view (the file opened, or the top), drawn at once.
-  const anchor = from ?? target ?? (focus ? null : kept?.top?.path ?? null);
+  const anchor = from ?? target ?? viewed?.path ?? (focus ? null : kept?.top?.path ?? null);
   const eager = useMemo(() => {
     const out = new Set<string>();
     const view = scroller?.clientHeight || 900;
@@ -477,7 +513,7 @@ export function GitDiffPanel({
                     <span className={cn("min-w-0 truncate", f.status === "added" && "text-success")}>{baseName(f.path)}</span>
                     {dirName(f.path) && <span className="min-w-0 shrink-[100] truncate text-xs text-muted-foreground">{dirName(f.path)}</span>}
                     <span className="ml-auto shrink-0 pl-1 text-xs tabular-nums">
-                      <DiffStat added={f.added} removed={f.removed} />
+                      {f.viewed ? <span className="text-muted-foreground">No changes</span> : <DiffStat added={f.added} removed={f.removed} />}
                     </span>
                   </button>
                 ))}

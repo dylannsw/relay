@@ -21,7 +21,7 @@ const rehypePlugins = Object.entries(defaultRehypePlugins)
     name === "harden" && Array.isArray(plugin) ? [plugin[0], { ...(plugin[1] as object), defaultOrigin: FILE_ORIGIN }] : plugin,
   ) as typeof defaultRehypePlugins[keyof typeof defaultRehypePlugins][];
 
-/** Opens a file of the session's project that a reply links to; given by the conversation. */
+/** Opens a project file a reply links to (the git changes panel, at that file); given by the conversation. */
 export const OpenFileLink = createContext<((path: string, line?: number) => void) | null>(null);
 
 /** A link's project file and line, or null for a web link. "src/a.ts:42", "C:/x/a.ts#L42". */

@@ -42,8 +42,6 @@ import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
 import { ItemList, OpenChange, PendingDock, pendingOf, planText, replyInstead } from "./items";
 import { Markdown, OpenFileLink } from "./markdown";
-import { CodeSection, langOf } from "./code-view";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { GitDiffPanel, useGitDiff } from "./diff-panel";
 import { RAIL_W, SessionRail } from "./session-rail";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -71,6 +69,12 @@ export const modeLabel = (s: Pick<AgentSession, "mode" | "plan">) =>
   s.plan ? "Plan" : (MODES.find((m) => m.id === s.mode)?.label ?? s.mode);
 
 /**
+ * What you'd half-written in each session's box, kept while you look at other chats. In memory
+ * only: it lasts as long as Relay is open.
+ */
+const drafts = new Map<string, { text: string; pics: string[] }>();
+
+/**
  * The mode button and its menu, under the composer, laid out as the Claude app's Mode menu: Auto,
  * Manual, Accept edits and Plan with what each does, the current one's number in the accent, 1 to
  * 5 picking them while it's open. Bypass permissions is the fifth: until the Claude app's "Allow
@@ -78,48 +82,6 @@ export const modeLabel = (s: Pick<AgentSession, "mode" | "plan">) =>
  * Settings > Code to turn that on. Plan keeps the mode underneath (Relay sends plan mode on top of it), so picking
  * another mode leaves plan mode.
  */
-/**
- * What you'd half-written in each session's box, kept while you look at other chats. In memory
- * only: it lasts as long as Relay is open.
- */
-const drafts = new Map<string, { text: string; pics: string[] }>();
-
-/**
- * A project file a reply linked to, read-only in a dialog. Read through `readFile`, which refuses
- * anything outside the project; never opened with another app, so a link can't run a script.
- */
-function FileViewer({ cwd, file, onClose }: { cwd: string; file: { path: string; line?: number }; onClose: () => void }) {
-  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
-  // Claude links files relative to the project; an absolute one inside it is made relative.
-  const root = norm(cwd);
-  const abs = norm(file.path);
-  const rel = abs.toLowerCase().startsWith(root.toLowerCase() + "/") ? abs.slice(root.length + 1) : abs;
-  const [code, setCode] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    api.agent.readFile(cwd, rel).then(setCode, (e) => setError(errorText(e)));
-  }, [cwd, rel]);
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="flex max-h-[85vh] flex-col gap-3 sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle className="truncate font-mono text-sm">
-            {rel}
-            {file.line ? <span className="text-muted-foreground">:{file.line}</span> : null}
-          </DialogTitle>
-        </DialogHeader>
-        {error ? (
-          <p className="text-sm text-destructive">{error}</p>
-        ) : code === null ? (
-          <Spinner className="text-muted-foreground" />
-        ) : (
-          <CodeSection framed header={false} title={rel} code={code} language={langOf(rel)} maxHeight="70vh" />
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function ModeMenu({ session, onOpenSettings }: { session: AgentSession; onOpenSettings: () => void }) {
   const [open, setOpen] = useState(false);
   const allowed = useBypassAllowed();
@@ -665,24 +627,22 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   // panel is as wide as the window allows (null: closed), fixed while it's open; one side panel at
   // a time.
   const git = useGitDiff(project?.path, `${session.running}${session.busyElsewhere}`);
-  // A project file a reply links to, open read-only over the conversation.
-  const [fileView, setFileView] = useState<{ path: string; line?: number } | null>(null);
   const [gitW, setGitW] = useState<number | null>(null);
   const page = useRef<HTMLDivElement>(null);
-  // The file it scrolls to, when opened from a changed-files card (its full path).
-  const [gitFocus, setGitFocus] = useState<{ path: string } | null>(null);
-  const openGit = (path?: string) => {
+  // The file it scrolls to (full path), opened from a changed-files card or a link, and the line.
+  const [gitFocus, setGitFocus] = useState<{ path: string; line?: number } | null>(null);
+  const openGit = (path?: string, line?: number) => {
     // 60% of the page, so the conversation keeps the rest; 360 to 860px.
     if (!gitW) setGitW(Math.round(Math.min(860, Math.max(360, (page.current?.clientWidth ?? 1200) * 0.6))));
     git.reload();
     setPlanFor(null);
-    setGitFocus(path ? { path } : null);
+    setGitFocus(path ? { path, line } : null);
   };
   const toggleGit = () => (gitW ? setGitW(null) : openGit());
   // Stable, as is onReply, so opening and closing a panel doesn't draw the whole conversation again.
   const openGitNow = useRef(openGit);
   openGitNow.current = openGit;
-  const openChange = useCallback((path: string) => openGitNow.current(path), []);
+  const openChange = useCallback((path: string, line?: number) => openGitNow.current(path, line), []);
   const reply = useCallback((text: string) => queueMessage(session.id, text), [session.id]);
   useEffect(() => {
     if (!plan && !gitW) return;
@@ -782,7 +742,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
             </ConversationEmptyState>
           ) : (
             <OpenChange.Provider value={openChange}>
-            <OpenFileLink.Provider value={(path, line) => setFileView({ path, line })}>
+            <OpenFileLink.Provider value={openChange}>
             <ItemList
               items={items}
               // Working in the Claude app counts too: its file shows each step as it lands.
@@ -800,7 +760,6 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
         <ConversationScrollButton style={{ bottom: composerH + 12 }} title="Jump to the latest" />
       </AiConversation>
 
-      {fileView && project && <FileViewer cwd={project.path} file={fileView} onClose={() => setFileView(null)} />}
       <Composer key={session.id} session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />
 
       </div>

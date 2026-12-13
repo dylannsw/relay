@@ -196,7 +196,8 @@ export function FileDiff({
                 <span className="file-diff-ln">⋯</span>
               </div>
             ) : (
-              <div key={i} className="file-diff-row" data-type={r.type}>
+              // data-line: the line's number in the file now, for a link to scroll to (diff-panel.tsx).
+              <div key={i} className="file-diff-row" data-type={r.type} data-line={r.cur}>
                 {numbered && <span className="file-diff-ln" data-side="old">{r.old ?? ""}</span>}
                 {numbered && <span className="file-diff-ln" data-side="new">{r.cur ?? ""}</span>}
                 <span className="file-diff-sign">{r.type === "add" ? "+" : r.type === "del" ? "-" : ""}</span>
