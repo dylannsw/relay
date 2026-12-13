@@ -41,6 +41,8 @@ pub const DELTA_EVENT: &str = "agent-delta";
 pub const ITEMS_EVENT: &str = "agent-items";
 /// A saved conversation changed outside Relay, or one appeared or went.
 pub const TRANSCRIPT_EVENT: &str = "agent-transcript";
+/// A guess at your next message, after a turn (Claude's prompt suggestion, or Codex's sample).
+pub const SUGGESTION_EVENT: &str = "agent-suggestion";
 
 /// How often the watcher looks at Claude Code's saved conversations.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
@@ -198,6 +200,13 @@ struct ItemEvent<'a> {
 struct DeltaEvent<'a> {
     session_id: &'a str,
     item_id: &'a str,
+    text: &'a str,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SuggestionEvent<'a> {
+    session_id: &'a str,
     text: &'a str,
 }
 
@@ -710,6 +719,7 @@ impl Agent {
                 Action::Reply(line) => {
                     let _ = self.write(live, line);
                 }
+                Action::Suggestion(text) => self.send_event(SUGGESTION_EVENT, &SuggestionEvent { session_id: id, text: &text }),
             }
         }
     }
@@ -1631,6 +1641,9 @@ pub fn agent_answer(agent: Ag<'_>, session_id: String, request_id: String, answe
 
 #[tauri::command]
 pub fn agent_set_mode(agent: Ag<'_>, session_id: String, mode: Mode, plan: bool) -> Result<Session> {
+    // A Claude app (or Codex app) session isn't in Relay's database until it's used here: picking
+    // its mode brings it in, as sending does. Without this the mode couldn't be set on one.
+    agent.adopt(&session_id)?;
     let s = agent.db(|c| {
         let mut s = store::session(c, &session_id)?;
         s.mode = mode;

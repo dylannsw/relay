@@ -303,10 +303,16 @@ pub fn read_thread(thread: &Value, session_id: &str) -> Vec<Item> {
 // ---------------------------------------------------------------------------------------------
 // A running session.
 
+/// What Relay asks Codex for a guess at your next message (T3 Code's wording): Codex has no
+/// suggestions of its own, so it's a side question on the thread, which leaves the thread as it is.
+const SUGGESTION_PROMPT: &str = "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.";
+
 enum Call {
     Initialize,
     Thread,
     Turn,
+    /// `thread/sample`: a suggested next message.
+    Sample,
     Other,
 }
 
@@ -368,7 +374,8 @@ impl Adapter {
 
     /// The first line to send: the handshake. The thread starts once Codex answers it.
     pub fn start(&mut self) -> String {
-        let info = json!({ "clientInfo": { "name": "relay", "title": "Relay", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null });
+        // experimentalApi: for `thread/sample`.
+        let info = json!({ "clientInfo": { "name": "relay", "title": "Relay", "version": env!("CARGO_PKG_VERSION") }, "capabilities": { "experimentalApi": true } });
         self.request(Call::Initialize, "initialize", info)
     }
 
@@ -524,7 +531,8 @@ impl Adapter {
             let text = err["message"].as_str().unwrap_or("Codex refused the request.").to_string();
             return match call {
                 Call::Thread | Call::Turn | Call::Initialize => self.failed(text),
-                Call::Other => vec![],
+                // Older Codex has no thread/sample; a suggestion is only ever a nicety.
+                Call::Sample | Call::Other => vec![],
             };
         }
         let r = &v["result"];
@@ -552,6 +560,10 @@ impl Adapter {
                 }
                 vec![]
             }
+            Call::Sample => match r["text"].as_str().map(str::trim) {
+                Some(s) if !s.is_empty() => vec![Action::Suggestion(s.into())],
+                _ => vec![],
+            },
             Call::Other => vec![],
         }
     }
@@ -617,6 +629,10 @@ impl Adapter {
                 };
                 out.push(Action::Upsert(self.new_item(format!("turn:{}", turn["id"].as_str().unwrap_or("")), body)));
                 out.push(Action::TurnEnded { outcome });
+                if let (Outcome::Completed, Some(thread), Some(turn_id)) = (outcome, self.thread_id.clone(), turn["id"].as_str()) {
+                    let params = json!({ "threadId": thread, "expectedTurnId": turn_id, "prompt": SUGGESTION_PROMPT, "effort": "low" });
+                    out.push(Action::Reply(self.request(Call::Sample, "thread/sample", params)));
+                }
                 out
             }
             _ => vec![],

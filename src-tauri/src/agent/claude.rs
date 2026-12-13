@@ -160,7 +160,9 @@ pub fn control_request(id: &str, request: Value) -> String {
 }
 
 pub fn initialize(id: &str) -> String {
-    control_request(id, json!({ "subtype": "initialize" }))
+    // promptSuggestions: after each turn Claude predicts your next message (`prompt_suggestion`),
+    // as Claude Code's own box shows it. Off on the first turn and in plan mode, by Claude's rules.
+    control_request(id, json!({ "subtype": "initialize", "promptSuggestions": true }))
 }
 
 pub fn interrupt(id: &str) -> String {
@@ -223,6 +225,8 @@ pub enum Action {
     /// A request Claude no longer needs answered.
     Cancelled { request_id: String },
     TurnEnded { outcome: Outcome },
+    /// A guess at your next message, for the empty box. Shown, not stored.
+    Suggestion(String),
     /// Write this to Claude's stdin.
     Reply(String),
 }
@@ -421,6 +425,10 @@ impl Adapter {
                 }
             }
             "result" => self.result(v),
+            "prompt_suggestion" => match v["suggestion"].as_str().map(str::trim) {
+                Some(s) if !s.is_empty() => vec![Action::Suggestion(s.into())],
+                _ => vec![],
+            },
             _ => vec![],
         }
     }

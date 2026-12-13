@@ -19,9 +19,11 @@ export interface AgentState {
   items: Record<string, AgentItem[]>;
   /** The conversation open on the Code page, picked in the sidebar's Code mode. */
   selectedId: string | null;
+  /** Each session's guess at your next message, shown in its empty box until a new turn starts. */
+  suggestions: Record<string, string>;
 }
 
-let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, selectedId: null };
+let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, selectedId: null, suggestions: {} };
 const listeners = new Set<() => void>();
 let started = false;
 
@@ -38,7 +40,20 @@ function upsertSession(s: AgentSession) {
   const old = state.sessions.find((x) => x.id === s.id);
   const rest = state.sessions.filter((x) => x.id !== s.id);
   // Live updates don't carry where a session came from; keep what the list said.
-  set({ sessions: [...rest, { ...s, origin: s.origin ?? old?.origin ?? null }].sort(byRecent) });
+  const sessions = [...rest, { ...s, origin: s.origin ?? old?.origin ?? null }].sort(byRecent);
+  // A new turn makes the last guess stale.
+  if (s.running && state.suggestions[s.id]) {
+    const { [s.id]: _, ...suggestions } = state.suggestions;
+    return set({ sessions, suggestions });
+  }
+  set({ sessions });
+}
+
+/** Drops a session's suggestion: taken, or you started typing your own. */
+export function clearSuggestion(sessionId: string) {
+  if (!state.suggestions[sessionId]) return;
+  const { [sessionId]: _, ...suggestions } = state.suggestions;
+  set({ suggestions });
 }
 
 function upsertItem(sessionId: string, item: AgentItem) {
@@ -82,6 +97,7 @@ function refreshSessionsSoon() {
 
 function onEvent(e: AgentEvent) {
   if (e.type === "session") return upsertSession(e.session);
+  if (e.type === "suggestion") return set({ suggestions: { ...state.suggestions, [e.sessionId]: e.text } });
   if (e.type === "transcript") {
     // Used in the Claude app or the CLI: its title and place in the list may have changed, and an
     // open conversation shows what was said there.

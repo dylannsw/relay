@@ -343,6 +343,7 @@ export const api = {
         listen<{ sessionId: string; itemId: string; text: string }>("agent-delta", (e) => cb({ type: "delta", ...e.payload })),
         listen<{ sessionId: string; items: AgentItem[] }>("agent-items", (e) => cb({ type: "items", ...e.payload })),
         listen<{ sessionId: string }>("agent-transcript", (e) => cb({ type: "transcript", ...e.payload })),
+        listen<{ sessionId: string; text: string }>("agent-suggestion", (e) => cb({ type: "suggestion", ...e.payload })),
       ];
       return Promise.all(subs).then((offs) => () => offs.forEach((off) => off()));
     },
@@ -356,7 +357,9 @@ export type AgentEvent =
   /** A conversation in full, replacing what was loaded (Claude's process ended in Relay). */
   | { type: "items"; sessionId: string; items: AgentItem[] }
   /** A saved conversation changed outside Relay (the Claude app or the CLI), or appeared or went. */
-  | { type: "transcript"; sessionId: string };
+  | { type: "transcript"; sessionId: string }
+  /** A guess at your next message after a turn: Claude's prompt suggestion, or Codex's. */
+  | { type: "suggestion"; sessionId: string; text: string };
 
 /** "2026-11-15 14.32.10", for naming a pasted picture. */
 function pastedStamp(): string {

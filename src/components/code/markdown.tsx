@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { createContext, useContext, type ComponentProps, type ReactNode } from "react";
 import { defaultRehypePlugins, type Components, type ExtraProps } from "streamdown";
 import { api } from "@/api";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -11,9 +11,50 @@ import { MarkdownCodeBlock } from "./code-view";
  * (Streamdown's `raw` step is left out), and links open in the browser rather than in Relay's
  * window. Fenced code goes to the same Code Block as tool output.
  */
+const FILE_ORIGIN = "https://relay.local/";
 const rehypePlugins = Object.entries(defaultRehypePlugins)
   .filter(([name]) => name !== "raw")
-  .map(([, plugin]) => plugin);
+  // Streamdown's harden step turns relative links into "[blocked]" unless it has an origin to
+  // read them against. Claude links project files that way ([mod.rs](src-tauri/src/agent/mod.rs)),
+  // so they're read against a made-up origin and opened in Relay. `javascript:` stays blocked.
+  .map(([name, plugin]) =>
+    name === "harden" && Array.isArray(plugin) ? [plugin[0], { ...(plugin[1] as object), defaultOrigin: FILE_ORIGIN }] : plugin,
+  ) as typeof defaultRehypePlugins[keyof typeof defaultRehypePlugins][];
+
+/** Opens a file of the session's project that a reply links to; given by the conversation. */
+export const OpenFileLink = createContext<((path: string, line?: number) => void) | null>(null);
+
+/** A link's project file and line, or null for a web link. "src/a.ts:42", "C:/x/a.ts#L42". */
+function fileOf(href: string): { path: string; line?: number } | null {
+  let p: string;
+  if (href.startsWith(FILE_ORIGIN)) p = href.slice(FILE_ORIGIN.length);
+  else if (/^[a-z]:[\\/]/i.test(href)) p = href;
+  else return null;
+  p = decodeURIComponent(p.split("?")[0]);
+  const m = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(p);
+  const line = m ? Number(m[1] ?? m[2]) : undefined;
+  return { path: m ? p.slice(0, m.index) : p, line };
+}
+
+function Link({ href, children }: { href?: string; children?: ReactNode }) {
+  const openFile = useContext(OpenFileLink);
+  const file = href ? fileOf(href) : null;
+  return (
+    <a
+      href={href}
+      title={file ? file.path : undefined}
+      // The underline stays: a darker shade of the link's colour, the link's own colour on hover.
+      className="text-primary underline decoration-[color-mix(in_oklab,var(--primary),black_45%)] underline-offset-2 transition-colors hover:decoration-primary"
+      onClick={(e) => {
+        e.preventDefault();
+        if (file) openFile?.(file.path, file.line);
+        else if (href && /^https?:/i.test(href)) void api.openExternal(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
 
 /** Streamdown marks fenced code with data-block; everything else is inline. */
 function Code({ node: _, className, children, ...props }: ComponentProps<"code"> & ExtraProps) {
@@ -65,19 +106,7 @@ function ReplyTable({ node, children }: ComponentProps<"table"> & ExtraProps) {
 const components: Components = {
   code: Code,
   table: ReplyTable,
-  a: ({ node: _, href, children }) => (
-    <a
-      href={href}
-      // The underline stays: a darker shade of the link's colour, the link's own colour on hover.
-      className="text-primary underline decoration-[color-mix(in_oklab,var(--primary),black_45%)] underline-offset-2 transition-colors hover:decoration-primary"
-      onClick={(e) => {
-        e.preventDefault();
-        if (href && /^https?:/i.test(href)) void api.openExternal(href);
-      }}
-    >
-      {children}
-    </a>
-  ),
+  a: ({ node: _, href, children }) => <Link href={href}>{children}</Link>,
 };
 
 /** Tables and code blocks bring their own Copy (ReplyTable, MarkdownCodeBlock). */

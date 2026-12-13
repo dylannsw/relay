@@ -34,14 +34,16 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
-import { deleteSession, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
+import { clearSuggestion, deleteSession, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
 import { EFFORTS, effortsFor, loadCodexModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
 import { ItemList, OpenChange, PendingDock, pendingOf, planText, replyInstead } from "./items";
-import { Markdown } from "./markdown";
+import { Markdown, OpenFileLink } from "./markdown";
+import { CodeSection, langOf } from "./code-view";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { GitDiffPanel, useGitDiff } from "./diff-panel";
 import { RAIL_W, SessionRail } from "./session-rail";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -76,6 +78,48 @@ export const modeLabel = (s: Pick<AgentSession, "mode" | "plan">) =>
  * Settings > Code to turn that on. Plan keeps the mode underneath (Relay sends plan mode on top of it), so picking
  * another mode leaves plan mode.
  */
+/**
+ * What you'd half-written in each session's box, kept while you look at other chats. In memory
+ * only: it lasts as long as Relay is open.
+ */
+const drafts = new Map<string, { text: string; pics: string[] }>();
+
+/**
+ * A project file a reply linked to, read-only in a dialog. Read through `readFile`, which refuses
+ * anything outside the project; never opened with another app, so a link can't run a script.
+ */
+function FileViewer({ cwd, file, onClose }: { cwd: string; file: { path: string; line?: number }; onClose: () => void }) {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  // Claude links files relative to the project; an absolute one inside it is made relative.
+  const root = norm(cwd);
+  const abs = norm(file.path);
+  const rel = abs.toLowerCase().startsWith(root.toLowerCase() + "/") ? abs.slice(root.length + 1) : abs;
+  const [code, setCode] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.agent.readFile(cwd, rel).then(setCode, (e) => setError(errorText(e)));
+  }, [cwd, rel]);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-3 sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle className="truncate font-mono text-sm">
+            {rel}
+            {file.line ? <span className="text-muted-foreground">:{file.line}</span> : null}
+          </DialogTitle>
+        </DialogHeader>
+        {error ? (
+          <p className="text-sm text-destructive">{error}</p>
+        ) : code === null ? (
+          <Spinner className="text-muted-foreground" />
+        ) : (
+          <CodeSection framed header={false} title={rel} code={code} language={langOf(rel)} maxHeight="70vh" />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function ModeMenu({ session, onOpenSettings }: { session: AgentSession; onOpenSettings: () => void }) {
   const [open, setOpen] = useState(false);
   const allowed = useBypassAllowed();
@@ -371,15 +415,23 @@ function Composer({
   /** Settings > Code, from the Mode menu's Enable. */
   onOpenSettings: () => void;
 }) {
-  const [text, setText] = useState("");
+  // Mounted once per session (keyed by its id), starting from what you left half-written there.
+  const [text, setText] = useState(() => drafts.get(session.id)?.text ?? "");
   // Pictures waiting to go with the message, as data URLs.
-  const [pics, setPics] = useState<string[]>([]);
+  const [pics, setPics] = useState<string[]>(() => drafts.get(session.id)?.pics ?? []);
+  useEffect(() => {
+    if (text || pics.length) drafts.set(session.id, { text, pics });
+    else drafts.delete(session.id);
+  }, [session.id, text, pics]);
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
   const queued = useQueue(session.id);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), [session.id]);
+  // The agent's guess at your next message: the empty box's placeholder, and Tab takes it.
+  const guess = useAgent().suggestions[session.id];
+  const suggestion = !pending && !session.running && !text && !pics.length ? guess : undefined;
 
   const addImages = (files: File[]) => {
     const images = files.filter((f) => f.type.startsWith("image/"));
@@ -515,13 +567,19 @@ function Composer({
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
+              if (e.key === "Tab" && suggestion && !e.shiftKey) {
+                e.preventDefault();
+                setText(suggestion);
+                clearSuggestion(session.id);
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send(e.ctrlKey || e.metaKey);
               }
             }}
             rows={1}
-            placeholder={pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}
+            placeholder={suggestion ? `${suggestion}  (Tab)` : pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}
             aria-label="Message to Claude"
             // The chat box's type and padding.
             className="no-scrollbar max-h-50 min-h-[calc(1.4em+16px)] pt-3 pr-4 pb-1 pl-[18px] text-title leading-[1.4] md:text-title"
@@ -607,6 +665,8 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   // panel is as wide as the window allows (null: closed), fixed while it's open; one side panel at
   // a time.
   const git = useGitDiff(project?.path, `${session.running}${session.busyElsewhere}`);
+  // A project file a reply links to, open read-only over the conversation.
+  const [fileView, setFileView] = useState<{ path: string; line?: number } | null>(null);
   const [gitW, setGitW] = useState<number | null>(null);
   const page = useRef<HTMLDivElement>(null);
   // The file it scrolls to, when opened from a changed-files card (its full path).
@@ -722,6 +782,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
             </ConversationEmptyState>
           ) : (
             <OpenChange.Provider value={openChange}>
+            <OpenFileLink.Provider value={(path, line) => setFileView({ path, line })}>
             <ItemList
               items={items}
               // Working in the Claude app counts too: its file shows each step as it lands.
@@ -731,6 +792,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
               // Through the queue: it goes now if Claude is free, else once the turn ends.
               onReply={reply}
             />
+            </OpenFileLink.Provider>
             </OpenChange.Provider>
           )}
           </div>
@@ -738,7 +800,8 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
         <ConversationScrollButton style={{ bottom: composerH + 12 }} title="Jump to the latest" />
       </AiConversation>
 
-      <Composer session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />
+      {fileView && project && <FileViewer cwd={project.path} file={fileView} onClose={() => setFileView(null)} />}
+      <Composer key={session.id} session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />
 
       </div>
     </div>
