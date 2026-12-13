@@ -41,10 +41,6 @@ export interface AgentSession {
   external: boolean;
   /** "Claude app" or "Claude Code", for one started outside Relay. */
   origin: string | null;
-  /** The Claude app's own id for it (`local_…`), which links in Claude's replies name. */
-  localId?: string | null;
-  /** The session that started this one (an orchestrator's child). Nothing in the backend sets it yet; the browser preview's sample does. */
-  parentSessionId?: string | null;
 }
 
 export type ApprovalState = "pending" | "allowed" | "denied" | "cancelled";
@@ -88,14 +84,6 @@ export type AgentItem = ItemBase &
       }
     | { kind: "turnEnd"; outcome: TurnOutcome; costUsd: number; durationMs: number; detail: string | null }
     | { kind: "notice"; text: string; error: boolean }
-    /** This session started a child session: shown as a card that opens it. */
-    | { kind: "childStart"; childId: string }
-    /** A child's report to this session ("Message from nested session"). */
-    | { kind: "childMessage"; childId: string; text: string; title?: string | null; localId?: string | null }
-    /** A message another session sent this one ("Received message from <title>"); `localId` is the sender's Claude app id. */
-    | { kind: "received"; text: string; title: string; localId?: string | null }
-    /** The app's nudge to report back, sent when the children finish. */
-    | { kind: "reportBack"; text: string }
   );
 
 export type AgentToolItem = Extract<AgentItem, { kind: "tool" }>;

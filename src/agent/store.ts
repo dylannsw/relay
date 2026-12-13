@@ -37,7 +37,7 @@ function upsertSession(s: AgentSession) {
   const old = state.sessions.find((x) => x.id === s.id);
   const rest = state.sessions.filter((x) => x.id !== s.id);
   // Live updates don't carry where a session came from; keep what the list said.
-  set({ sessions: [...rest, { ...s, origin: s.origin ?? old?.origin ?? null, parentSessionId: s.parentSessionId ?? old?.parentSessionId ?? null }].sort(byRecent) });
+  set({ sessions: [...rest, { ...s, origin: s.origin ?? old?.origin ?? null }].sort(byRecent) });
 }
 
 function upsertItem(sessionId: string, item: AgentItem) {

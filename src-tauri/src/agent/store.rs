@@ -45,10 +45,6 @@ pub fn open(path: &Path) -> Result<Connection> {
             conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
         }
     }
-    let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'parent_session_id'")?.exists([])?;
-    if !has {
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT;")?;
-    }
     // Projects you added yourself, which show even with no sessions. The ones found from the Claude
     // app show only while they have one.
     let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'added'")?.exists([])?;
@@ -128,11 +124,10 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         waiting: 0, busy_elsewhere: false,
         external: false,
         origin: None,
-        parent_session_id: r.get(12)?, local_id: None,
     })
 }
 
-const SESSION_COLS: &str = "id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden, parent_session_id";
+const SESSION_COLS: &str = "id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden";
 
 pub fn sessions(conn: &Connection) -> Result<Vec<Session>> {
     let mut stmt = conn.prepare(&format!("SELECT {SESSION_COLS} FROM sessions ORDER BY updated_at DESC"))?;
@@ -146,13 +141,13 @@ pub fn session(conn: &Connection, id: &str) -> Result<Session> {
 
 pub fn save_session(conn: &Connection, s: &Session) -> Result<()> {
     conn.execute(
-        "INSERT INTO sessions (id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden, parent_session_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+        "INSERT INTO sessions (id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(id) DO UPDATE SET title = ?3, mode = ?4, plan = ?5, started = ?6, model = ?7, updated_at = ?9,
            renamed = ?11, hidden = ?12",
         params![
             s.id, s.project_id, s.title, s.mode.as_str(), s.plan, s.started, s.model, s.created_at, s.updated_at, s.from_claude,
-            s.renamed, s.hidden, s.parent_session_id
+            s.renamed, s.hidden
         ],
     )?;
     Ok(())

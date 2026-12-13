@@ -82,10 +82,6 @@ pub struct Agent {
     desktop_dirs: Vec<PathBuf>,
     /// The desktop app's session files already read, like `transcripts`.
     desktop: Mutex<HashMap<PathBuf, (SystemTime, u64, Option<DesktopSession>)>>,
-    /// Reports from finished nested sessions not yet passed to their parent, by parent session:
-    /// (child id, child title, report). They go out together once the parent is idle and no
-    /// sibling is still working.
-    reports: Mutex<HashMap<String, Vec<(String, String, String)>>>,
 }
 
 /// Shown on top of a conversation read from its file: Relay's notices and turn ends, and how you
@@ -175,7 +171,6 @@ impl Agent {
             seen: Mutex::new(None),
             desktop_dirs: claude::desktop_session_dirs(),
             desktop: Mutex::new(HashMap::new()),
-            reports: Mutex::new(HashMap::new()),
         })
     }
 
@@ -322,11 +317,7 @@ impl Agent {
         let mut extras = self.extras.lock().unwrap();
         let x = extras.entry(item.session_id.clone()).or_default();
         match &item.body {
-            ItemBody::Notice { .. }
-            | ItemBody::TurnEnd { .. }
-            | ItemBody::ChildStart { .. }
-            | ItemBody::ChildMessage { .. }
-            | ItemBody::ReportBack { .. } => match x.items.iter_mut().find(|i| i.id == item.id) {
+            ItemBody::Notice { .. } | ItemBody::TurnEnd { .. } => match x.items.iter_mut().find(|i| i.id == item.id) {
                 Some(old) => *old = item.clone(),
                 None => x.items.push(item.clone()),
             },
@@ -376,8 +367,7 @@ impl Agent {
         let runtime = tauri::async_runtime::handle();
         let _guard = runtime.inner().enter();
         let mut cmd = tokio::process::Command::new(&cli);
-        let nested = session.parent_session_id.is_some();
-        cmd.args(claude::args(&session.id, session.started, session.mode, session.plan, nested, model.as_deref(), effort.as_deref()))
+        cmd.args(claude::args(&session.id, session.started, session.mode, session.plan, model.as_deref(), effort.as_deref()))
             .current_dir(&project.path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -479,30 +469,12 @@ impl Agent {
                     self.emit_session(id);
                 }
                 Action::Waiting { .. } | Action::Cancelled { .. } => self.emit_session(id),
-                Action::TurnEnded { outcome } => {
+                Action::TurnEnded { .. } => {
                     live.running.store(false, Ordering::SeqCst);
                     *live.idle_since.lock().unwrap() = Instant::now();
                     self.touch(id);
                     self.emit_session(id);
                     self.schedule_idle(id, live);
-                    // A nested session reports to its parent; a parent may have reports waiting.
-                    self.report_to_parent(id, live, outcome);
-                    self.wake(id);
-                }
-                Action::ToolCall { request_id, rpc_id, name, args } => {
-                    let result = match name.as_str() {
-                        "start_session" => self.start_child(id, &args),
-                        "list_sessions" => self.list_children(id),
-                        "read_session" => self.read_child(id, &args),
-                        "send_message" => self.message_child(id, &args),
-                        "stop_session" => self.stop_child(id, &args),
-                        other => Err(msg(format!("Relay has no tool called {other}."))),
-                    };
-                    let (text, is_error) = match result {
-                        Ok(t) => (t, false),
-                        Err(e) => (e.to_string(), true),
-                    };
-                    let _ = self.write(live, claude::mcp_tool_result(&request_id, &rpc_id, &text, is_error));
                 }
                 Action::Reply(line) => {
                     let _ = self.write(live, line);
@@ -542,220 +514,6 @@ impl Agent {
         // From now on the conversation is read from Claude Code's file, which has everything.
         self.emit_items(id);
         self.emit_session(id);
-    }
-
-    /// Starts a nested session for `parent_id`, in its project, running `args.prompt` on its own. It
-    /// takes the parent's mode, except that Full access isn't passed on: that stays a choice you
-    /// make for each session. Returns what to tell Claude.
-    fn start_child(self: &Arc<Self>, parent_id: &str, args: &Value) -> Result<String> {
-        let prompt = args["prompt"].as_str().unwrap_or("").trim();
-        if prompt.is_empty() {
-            return Err(msg("start_session needs a prompt."));
-        }
-        let title = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| title_from(prompt));
-        let model = args["model"].as_str().map(str::trim).filter(|m| !m.is_empty()).map(String::from);
-        let parent = self.db(|c| store::session(c, parent_id))?;
-        let now = claude::now();
-        let child = Session {
-            id: new_id(),
-            project_id: parent.project_id.clone(),
-            title: title.clone(),
-            mode: if parent.mode == Mode::FullAccess { Mode::AcceptEdits } else { parent.mode },
-            plan: false,
-            started: false,
-            model: None,
-            effort: None,
-            created_at: now,
-            updated_at: now,
-            live: false,
-            running: false,
-            waiting: 0,
-            busy_elsewhere: false,
-            from_claude: false,
-            // Its name is the one it was given, not its first message.
-            renamed: true,
-            hidden: false,
-            external: false,
-            origin: None,
-            parent_session_id: Some(parent_id.into()), local_id: None,
-        };
-        self.db(|c| store::save_session(c, &child))?;
-        self.emit_session(&child.id);
-        self.save_item(&Item {
-            id: new_id(),
-            session_id: parent_id.into(),
-            seq: 0,
-            created_at: claude::now(),
-            body: ItemBody::ChildStart { child_id: child.id.clone() },
-        });
-        if let Err(e) = self.send(&child.id, prompt, model, None) {
-            let _ = self.db(|c| store::delete_session(c, &child.id));
-            return Err(e);
-        }
-        Ok(format!(
-            "Started the nested session \"{title}\" (id {}). It runs on its own; its final reply will be sent to you when it finishes. \
-Tell the user what you started and end your turn.",
-            child.id
-        ))
-    }
-
-    /// One of `parent_id`'s nested sessions, by the id its tool call gave. Only a session's own
-    /// children can be read, messaged or stopped.
-    fn child_of(&self, parent_id: &str, args: &Value) -> Result<Session> {
-        let id = args["session_id"].as_str().unwrap_or("").trim();
-        match self.db(|c| store::session(c, id)) {
-            Ok(s) if s.parent_session_id.as_deref() == Some(parent_id) => Ok(s),
-            _ => Err(msg(format!("\"{id}\" isn't one of your nested sessions. list_sessions shows them."))),
-        }
-    }
-
-    /// The nested sessions `parent_id` started, newest first, one line each.
-    fn list_children(&self, parent_id: &str) -> Result<String> {
-        let children: Vec<Session> = self
-            .db(store::sessions)?
-            .into_iter()
-            .filter(|s| s.parent_session_id.as_deref() == Some(parent_id))
-            .map(|s| self.view(s))
-            .collect();
-        if children.is_empty() {
-            return Ok("You haven't started any nested sessions.".into());
-        }
-        Ok(children
-            .iter()
-            .map(|s| {
-                let state = if s.waiting > 0 {
-                    "waiting for the user to answer"
-                } else if s.running {
-                    "working"
-                } else if s.started {
-                    "finished its turn"
-                } else {
-                    "starting"
-                };
-                format!("- {} (id {}): {state}, model {}", s.title, s.id, s.model.as_deref().unwrap_or("default"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n"))
-    }
-
-    /// A nested session's latest messages, oldest first: what it was asked and what it said.
-    fn read_child(&self, parent_id: &str, args: &Value) -> Result<String> {
-        let child = self.child_of(parent_id, args)?;
-        let count = args["count"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
-        let messages: Vec<String> = self
-            .items(&child.id)?
-            .into_iter()
-            .filter_map(|it| match it.body {
-                ItemBody::User { text, .. } if !text.trim().is_empty() => Some(format!("**Asked:** {}", clip(&text))),
-                ItemBody::Received { text, .. } => Some(format!("**Asked:** {}", clip(&text))),
-                ItemBody::Text { text, .. } if !text.trim().is_empty() => Some(format!("**Said:** {}", clip(&text))),
-                _ => None,
-            })
-            .collect();
-        if messages.is_empty() {
-            return Ok(format!("\"{}\" has no messages yet.", child.title));
-        }
-        let from = messages.len().saturating_sub(count);
-        Ok(format!("\"{}\", its last {} messages:\n\n{}", child.title, messages.len() - from, messages[from..].join("\n\n")))
-    }
-
-    /// A follow-up to a nested session that has finished its turn, shown there as a message from
-    /// its parent. It reports back again when it's done.
-    fn message_child(self: &Arc<Self>, parent_id: &str, args: &Value) -> Result<String> {
-        let child = self.child_of(parent_id, args)?;
-        let text = args["message"].as_str().unwrap_or("").trim();
-        if text.is_empty() {
-            return Err(msg("send_message needs a message."));
-        }
-        if self.live_for(&child.id).is_some_and(|l| l.running.load(Ordering::SeqCst)) {
-            return Err(msg(format!("\"{}\" is still working. Its report will come to you when it finishes; send the follow-up then.", child.title)));
-        }
-        let parent = self.db(|c| store::session(c, parent_id))?;
-        let shown = ItemBody::Received { text: text.into(), title: parent.title.clone(), local_id: None };
-        // Its process's own model if it's still up, so it isn't restarted just to resume.
-        let model = self.live_for(&child.id).map(|l| l.model.clone()).unwrap_or(child.model.clone());
-        self.send_as(&child.id, &claude::from_parent(parent_id, &parent.title, text), &[], shown, model, None)?;
-        Ok(format!("Sent to \"{}\". Its report will come to you when it finishes; end your turn.", child.title))
-    }
-
-    /// Stops a nested session's turn, as the Stop button would. It still reports what it had.
-    fn stop_child(&self, parent_id: &str, args: &Value) -> Result<String> {
-        let child = self.child_of(parent_id, args)?;
-        match self.live_for(&child.id) {
-            Some(live) if live.running.load(Ordering::SeqCst) => {
-                live.adapter.lock().unwrap().interrupted();
-                self.write(&live, claude::interrupt(&new_id()))?;
-                Ok(format!("Stopped \"{}\".", child.title))
-            }
-            _ => Ok(format!("\"{}\" wasn't working.", child.title)),
-        }
-    }
-
-    /// A nested session's turn ended: its last reply goes to its parent as a message, and the
-    /// parent is woken once nothing else is pending.
-    fn report_to_parent(self: &Arc<Self>, id: &str, live: &Arc<Live>, outcome: types::Outcome) {
-        let Ok(child) = self.db(|c| store::session(c, id)) else { return };
-        let Some(parent) = child.parent_session_id else { return };
-        let reply = {
-            let items = live.items.lock().unwrap();
-            let mut text = String::new();
-            for it in items.iter().rev() {
-                match &it.body {
-                    ItemBody::User { .. } | ItemBody::ReportBack { .. } => break,
-                    ItemBody::Text { text: t, .. } if !t.trim().is_empty() => {
-                        text = t.trim().to_string();
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            text
-        };
-        let report = match outcome {
-            types::Outcome::Completed if !reply.is_empty() => reply,
-            types::Outcome::Completed => "Finished without a written reply.".to_string(),
-            types::Outcome::Stopped => format!("Stopped before it finished.\n\n{reply}").trim().to_string(),
-            types::Outcome::Error => format!("Ended with an error.\n\n{reply}").trim().to_string(),
-        };
-        self.save_item(&Item {
-            id: new_id(),
-            session_id: parent.clone(),
-            seq: 0,
-            created_at: claude::now(),
-            body: ItemBody::ChildMessage { child_id: id.into(), text: report.clone(), title: Some(child.title.clone()), local_id: None },
-        });
-        self.reports.lock().unwrap().entry(parent).or_default().push((id.into(), child.title, report));
-    }
-
-    /// Passes waiting reports to `parent` as a message from Relay, once it is idle and none of its
-    /// nested sessions is still working: one nudge for a batch of children that finish together.
-    fn wake(self: &Arc<Self>, parent: &str) {
-        if !self.reports.lock().unwrap().get(parent).is_some_and(|r| !r.is_empty()) {
-            return;
-        }
-        if self.live_for(parent).is_some_and(|l| l.running.load(Ordering::SeqCst) || l.adapter.lock().unwrap().has_pending()) {
-            return; // its own turn ending calls this again
-        }
-        let busy = self
-            .db(store::sessions)
-            .map(|all| {
-                all.iter().any(|s| {
-                    s.parent_session_id.as_deref() == Some(parent) && self.live_for(&s.id).is_some_and(|l| l.running.load(Ordering::SeqCst))
-                })
-            })
-            .unwrap_or(false);
-        if busy {
-            return;
-        }
-        let Some(reports) = self.reports.lock().unwrap().remove(parent) else { return };
-        let mut text = String::from("The nested sessions you started have finished. Their reports:\n");
-        for (_, title, report) in &reports {
-            text.push_str(&format!("\n### {title}\n{report}\n"));
-        }
-        text.push_str("\nReport back to the user: what each one did and what is left.");
-        if let Err(e) = self.send_as(parent, &text, &[], ItemBody::ReportBack { text: text.clone() }, None, None) {
-            eprintln!("[agent] couldn't pass a nested session's report to its parent: {e}");
-        }
     }
 
     /// Ends the process if it's still idle when the time is up.
@@ -923,24 +681,8 @@ Tell the user what you started and end your turn.",
                 busy_elsewhere,
                 external: true,
                 origin: Some("Claude app".into()),
-                parent_session_id: None, local_id: None,
+                
             });
-        }
-        // A session another one started in the Claude app nests under it here too.
-        let cli_of: HashMap<&str, &str> = desktop.iter().map(|d| (d.local_id.as_str(), d.id.as_str())).collect();
-        let parent_of: HashMap<&str, &str> = desktop
-            .iter()
-            .filter_map(|d| Some((d.id.as_str(), *cli_of.get(d.spawned_from.as_deref()?)?)))
-            .collect();
-        for s in &mut out {
-            if s.parent_session_id.is_none() {
-                s.parent_session_id = parent_of.get(s.id.as_str()).filter(|p| **p != s.id).map(|p| p.to_string());
-            }
-        }
-        // The Claude app's own id, which links in a reply name (`#local_…`).
-        let local_of: HashMap<&str, &str> = desktop.iter().map(|d| (d.id.as_str(), d.local_id.as_str())).collect();
-        for s in &mut out {
-            s.local_id = local_of.get(s.id.as_str()).map(|l| l.to_string());
         }
         out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(out)
@@ -1008,12 +750,13 @@ Tell the user what you started and end your turn.",
             waiting: 0, busy_elsewhere: false,
             external: false,
             origin: Some(info.origin),
-            parent_session_id: None, local_id: None,
+            
         };
         self.db(|c| store::save_session(c, &session))
     }
-
-    /// Sends a message, starting (or resuming) the session's process if needed.
+    /// Sends a message, starting (or resuming) the session's process if needed. Relay itself sends
+    /// through `send_with_images`; the live tests use this.
+    #[cfg(test)]
     pub fn send(self: &Arc<Self>, session_id: &str, text: &str, model: Option<String>, effort: Option<String>) -> Result<()> {
         self.send_with_images(session_id, text, &[], model, effort)
     }
@@ -1028,8 +771,7 @@ Tell the user what you started and end your turn.",
         self.send_as(session_id, &text, images, shown, model, effort)
     }
 
-    /// Sends `text` to Claude, showing `shown` in the conversation: your message, or for a nested
-    /// session's reports, the "asked to report back" line.
+    /// Sends `text` to Claude, showing `shown` in the conversation.
     fn send_as(self: &Arc<Self>, session_id: &str, text: &str, images: &[String], shown: ItemBody, model: Option<String>, effort: Option<String>) -> Result<()> {
         self.adopt(session_id)?;
         let live = self.ensure_live(session_id, model, effort)?;
@@ -1143,17 +885,6 @@ fn kill_tree(pid: u32) {
 
 const NOT_INSTALLED: &str =
     "Claude Code isn't installed, or Relay can't find it. Install it, run `claude` once in a terminal to sign in, then try again.";
-
-/// A message cut for `read_session`, so one long reply doesn't fill the parent's context.
-fn clip(text: &str) -> String {
-    const MAX: usize = 2000;
-    let text = text.trim();
-    if text.chars().count() <= MAX {
-        return text.to_string();
-    }
-    let cut: String = text.chars().take(MAX).collect();
-    format!("{cut}… (cut; {} characters in all)", text.chars().count())
-}
 
 fn title_from(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
@@ -1302,7 +1033,7 @@ pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bo
         hidden: false,
         external: false,
         origin: None,
-        parent_session_id: None, local_id: None,
+        
     };
     agent.db(|c| store::save_session(c, &s))?;
     Ok(s)
@@ -1563,7 +1294,7 @@ mod tests {
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
             started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false,
-            from_claude: false, renamed: false, hidden: false, external: false, origin: None, parent_session_id: None, local_id: None,
+            from_claude: false, renamed: false, hidden: false, external: false, origin: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();
 
@@ -1595,7 +1326,7 @@ mod tests {
         let items = agent.items(&s.id).unwrap();
         let kinds: Vec<&str> = items.iter().map(|i| match i.body {
             ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
-            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::ChildStart { .. } => "childStart", ItemBody::ChildMessage { .. } => "childMessage", ItemBody::ReportBack { .. } => "reportBack", ItemBody::Received { .. } => "received",
+            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice",
         }).collect();
         println!("{kinds:?}");
         assert_eq!(kinds.iter().filter(|k| **k == "turnEnd").count(), 3);
@@ -1636,52 +1367,5 @@ mod tests {
 
         // Claude Code's saved files for the temporary folder.
         let _ = std::fs::remove_dir_all(claude::projects_dir().unwrap().join(claude::project_slug(&project.path)));
-    }
-
-    /// A session reaches only the nested sessions it started: listed, read, messaged and stopped
-    /// through Relay's tools. No CLI needed.
-    #[test]
-    fn orchestrator_tools_reach_only_your_own_children() {
-        let _turn = super::CLAUDE_DIR.lock().unwrap_or_else(|e| e.into_inner());
-        let config = tempfile::tempdir().unwrap();
-        std::env::set_var("CLAUDE_CONFIG_DIR", config.path());
-        let data = tempfile::tempdir().unwrap();
-        let desktop = tempfile::tempdir().unwrap();
-        let mut agent = Agent::new(Box::new(|_, _| {}), data.path()).unwrap();
-        agent.desktop_dirs = vec![desktop.path().to_path_buf()];
-        let agent = Arc::new(agent);
-        let work = tempfile::tempdir().unwrap();
-        let project = Project { id: new_id(), name: "p".into(), path: work.path().display().to_string(), created_at: 0 };
-        agent.db(|c| store::insert_project(c, &project)).unwrap();
-        let session = |title: &str, parent: Option<&str>| {
-            let s = Session {
-                id: new_id(), project_id: project.id.clone(), title: title.into(), mode: Mode::Supervised, plan: false,
-                started: false, model: None, effort: None, created_at: 1, updated_at: 1, live: false, running: false,
-                waiting: 0, busy_elsewhere: false, from_claude: false, renamed: true, hidden: false, external: false,
-                origin: None, parent_session_id: parent.map(String::from), local_id: None,
-            };
-            agent.db(|c| store::save_session(c, &s)).unwrap();
-            s.id
-        };
-        let lead = session("Lead", None);
-        let other = session("Other lead", None);
-        let mine = session("Build the tab", Some(&lead));
-        let theirs = session("Their task", Some(&other));
-
-        let list = agent.list_children(&lead).unwrap();
-        assert!(list.contains("Build the tab") && list.contains(&mine) && list.contains("starting"), "{list}");
-        assert!(!list.contains("Their task"));
-        assert_eq!(agent.list_children(&mine).unwrap(), "You haven't started any nested sessions.");
-
-        let arg = |id: &str| serde_json::json!({ "session_id": id, "message": "More" });
-        assert!(agent.read_child(&lead, &arg(&theirs)).unwrap_err().to_string().contains("isn't one of your nested sessions"));
-        assert!(agent.message_child(&lead, &arg(&theirs)).is_err());
-        assert!(agent.stop_child(&lead, &arg(&other)).is_err());
-        assert!(agent.read_child(&lead, &arg(&mine)).unwrap().contains("has no messages yet"));
-        assert!(agent.stop_child(&lead, &arg(&mine)).unwrap().contains("wasn't working"));
-        let empty = agent.message_child(&lead, &serde_json::json!({ "session_id": mine })).unwrap_err();
-        assert!(empty.to_string().contains("needs a message"));
-        assert_eq!(clip(&"x".repeat(2001)).chars().count(), 2000 + "… (cut; 2001 characters in all)".chars().count());
-        std::env::remove_var("CLAUDE_CONFIG_DIR");
     }
 }

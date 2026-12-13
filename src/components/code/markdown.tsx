@@ -1,7 +1,6 @@
-import { createContext, useContext, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 import { defaultRehypePlugins, type Components, type ExtraProps } from "streamdown";
 import { api } from "@/api";
-import { selectSession, useAgent } from "@/agent/store";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { cn } from "@/lib/utils";
@@ -63,48 +62,10 @@ function ReplyTable({ node, children }: ComponentProps<"table"> & ExtraProps) {
   );
 }
 
-/** Claude Code session ids by the Claude app's `local_…` ids, from the conversation's nested-session reports. */
-export const SessionLinks = createContext<Record<string, string>>({});
-
-/**
- * A link to a session, `[title](#local_…)`: the Claude app's id for it. It opens that session's chat
- * when Relay has the session (named by this conversation's reports, else its own session list);
- * otherwise it stays plain text with a tooltip, not a link that goes nowhere.
- */
-function SessionLink({ localId, children }: { localId: string; children: React.ReactNode }) {
-  const known = useContext(SessionLinks);
-  const { sessions } = useAgent();
-  const id = known[localId] ?? sessions.find((s) => s.localId === localId)?.id;
-  const target = id && sessions.some((s) => s.id === id) ? id : null;
-  if (!target) {
-    return (
-      <span className="text-foreground" title="This session isn't in Relay's list">
-        {children}
-      </span>
-    );
-  }
-  return (
-    <a
-      href={`#${localId}`}
-      title="Open this session"
-      className="text-primary underline decoration-[color-mix(in_oklab,var(--primary),black_45%)] underline-offset-2 transition-colors hover:decoration-primary"
-      onClick={(e) => {
-        e.preventDefault();
-        selectSession(target);
-      }}
-    >
-      {children}
-    </a>
-  );
-}
-
 const components: Components = {
   code: Code,
   table: ReplyTable,
-  a: ({ node: _, href, children }) =>
-    href?.startsWith("#local_") ? (
-      <SessionLink localId={href.slice(1)}>{children}</SessionLink>
-    ) : (
+  a: ({ node: _, href, children }) => (
     <a
       href={href}
       // The underline stays: a darker shade of the link's colour, the link's own colour on hover.
@@ -116,7 +77,7 @@ const components: Components = {
     >
       {children}
     </a>
-    ),
+  ),
 };
 
 /** Tables and code blocks bring their own Copy (ReplyTable, MarkdownCodeBlock). */
