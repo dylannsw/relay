@@ -52,11 +52,15 @@ pub fn open(path: &Path) -> Result<Connection> {
             conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
         }
     }
-    // Projects you added yourself, which show even with no sessions. The ones found from the Claude
-    // app show only while they have one.
-    let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'added'")?.exists([])?;
-    if !has {
-        conn.execute_batch("ALTER TABLE projects ADD COLUMN added INTEGER NOT NULL DEFAULT 0;")?;
+    // `added`: the project is in Relay's list, which it stays in once a session has run there or
+    // you added it, even with no sessions left. (It first meant "added by you", the only projects
+    // kept then; rows found from the Claude app before join the list when a session shows up.)
+    // `removed_at`: when you removed it from the list. It comes back only with a newer session.
+    for (column, kind) in [("added", "INTEGER NOT NULL DEFAULT 0"), ("removed_at", "INTEGER")] {
+        let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = ?1")?.exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {column} {kind};"))?;
+        }
     }
     // Relay's own copy of each conversation, from before history was read from Claude Code's files.
     conn.execute_batch("DROP TABLE IF EXISTS items;")?;
@@ -93,23 +97,24 @@ pub fn insert_project(conn: &Connection, p: &Project) -> Result<()> {
     Ok(())
 }
 
-/// Marks a project as one you added yourself.
-pub fn mark_added(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("UPDATE projects SET added = 1 WHERE id = ?1", [id])?;
+/// Puts a project in Relay's list (again, if you had removed it).
+pub fn list_project(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE projects SET added = 1, removed_at = NULL WHERE id = ?1", [id])?;
     Ok(())
 }
 
-/// The projects you added yourself.
-pub fn added_projects(conn: &Connection) -> Result<std::collections::HashSet<String>> {
-    let mut stmt = conn.prepare("SELECT id FROM projects WHERE added = 1")?;
-    let rows = stmt.query_map([], |r| r.get(0))?;
+/// Takes a project off the list, keeping its row (and its sessions' settings), so a scan doesn't
+/// find it again from sessions you already had.
+pub fn remove_project(conn: &Connection, id: &str, at: i64) -> Result<()> {
+    conn.execute("UPDATE projects SET removed_at = ?2 WHERE id = ?1", params![id, at])?;
+    Ok(())
+}
+
+/// Each project's place in the list: (listed, removed at).
+pub fn project_states(conn: &Connection) -> Result<std::collections::HashMap<String, (bool, Option<i64>)>> {
+    let mut stmt = conn.prepare("SELECT id, added, removed_at FROM projects")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, bool>(1)?, r.get::<_, Option<i64>>(2)?))))?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
-}
-
-pub fn delete_project(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM turn_changes WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?1)", [id])?;
-    conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
-    Ok(())
 }
 
 fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
