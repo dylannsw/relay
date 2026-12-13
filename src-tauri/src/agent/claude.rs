@@ -269,6 +269,31 @@ pub fn usage_of(v: &Value) -> Option<Vec<UsageWindow>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// The usage limits in the answer to a `get_usage` control request, which reads them from the
+/// account right now (what /usage shows). `utilization` here is already 0–100.
+pub fn usage_report_of(r: &Value) -> Option<Vec<UsageWindow>> {
+    let limits = r["rate_limits"].as_object()?;
+    let window = |minutes, model: Option<String>, w: &Value| {
+        let used = w["utilization_precise"].as_f64().or(w["utilization"].as_f64())?;
+        let resets = w["resets_at"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.timestamp());
+        Some(UsageWindow::new(minutes, model.as_deref(), used, resets))
+    };
+    let mut out: Vec<UsageWindow> = limits
+        .iter()
+        .filter_map(|(k, w)| match k.as_str() {
+            "five_hour" => window(300, None, w),
+            "seven_day" => window(10080, None, w),
+            "seven_day_opus" | "seven_day_sonnet" => window(10080, Some(plan_name(&k["seven_day_".len()..])), w),
+            _ => None,
+        })
+        .collect();
+    for w in limits.get("model_scoped").and_then(|m| m.as_array()).into_iter().flatten() {
+        out.extend(window(10080, w["display_name"].as_str().map(String::from), w));
+    }
+    out.sort_by(|a, b| a.minutes.cmp(&b.minutes).then(a.label.cmp(&b.label)));
+    (!out.is_empty()).then_some(out)
+}
+
 /// `claude auth status`'s answer: (signed in, email, plan).
 pub fn auth_of(v: &Value) -> (bool, Option<String>, Option<String>) {
     if !v["loggedIn"].as_bool().unwrap_or(false) {
@@ -1367,6 +1392,21 @@ the error"));
             let _ = std::fs::remove_file(f);
         }
         let _ = std::fs::remove_dir_all(projects_dir().unwrap().join(project_slug(&dir.path().display().to_string())));
+    }
+
+    #[test]
+    fn usage_read_on_demand() {
+        let r = json!({ "rate_limits": {
+            "five_hour": { "utilization": 80, "utilization_precise": 79.4, "resets_at": "2026-12-13T10:29:59.811589+00:00" },
+            "seven_day": { "utilization": 16, "resets_at": "2026-12-19T14:59:59+00:00" },
+            "seven_day_opus": null,
+            "model_scoped": [{ "display_name": "Fable", "utilization": 5, "resets_at": null }]
+        }});
+        let w = usage_report_of(&r).unwrap();
+        assert_eq!(w.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["5-hour limit", "Weekly limit", "Weekly limit (Fable)"]);
+        assert_eq!(w[0].used, 79.4);
+        assert_eq!(w[1].resets_at, Some(1_797_692_399_000));
+        assert!(usage_report_of(&json!({ "rate_limits": null })).is_none());
     }
 
     #[test]

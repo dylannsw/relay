@@ -1506,6 +1506,37 @@ pub fn agent_set_provider(agent: Ag<'_>, session_id: String, provider: Provider)
     Ok(agent.view(s))
 }
 
+/// Asks a short-lived Claude Code for your usage limits now, as /usage does: `initialize`, then a
+/// `get_usage` control request. No message is sent, so nothing is billed. None if it doesn't answer.
+async fn read_claude_usage(path: &str) -> Option<Vec<types::UsageWindow>> {
+    let mut cmd = tokio::process::Command::new(&path);
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let ask = claude::initialize("init") + &claude::control_request("usage", serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true }));
+    stdin.write_all(ask.as_bytes()).await.ok()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let read = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v["type"] == "control_response" && v["response"]["request_id"] == "usage" {
+                return claude::usage_report_of(&v["response"]["response"]);
+            }
+        }
+        None
+    };
+    let out = tokio::time::timeout(Duration::from_secs(20), read).await.ok().flatten();
+    drop(stdin);
+    let _ = child.kill().await;
+    out
+}
+
 /// How Relay reaches Claude and Codex: each CLI, the login it uses and its usage limits.
 #[tauri::command]
 pub async fn agent_connections(agent: Ag<'_>) -> Result<Vec<AgentConnection>> {
@@ -1525,7 +1556,7 @@ pub async fn agent_connections(agent: Ag<'_>) -> Result<Vec<AgentConnection>> {
         error: cli.error,
     };
     if let Some(path) = cli.path {
-        let mut cmd = tokio::process::Command::new(path);
+        let mut cmd = tokio::process::Command::new(&path);
         cmd.args(["auth", "status"]).stdin(Stdio::null()).kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1536,6 +1567,16 @@ pub async fn agent_connections(agent: Ag<'_>) -> Result<Vec<AgentConnection>> {
                 Err(_) => claude.error = Some("Claude Code didn't answer `claude auth status`.".into()),
             },
             _ => claude.error = Some("Claude Code didn't answer `claude auth status`.".into()),
+        }
+        if claude.signed_in {
+            if let Some(windows) = read_claude_usage(&path).await {
+                let usage = Usage { windows, at: now_ms() };
+                if let Ok(json) = serde_json::to_vec(&usage) {
+                    let _ = std::fs::write(&agent.usage_file, json);
+                }
+                *agent.claude_usage.lock().unwrap() = Some(usage.clone());
+                claude.usage = Some(usage);
+            }
         }
     }
     let codex = codex.await.map_err(|e| msg(e.to_string()))?;

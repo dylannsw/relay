@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 const NAMES = { claude: "Claude Code", codex: "Codex" } as const;
 
-/** Reads both agents' connections; `reload` asks again (Codex's usage is read fresh each time). */
+/** Reads both agents' connections; `reload` asks again (both agents' usage is read fresh each time). */
 export function useAgentConnections() {
   const [list, setList] = useState<AgentConnection[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,15 +98,13 @@ function UsageWindows({ provider, usage }: { provider: AgentConnection["provider
   if (!usage || usage.windows.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        {provider === "claude"
-          ? "Usage shows here after Claude's next reply in Relay: Claude Code reports it with each one."
-          : "Codex didn't report any usage limits for this account."}
+        {NAMES[provider]} didn't report any usage limits for this account.
       </p>
     );
   }
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-2 gap-x-6 gap-y-4">
+      <div className="flex flex-col gap-4">
         {usage.windows.map((w) => (
           <div key={w.label} className="min-w-0">
             <div className="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
@@ -119,7 +117,7 @@ function UsageWindows({ provider, usage }: { provider: AgentConnection["provider
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        {provider === "claude" ? `As of Claude's last reply in Relay, ${relativeTime(usage.at)}` : `Read from Codex ${relativeTime(usage.at)}`}
+        Read from {provider === "claude" ? "Claude Code" : "Codex"} {relativeTime(usage.at)}
       </p>
     </div>
   );

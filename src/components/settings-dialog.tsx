@@ -241,7 +241,9 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               </Fragment>
             ))}
           </TabsList>
-          <ScrollArea className="min-h-0 min-w-0 flex-1">
+          {/* Radix wraps the content in a `display: table` box that grows to fit unbroken text
+              (a long path) instead of truncating it; a block keeps it to the pane's width. */}
+          <ScrollArea className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
           <div className="px-8 py-6">
             <TabsContent value="home">
               <SectionTitle>{SECTIONS.find((x) => x.id === "home")!.label}</SectionTitle>

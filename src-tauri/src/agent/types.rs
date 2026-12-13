@@ -263,7 +263,7 @@ pub struct AgentConnection {
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub windows: Vec<UsageWindow>,
-    /// When it was read (ms). Codex is asked when Settings opens; Claude reports it with each reply.
+    /// When it was read (ms). Both are asked when Settings opens; Claude replies also update its copy.
     pub at: i64,
 }
 
