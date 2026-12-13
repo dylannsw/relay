@@ -34,8 +34,9 @@ export function EventPanel(props: {
 
   return (
     <div className="flex h-full w-full flex-col">
-      {/* px-3 + the icon button's own 8px inset puts the X glyph 20px in, level with the details' px-5. */}
-      <div className="flex h-12 shrink-0 items-center gap-1 px-3">
+      {/* The 38px close button sits 5px in from the top, so 5px in from the right too: an even
+          inset on both sides of the corner. */}
+      <div className="flex h-12 shrink-0 items-center gap-1 pr-1.25 pl-3">
         <span className="flex-1 truncate px-2 text-sm font-medium text-muted-foreground">{e ? "" : "New event"}</span>
         <IconButton label="Close" onClick={onClose}>
           <IconX />

@@ -4,7 +4,9 @@
 
 import { useSyncExternalStore } from "react";
 import { api, errorText, type AgentEvent } from "@/api";
-import type { AgentCliStatus, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
+import type { AgentCliStatus, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession } from "./types";
+import { lastProvider, rememberProvider } from "./model-pick";
+import { drainQueues } from "./queue";
 
 export interface AgentState {
   cli: AgentCliStatus | null;
@@ -17,15 +19,23 @@ export interface AgentState {
   items: Record<string, AgentItem[]>;
   /** The conversation open on the Code page, picked in the sidebar's Code mode. */
   selectedId: string | null;
+  /** Each session's guess at your next message, shown in its empty box until a new turn starts. */
+  suggestions: Record<string, string>;
+  /** The new-session page is open: you pick a folder and write the first message there. */
+  composing: boolean;
+  /** Sessions whose turn ended while you were elsewhere, marked Done until you open them. */
+  done: Record<string, true>;
 }
 
-let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, selectedId: null };
+let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, selectedId: null, suggestions: {}, composing: false, done: {} };
 const listeners = new Set<() => void>();
 let started = false;
 
 function set(patch: Partial<AgentState>) {
   state = { ...state, ...patch };
   listeners.forEach((l) => l());
+  // A turn may have ended: queued messages go out (agent/queue.ts).
+  if (patch.sessions) drainQueues(state.sessions);
 }
 
 const byRecent = (a: AgentSession, b: AgentSession) => b.updatedAt - a.updatedAt;
@@ -34,7 +44,22 @@ function upsertSession(s: AgentSession) {
   const old = state.sessions.find((x) => x.id === s.id);
   const rest = state.sessions.filter((x) => x.id !== s.id);
   // Live updates don't carry where a session came from; keep what the list said.
-  set({ sessions: [...rest, { ...s, origin: s.origin ?? old?.origin ?? null }].sort(byRecent) });
+  const sessions = [...rest, { ...s, origin: s.origin ?? old?.origin ?? null }].sort(byRecent);
+  // A turn ended while you were on another session: Done until you open it.
+  if (old?.running && !s.running && s.id !== state.selectedId && !state.done[s.id]) state = { ...state, done: { ...state.done, [s.id]: true } };
+  // A new turn makes the last guess stale.
+  if (s.running && state.suggestions[s.id]) {
+    const { [s.id]: _, ...suggestions } = state.suggestions;
+    return set({ sessions, suggestions });
+  }
+  set({ sessions });
+}
+
+/** Drops a session's suggestion: taken, or you started typing your own. */
+export function clearSuggestion(sessionId: string) {
+  if (!state.suggestions[sessionId]) return;
+  const { [sessionId]: _, ...suggestions } = state.suggestions;
+  set({ suggestions });
 }
 
 function upsertItem(sessionId: string, item: AgentItem) {
@@ -78,6 +103,7 @@ function refreshSessionsSoon() {
 
 function onEvent(e: AgentEvent) {
   if (e.type === "session") return upsertSession(e.session);
+  if (e.type === "suggestion") return set({ suggestions: { ...state.suggestions, [e.sessionId]: e.text } });
   if (e.type === "transcript") {
     // Used in the Claude app or the CLI: its title and place in the list may have changed, and an
     // open conversation shows what was said there.
@@ -167,15 +193,30 @@ function dropDraft(id: string | null) {
 
 export function selectSession(id: string | null) {
   const left = state.selectedId;
-  if (left === id) return;
-  set({ selectedId: id });
+  if (left === id && !state.composing) return;
+  const { [id ?? ""]: _, ...done } = state.done;
+  set({ selectedId: id, composing: false, done });
   dropDraft(left);
 }
 
-export async function newSession(projectId: string, mode: AgentMode, plan: boolean): Promise<AgentSession> {
-  const s = await api.agent.newSession(projectId, mode, plan);
+/** Opens the new-session page; the session itself starts when you send its first message. */
+export function openNewSession() {
   const left = state.selectedId;
-  set({ items: { ...state.items, [s.id]: [] }, selectedId: s.id });
+  set({ selectedId: null, composing: true });
+  dropDraft(left);
+}
+
+/** Picks Claude or Codex for a session that hasn't started; new sessions start with it too. */
+export async function setProvider(id: string, provider: AgentProvider) {
+  rememberProvider(provider);
+  upsertSession(await api.agent.setProvider(id, provider));
+}
+
+export async function newSession(projectId: string, mode: AgentMode, plan: boolean): Promise<AgentSession> {
+  const provider = lastProvider();
+  const s = await api.agent.newSession(projectId, mode, plan && provider === "claude", provider);
+  const left = state.selectedId;
+  set({ items: { ...state.items, [s.id]: [] }, selectedId: s.id, composing: false });
   upsertSession(s);
   dropDraft(left);
   return s;
@@ -211,6 +252,20 @@ export async function deleteSession(sessionId: string, forever = false) {
     items,
     selectedId: state.selectedId === sessionId ? null : state.selectedId,
   });
+}
+
+/** Brings an archived session back, under its folder, and opens it. */
+export async function restoreSession(id: string) {
+  await api.agent.restoreSession(id);
+  await refresh();
+  selectSession(id);
+}
+
+/** Imports a chat from the Claude app or Codex, under its folder, and opens it. */
+export async function importSession(id: string) {
+  const s = await api.agent.importSession(id);
+  await refresh();
+  selectSession(s.id);
 }
 
 /** Sessions with a request waiting for you, for the sidebar badge. */

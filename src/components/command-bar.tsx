@@ -654,8 +654,8 @@ export function CommandBar(p: Props) {
         <DialogContent
           ref={panel}
           showCloseButton={false}
-          // Styled in styles.css (.cmdbar); always dark, so shadcn parts inside take their dark look.
-          className="cmdbar dark"
+          // Styled in styles.css (.cmdbar), on the menus' frosted glass; follows the theme as the menus do.
+          className="cmdbar menu-glass"
           onKeyDownCapture={(e) => {
             const k = e.key;
             if (isHintKey(k)) setHeld((h) => (h.includes(k) ? h : [...h, k]));

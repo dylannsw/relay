@@ -4,16 +4,20 @@
 // process (resuming the same conversation) when they've changed.
 
 import { useSyncExternalStore } from "react";
-import type { AgentSession } from "./types";
+import { api } from "@/api";
+import type { AgentProvider, AgentSession } from "./types";
 
-/** Who makes a model, for its icon. Only Anthropic until another CLI is added. */
-export type Provider = "anthropic";
+/** Who makes a model, for its icon. */
+export type Provider = "anthropic" | "openai";
 
 export interface AgentModel {
-  /** What `claude --model` takes; "" leaves it to Claude Code's own default. */
+  /** What `claude --model` (or Codex's `model`) takes; "" leaves it to the agent's own default. */
   id: string;
   label: string;
   provider: Provider;
+  /** Codex: the effort steps this model offers, and its default. Claude's are `CLAUDE_EFFORTS`. */
+  efforts?: string[];
+  defaultEffort?: string | null;
 }
 
 export const MODELS: AgentModel[] = [
@@ -27,15 +31,50 @@ export const MODELS: AgentModel[] = [
   { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", provider: "anthropic" },
 ];
 
-/** Low to max, as `claude --effort` names them. */
+/** Every effort step, low to ultra, as `claude --effort` and Codex name them. */
 export const EFFORTS = [
   { id: "low", label: "Low" },
   { id: "medium", label: "Medium" },
   { id: "high", label: "High" },
   { id: "xhigh", label: "Extra High" },
   { id: "max", label: "Max" },
+  { id: "ultra", label: "Ultra" },
 ] as const;
 export type Effort = (typeof EFFORTS)[number]["id"];
+/** Claude Code's steps: low to max. */
+const CLAUDE_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+
+/** Codex's models, from `model/list` (the Codex app's own list, so new models appear by themselves). */
+let codexModels: AgentModel[] = [];
+let codexLoading: Promise<void> | null = null;
+
+/** Asks the backend for Codex's models, once (again after a failure). */
+export function loadCodexModels() {
+  codexLoading ??= api.agent
+    .codexModels()
+    .then((list) => {
+      codexModels = list.map((m) => ({ id: m.id, label: m.label, provider: "openai", efforts: m.efforts, defaultEffort: m.defaultEffort }));
+      notify();
+    })
+    .catch(() => {
+      codexLoading = null;
+    });
+  return codexLoading;
+}
+
+/** The models the menu lists for a provider, its own default first. */
+export function modelsFor(provider: AgentProvider): AgentModel[] {
+  if (provider === "claude") return MODELS;
+  return [{ id: "", label: "Default", provider: "openai" }, ...codexModels];
+}
+
+/** The effort steps a model offers, low to high. */
+export function effortsFor(provider: AgentProvider, model: string): Effort[] {
+  if (provider === "claude") return CLAUDE_EFFORTS;
+  const m = codexModels.find((x) => x.id === model) ?? codexModels[0];
+  const steps = (m?.efforts ?? []).filter((e): e is Effort => EFFORTS.some((x) => x.id === e));
+  return steps.length ? steps : CLAUDE_EFFORTS;
+}
 
 export interface ModelPick {
   /** "" is Claude Code's own default. */
@@ -45,13 +84,14 @@ export interface ModelPick {
 }
 
 /** A session as the pick needs it: what its saved file says it last ran on. */
-type PickSession = Pick<AgentSession, "id" | "model" | "effort">;
+type PickSession = Pick<AgentSession, "id" | "model" | "effort" | "provider">;
 
-const KEY = "code-model-pick";
+/** Each provider remembers its own last pick: a Claude model means nothing to Codex. */
+const KEYS: Record<AgentProvider, string> = { claude: "code-model-pick", codex: "code-model-pick-codex" };
 
-function readLast(): ModelPick {
+function readLast(provider: AgentProvider): ModelPick {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<ModelPick> | null;
+    const v = JSON.parse(localStorage.getItem(KEYS[provider]) ?? "null") as Partial<ModelPick> | null;
     return { model: typeof v?.model === "string" ? v.model : "", effort: asEffort(v?.effort) };
   } catch {
     return { model: "", effort: null };
@@ -60,8 +100,25 @@ function readLast(): ModelPick {
 
 const asEffort = (v: unknown): Effort | null => EFFORTS.find((e) => e.id === v)?.id ?? null;
 
-/** The last pick made in any session: where a session with no history yet starts. */
-let last = readLast();
+/** The last pick made in any session of each provider: where a session with no history yet starts. */
+const lastBy: Record<AgentProvider, ModelPick> = { claude: readLast("claude"), codex: readLast("codex") };
+
+const PROVIDER_KEY = "code-provider";
+/** The agent a new session starts with: the one picked last. */
+export function lastProvider(): AgentProvider {
+  try {
+    return localStorage.getItem(PROVIDER_KEY) === "codex" ? "codex" : "claude";
+  } catch {
+    return "claude";
+  }
+}
+export function rememberProvider(p: AgentProvider) {
+  try {
+    localStorage.setItem(PROVIDER_KEY, p);
+  } catch {
+    // Storage unavailable.
+  }
+}
 /** Picks made in a session that its saved file doesn't show yet, with what the file said when made. */
 const overrides = new Map<string, { pick: Partial<ModelPick>; base: Pick<AgentSession, "model" | "effort"> }>();
 let version = 0;
@@ -79,6 +136,7 @@ const notify = () => {
 export function pickFor(session: PickSession): ModelPick {
   const o = overrides.get(session.id);
   const live = o && o.base.model === session.model && o.base.effort === session.effort ? o.pick : undefined;
+  const last = lastBy[session.provider];
   return {
     model: live?.model ?? session.model ?? last.model,
     effort: live?.effort ?? asEffort(session.effort) ?? last.effort,
@@ -89,9 +147,9 @@ export function setSessionPick(session: PickSession, next: Partial<ModelPick>) {
   const was = overrides.get(session.id);
   const keep = was && was.base.model === session.model && was.base.effort === session.effort ? was.pick : {};
   overrides.set(session.id, { pick: { ...keep, ...next }, base: { model: session.model, effort: session.effort } });
-  last = { ...last, ...next };
+  const last = (lastBy[session.provider] = { ...lastBy[session.provider], ...next });
   try {
-    localStorage.setItem(KEY, JSON.stringify(last));
+    localStorage.setItem(KEYS[session.provider], JSON.stringify(last));
   } catch {
     // Storage unavailable: the pick lasts until the app closes.
   }
@@ -110,9 +168,10 @@ export function usePickVersion() {
 }
 
 /** A model from the saved file that isn't in the list (an older or dated one) still gets a name. */
-export function modelFor(id: string): AgentModel {
-  const known = MODELS.find((m) => m.id === id);
+export function modelFor(id: string, provider: AgentProvider = "claude"): AgentModel {
+  const known = modelsFor(provider).find((m) => m.id === id);
   if (known) return known;
+  if (provider === "codex") return { id, label: id, provider: "openai" };
   // claude-opus-4-1-20250805 -> Claude Opus 4.1
   const words: string[] = [];
   for (const part of id.replace(/-\d{8}$/, "").split("-")) {

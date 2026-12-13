@@ -229,24 +229,30 @@ export default function App() {
     setGroup(null);
     setNarrow(null);
   }, [accountKey, folder, bySenders]);
-  // Look for a new version of Relay on launch and every few hours; installing waits for the user.
-  useEffect(
-    () =>
-      startAutoCheck((version) =>
+  // Look for a new version of Relay and of Claude Code on launch and every few hours; installing waits for the user.
+  useEffect(() => {
+    const view = {
+      label: "View",
+      onClick: () => {
+        setSettingsSection("updates");
+        setSettingsOpen(true);
+      },
+    };
+    return startAutoCheck(
+      (version) =>
         toast(`Relay ${version} is available`, {
           description: "Install it from Settings when you're ready.",
           duration: 15000,
-          action: {
-            label: "View",
-            onClick: () => {
-              setSettingsSection("updates");
-              setSettingsOpen(true);
-            },
-          },
+          action: view,
         }),
-      ),
-    [],
-  );
+      (version) =>
+        toast(`Claude Code CLI ${version} is available`, {
+          description: "Update it from Settings when you're ready.",
+          duration: 15000,
+          action: view,
+        }),
+    );
+  }, []);
   useEffect(() => {
     const unlisten = api.onMailUpdated(() => refreshAll.current());
     return () => void unlisten.then((f) => f());
@@ -875,7 +881,7 @@ export default function App() {
           ) : view.kind === "bookmarks" ? (
             <BookmarksPage onOpenSettings={() => openSettings("bookmarks")} />
           ) : view.kind === "code" ? (
-            <CodePage />
+            <CodePage onOpenSettings={() => openSettings("code")} />
           ) : view.kind === "chats" ? (
             <ChatsPage folder={view.folder} />
           ) : view.kind === "drafts" ? (

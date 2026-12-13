@@ -9,7 +9,7 @@ import type {
 } from "./bookmarks/types";
 import { mockTelegramEvents } from "./telegram/mock";
 import { mockAgentEvents } from "./agent/mock";
-import type { AgentAnswer, AgentCliStatus, AgentItem, AgentMode, AgentProject, AgentSession } from "./agent/types";
+import type { AgentAnswer, AgentCliStatus, AgentConnection, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel } from "./agent/types";
 import type { TgChatList, TgEvent, TgFormat, TgMembers, TgMention, TgMessage, TgProgress, TgReactor, TgStatus, TgStickerSet, TgTopic } from "./telegram/types";
 import type {
   Account,
@@ -299,25 +299,47 @@ export const api = {
   /** The Code page: Claude Code sessions run by the CLI installed on this PC. */
   agent: {
     cliStatus: () => call<AgentCliStatus>("agent_cli_status"),
+    /** The newest published Claude Code version. */
+    cliLatest: () => call<string>("agent_cli_latest"),
+    /** Runs `claude update` and returns the CLI's status afterwards. */
+    cliUpdate: () => call<AgentCliStatus>("agent_cli_update"),
     projects: () => call<AgentProject[]>("agent_projects"),
     addProject: (path: string) => call<AgentProject>("agent_add_project", { path }),
     /** Removes it from Relay; the folder is untouched. */
     removeProject: (id: string) => call<void>("agent_remove_project", { id }),
     sessions: () => call<AgentSession[]>("agent_sessions"),
-    newSession: (projectId: string, mode: AgentMode, plan: boolean) =>
-      call<AgentSession>("agent_new_session", { projectId, mode, plan }),
+    newSession: (projectId: string, mode: AgentMode, plan: boolean, provider?: AgentProvider) =>
+      call<AgentSession>("agent_new_session", { projectId, mode, plan, provider }),
+    setProvider: (sessionId: string, provider: AgentProvider) => call<AgentSession>("agent_set_provider", { sessionId, provider }),
+    codexModels: () => call<CodexModel[]>("agent_codex_models"),
+    connections: () => call<AgentConnection[]>("agent_connections"),
     items: (sessionId: string) => call<AgentItem[]>("agent_items", { sessionId }),
     /** `model` and `effort` are the composer's picks; null leaves them to Claude Code's defaults. */
-    send: (sessionId: string, text: string, model: string | null = null, effort: string | null = null) =>
-      call<void>("agent_send", { sessionId, text, model: model || null, effort }),
+    /** `images`: pictures attached to the message, as data URLs. */
+    send: (sessionId: string, text: string, model: string | null = null, effort: string | null = null, images: string[] = []) =>
+      call<void>("agent_send", { sessionId, text, images: images.length ? images : null, model: model || null, effort }),
     stop: (sessionId: string) => call<void>("agent_stop", { sessionId }),
     answer: (sessionId: string, requestId: string, answer: AgentAnswer) =>
       call<void>("agent_answer", { sessionId, requestId, answer }),
     setMode: (sessionId: string, mode: AgentMode, plan: boolean) =>
       call<AgentSession>("agent_set_mode", { sessionId, mode, plan }),
+    /** The Claude app's "Allow bypass permissions mode", read from its config. */
+    bypassAllowed: () => call<boolean>("agent_bypass_allowed"),
+    /** Turns it on or off in the Claude app's config; what it is afterwards. */
+    setBypassAllowed: (on: boolean) => call<boolean>("agent_set_bypass_allowed", { on }),
     rename: (sessionId: string, title: string) => call<void>("agent_rename_session", { sessionId, title }),
     /** Archives a session (hidden from Relay, kept for the Claude app); `forever` deletes its saved conversation too. */
     deleteSession: (sessionId: string, forever = false) => call<void>("agent_delete_session", { sessionId, forever }),
+    /** Sessions archived in Relay, most recent first. */
+    archivedSessions: () => call<AgentSession[]>("agent_archived_sessions"),
+    restoreSession: (sessionId: string) => call<void>("agent_restore_session", { sessionId }),
+    /** Chats in the Claude app and Codex that could be imported, newest first. */
+    importable: () => call<AgentImportable[]>("agent_importable"),
+    importSession: (sessionId: string) => call<AgentSession>("agent_import", { sessionId }),
+    /** The project's git changes against its last commit, new files included, as unified diff text. */
+    gitDiff: (cwd: string) => call<{ branch: string | null; diff: string }>("agent_git_diff", { cwd }),
+    /** A file of the project's repository as it is on disk; `path` as git names it. */
+    readFile: (cwd: string, path: string) => call<string>("agent_read_file", { cwd, path }),
     /** Session changes, new or changed items, streamed text, and saved conversations changing. */
     onEvent: (cb: (e: AgentEvent) => void): Promise<() => void> => {
       if (!isTauri) return Promise.resolve(mockAgentEvents(cb));
@@ -327,6 +349,7 @@ export const api = {
         listen<{ sessionId: string; itemId: string; text: string }>("agent-delta", (e) => cb({ type: "delta", ...e.payload })),
         listen<{ sessionId: string; items: AgentItem[] }>("agent-items", (e) => cb({ type: "items", ...e.payload })),
         listen<{ sessionId: string }>("agent-transcript", (e) => cb({ type: "transcript", ...e.payload })),
+        listen<{ sessionId: string; text: string }>("agent-suggestion", (e) => cb({ type: "suggestion", ...e.payload })),
       ];
       return Promise.all(subs).then((offs) => () => offs.forEach((off) => off()));
     },
@@ -340,7 +363,9 @@ export type AgentEvent =
   /** A conversation in full, replacing what was loaded (Claude's process ended in Relay). */
   | { type: "items"; sessionId: string; items: AgentItem[] }
   /** A saved conversation changed outside Relay (the Claude app or the CLI), or appeared or went. */
-  | { type: "transcript"; sessionId: string };
+  | { type: "transcript"; sessionId: string }
+  /** A guess at your next message after a turn: Claude's prompt suggestion, or Codex's. */
+  | { type: "suggestion"; sessionId: string; text: string };
 
 /** "2026-11-15 14.32.10", for naming a pasted picture. */
 function pastedStamp(): string {

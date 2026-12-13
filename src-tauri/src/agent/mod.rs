@@ -11,6 +11,8 @@
 //! starts it again with `--resume`. All of them end when Relay quits.
 
 mod claude;
+mod codex;
+pub mod git;
 mod store;
 mod types;
 
@@ -30,7 +32,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{msg, Result};
 use claude::{Action, Adapter, DesktopSession, TranscriptInfo};
-use types::{Answer, Approval, CliStatus, Item, ItemBody, Mode, Project, Session};
+use types::{AgentConnection, Answer, Approval, CliStatus, Item, ItemBody, Mode, Project, Provider, Session, Usage};
 
 pub const SESSION_EVENT: &str = "agent-session";
 pub const ITEM_EVENT: &str = "agent-item";
@@ -39,9 +41,31 @@ pub const DELTA_EVENT: &str = "agent-delta";
 pub const ITEMS_EVENT: &str = "agent-items";
 /// A saved conversation changed outside Relay, or one appeared or went.
 pub const TRANSCRIPT_EVENT: &str = "agent-transcript";
+/// A guess at your next message, after a turn (Claude's prompt suggestion, or Codex's sample).
+pub const SUGGESTION_EVENT: &str = "agent-suggestion";
 
 /// How often the watcher looks at Claude Code's saved conversations.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
+
+/// How long after its file last changed a conversation that ends mid-turn still counts as working
+/// in another app: long enough for a slow build, short enough that a turn cut off clears itself.
+const BUSY_ELSEWHERE_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// A chat in the Claude app or Codex that could be imported into Relay.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Importable {
+    pub id: String,
+    pub provider: Provider,
+    pub title: String,
+    /// The folder it ran in, where it continues.
+    pub folder: String,
+    pub updated_at: i64,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
 
 /// How long a session's process stays up after its last turn.
 #[cfg(not(test))]
@@ -73,6 +97,61 @@ pub struct Agent {
     desktop_dirs: Vec<PathBuf>,
     /// The desktop app's session files already read, like `transcripts`.
     desktop: Mutex<HashMap<PathBuf, (SystemTime, u64, Option<DesktopSession>)>>,
+    /// Codex: the reader process and your threads as last listed.
+    codex: Mutex<CodexState>,
+    /// Claude's usage limits as its last reply in Relay reported them, kept in `usage_file`.
+    claude_usage: Mutex<Option<Usage>>,
+    usage_file: PathBuf,
+}
+
+/// What Relay knows of Codex outside the sessions it runs: your threads, listed again only when
+/// Codex's index changes, by a long-lived app-server kept for reading.
+#[derive(Default)]
+struct CodexState {
+    /// Off in tests, which mustn't start the real Codex.
+    enabled: bool,
+    reader: Option<codex::Reader>,
+    stamp: Option<Vec<(u64, SystemTime)>>,
+    threads: Vec<codex::Thread>,
+}
+
+/// A live session's adapter: Claude's or Codex's. Both give the same actions.
+enum Driver {
+    Claude(Adapter),
+    Codex(codex::Adapter),
+}
+
+impl Driver {
+    fn handle(&mut self, v: &Value) -> Vec<Action> {
+        match self {
+            Driver::Claude(a) => a.handle(v),
+            Driver::Codex(a) => a.handle(v),
+        }
+    }
+    fn has_pending(&self) -> bool {
+        match self {
+            Driver::Claude(a) => a.has_pending(),
+            Driver::Codex(a) => a.has_pending(),
+        }
+    }
+    fn pending_count(&self) -> usize {
+        match self {
+            Driver::Claude(a) => a.pending_count(),
+            Driver::Codex(a) => a.pending_count(),
+        }
+    }
+    fn cancel_pending(&mut self) -> Vec<Item> {
+        match self {
+            Driver::Claude(a) => a.cancel_pending(),
+            Driver::Codex(a) => a.cancel_pending(),
+        }
+    }
+    fn request_input(&self, request_id: &str) -> Option<(String, Value)> {
+        match self {
+            Driver::Claude(a) => a.request_input(request_id),
+            Driver::Codex(a) => a.request_input(request_id),
+        }
+    }
 }
 
 /// Shown on top of a conversation read from its file: Relay's notices and turn ends, and how you
@@ -92,7 +171,9 @@ struct Live {
     effort: Option<String>,
     /// Lines for Claude's stdin. Taking it closes stdin, which ends the session cleanly.
     tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
-    adapter: Mutex<Adapter>,
+    adapter: Mutex<Driver>,
+    /// The mode it was started in: a Codex process takes it only as it starts.
+    mode: Mode,
     running: AtomicBool,
     idle_since: Mutex<Instant>,
     stderr: Mutex<VecDeque<String>>,
@@ -101,6 +182,9 @@ struct Live {
     /// The conversation as shown while this process runs: the file as it was at the start, then
     /// the live output.
     items: Mutex<Vec<Item>>,
+    /// The project as it was when you last sent (git::snapshot), being taken: compared with how it
+    /// is when the turn ends, for the turn's changed-files card.
+    turn_start: Mutex<Option<tauri::async_runtime::JoinHandle<Option<(PathBuf, String)>>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -128,6 +212,13 @@ struct ItemEvent<'a> {
 struct DeltaEvent<'a> {
     session_id: &'a str,
     item_id: &'a str,
+    text: &'a str,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SuggestionEvent<'a> {
+    session_id: &'a str,
     text: &'a str,
 }
 
@@ -162,6 +253,9 @@ impl Agent {
             seen: Mutex::new(None),
             desktop_dirs: claude::desktop_session_dirs(),
             desktop: Mutex::new(HashMap::new()),
+            codex: Mutex::new(CodexState { enabled: cfg!(not(test)), ..Default::default() }),
+            claude_usage: Mutex::new(std::fs::read(data_dir.join("claude-usage.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())),
+            usage_file: data_dir.join("claude-usage.json"),
         })
     }
 
@@ -219,6 +313,115 @@ impl Agent {
                 self.send_event(TRANSCRIPT_EVENT, &TranscriptEvent { session_id: id });
             }
         }
+        // Codex threads used or added anywhere, by the session that shows each.
+        let changed = self.codex_refresh();
+        if !changed.is_empty() {
+            let stored = self.db(store::sessions).unwrap_or_default();
+            for thread in changed {
+                let id = stored.iter().find(|s| s.thread_id.as_deref() == Some(thread.as_str())).map_or(thread.clone(), |s| s.id.clone());
+                if self.live_for(&id).is_none() {
+                    self.send_event(TRANSCRIPT_EVENT, &TranscriptEvent { session_id: &id });
+                }
+            }
+        }
+    }
+
+    /// Keeps the usage limits a Claude reply reported, for Settings.
+    fn note_claude_usage(&self, v: &Value) {
+        let Some(windows) = claude::usage_of(v) else { return };
+        let usage = Usage { windows, at: now_ms() };
+        if let Ok(json) = serde_json::to_vec(&usage) {
+            let _ = std::fs::write(&self.usage_file, json);
+        }
+        *self.claude_usage.lock().unwrap() = Some(usage);
+    }
+
+    /// Codex as Settings shows it: the CLI, its login and usage limits, asked of Codex now.
+    fn codex_connection(&self) -> AgentConnection {
+        let mut c = AgentConnection { provider: Provider::Codex, path: None, version: None, signed_in: false, account: None, plan: None, usage: None, error: None };
+        let Some(path) = codex::find_cli() else {
+            c.error = Some(codex::NOT_INSTALLED.into());
+            return c;
+        };
+        let mut cmd = std::process::Command::new(&path);
+        cmd.arg("--version").stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        c.version = cmd.output().ok().filter(|o| o.status.success()).map(|o| {
+            let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            v.strip_prefix("codex-cli ").map(String::from).unwrap_or(v)
+        });
+        c.path = Some(path.display().to_string());
+        match self.codex_read(|r| r.account()) {
+            Some(Ok((signed_in, account, plan))) => (c.signed_in, c.account, c.plan) = (signed_in, account, plan),
+            Some(Err(e)) => c.error = Some(e.to_string()),
+            None => {}
+        }
+        if c.signed_in {
+            match self.codex_read(|r| r.limits()) {
+                Some(Ok(windows)) if !windows.is_empty() => c.usage = Some(Usage { windows, at: now_ms() }),
+                Some(Err(e)) => c.error = Some(format!("Couldn't read your Codex usage: {e}")),
+                _ => {}
+            }
+        }
+        c
+    }
+
+    /// Runs `f` with the Codex reader, starting it (again) if needed. None when Codex isn't
+    /// installed, or in tests.
+    fn codex_read<T>(&self, f: impl FnOnce(&mut codex::Reader) -> Result<T>) -> Option<Result<T>> {
+        let mut st = self.codex.lock().unwrap();
+        if !st.enabled {
+            return None;
+        }
+        if !st.reader.as_mut().is_some_and(|r| r.alive()) {
+            let exe = codex::find_cli()?;
+            match codex::Reader::start(&exe) {
+                Ok(r) => st.reader = Some(r),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(f(st.reader.as_mut().unwrap()))
+    }
+
+    /// Lists your Codex threads again if Codex's index changed. Returns the threads that are new or
+    /// changed since the last list (none the first time).
+    fn codex_refresh(&self) -> Vec<String> {
+        let stamp = codex::index_stamp();
+        {
+            let st = self.codex.lock().unwrap();
+            if !st.enabled || stamp.is_none() || (st.stamp == stamp && st.stamp.is_some()) {
+                return vec![];
+            }
+        }
+        let Some(listed) = self.codex_read(|r| r.threads()) else { return vec![] };
+        let threads = match listed {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("[agent] couldn't list Codex threads: {e}");
+                return vec![];
+            }
+        };
+        let mut st = self.codex.lock().unwrap();
+        let first = st.stamp.is_none();
+        let before: HashMap<&str, i64> = st.threads.iter().map(|t| (t.id.as_str(), t.updated_at)).collect();
+        let changed = if first {
+            vec![]
+        } else {
+            threads.iter().filter(|t| before.get(t.id.as_str()) != Some(&t.updated_at)).map(|t| t.id.clone()).collect()
+        };
+        st.stamp = stamp;
+        st.threads = threads;
+        changed
+    }
+
+    /// Your Codex threads in project folders (the Codex app's own scratch folders left out).
+    fn codex_threads(&self) -> Vec<codex::Thread> {
+        self.codex_refresh();
+        self.codex.lock().unwrap().threads.iter().filter(|t| !codex::scratch_folder(&t.cwd)).cloned().collect()
     }
 
     fn db<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -244,6 +447,11 @@ impl Agent {
             .and_then(|p| Self::transcript_dir(&p))
             .map(|d| d.join(format!("{}.jsonl", s.id)));
         if let Some((info, updated)) = path.filter(|p| p.is_file()).and_then(|p| self.transcript_info(&p)) {
+            // Mid-turn in another app. A turn cut off (the app quit, the PC slept) also ends
+            // mid-turn, so only while the file is still changing, allowing for a long command.
+            if !s.live && info.mid_turn && now_ms() - updated < BUSY_ELSEWHERE_FOR.as_millis() as i64 {
+                s.busy_elsewhere = true;
+            }
             if !s.renamed && !info.title.is_empty() {
                 s.title = info.title;
             }
@@ -257,6 +465,10 @@ impl Agent {
             if s.from_claude {
                 s.origin = Some(info.origin);
             }
+        }
+        // An imported Codex chat keeps Codex's thread id as its own.
+        if s.provider == Provider::Codex && s.thread_id.as_deref() == Some(s.id.as_str()) {
+            s.origin = Some("Codex app".into());
         }
         s
     }
@@ -335,18 +547,22 @@ impl Agent {
         let (model, effort) = (model.filter(|m| !m.is_empty()), effort.filter(|e| !e.is_empty()));
         if let Some(live) = self.live_for(id) {
             let idle = !live.running.load(Ordering::SeqCst) && !live.adapter.lock().unwrap().has_pending();
-            if !idle || (live.model == model && live.effort == effort) {
+            let mode = self.db(|c| store::session(c, id)).map(|s| s.mode).unwrap_or(live.mode);
+            let same_mode = matches!(&*live.adapter.lock().unwrap(), Driver::Claude(_)) || live.mode == mode;
+            if !idle || (live.model == model && live.effort == effort && same_mode) {
                 return Ok(live);
             }
             self.stop_session_process(id);
         }
         let session = self.db(|c| store::session(c, id))?;
+        if session.provider == Provider::Codex {
+            return self.start_codex(session, model, effort);
+        }
         let project = self.db(|c| store::project(c, &session.project_id))?;
         if !Path::new(&project.path).is_dir() {
             return Err(msg(format!("The project folder {} doesn't exist any more.", project.path)));
         }
         let cli = claude::find_cli().ok_or_else(|| msg(NOT_INSTALLED))?;
-        let items = self.saved_items(&session.id)?;
 
         // Tauri runs plain commands on the main thread, outside any Tokio runtime, and Tokio's
         // process pipes need one: enter Tauri's.
@@ -364,7 +580,25 @@ impl Agent {
         // The live tests use the cheapest model.
         #[cfg(test)]
         cmd.args(["--model", "haiku"]);
-        let mut child = cmd.spawn().map_err(|e| msg(format!("Couldn't start Claude Code ({}): {e}", cli.display())))?;
+        let first = claude::initialize(&new_id());
+        self.run_process(&session, cmd, Driver::Claude(Adapter::new(&session.id)), first, model, effort)
+    }
+
+    /// Starts `cmd` (Claude Code or Codex's app-server) for `session`, with the adapter for its
+    /// output, and sends it `first` (the handshake).
+    fn run_process(
+        self: &Arc<Self>,
+        session: &Session,
+        mut cmd: tokio::process::Command,
+        driver: Driver,
+        first: String,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<Arc<Live>> {
+        let items = self.saved_items(&session.id)?;
+        let runtime = tauri::async_runtime::handle();
+        let _guard = runtime.inner().enter();
+        let mut child = cmd.spawn().map_err(|e| msg(format!("Couldn't start {}: {e}", if matches!(driver, Driver::Codex(_)) { "Codex" } else { "Claude Code" })))?;
 
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let live = Arc::new(Live {
@@ -373,12 +607,14 @@ impl Agent {
             model,
             effort,
             tx: Mutex::new(Some(tx)),
-            adapter: Mutex::new(Adapter::new(&session.id)),
+            adapter: Mutex::new(driver),
+            mode: session.mode,
             running: AtomicBool::new(false),
             idle_since: Mutex::new(Instant::now()),
             stderr: Mutex::new(VecDeque::new()),
             exited: AtomicBool::new(false),
             items: Mutex::new(items),
+            turn_start: Mutex::new(None),
         });
         self.live.lock().unwrap().insert(session.id.clone(), live.clone());
 
@@ -415,7 +651,12 @@ impl Agent {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(l)) = lines.next_line().await {
                 match serde_json::from_str::<Value>(&l) {
-                    Ok(v) => agent.on_line(&sid, &out_live, &v),
+                    Ok(v) => {
+                        if v["type"] == "rate_limit_event" {
+                            agent.note_claude_usage(&v);
+                        }
+                        agent.on_line(&sid, &out_live, &v)
+                    }
                     Err(_) => eprintln!("[agent] not JSON: {l}"),
                 }
             }
@@ -423,9 +664,34 @@ impl Agent {
             agent.on_exit(&sid, &out_live, status.ok().and_then(|s| s.code()));
         });
 
-        self.write(&live, claude::initialize(&new_id()))?;
+        self.write(&live, first)?;
         self.emit_session(&session.id);
         Ok(live)
+    }
+
+    /// A Codex session's app-server, started in its project with the session's mode: a new thread,
+    /// or the one it has.
+    fn start_codex(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>) -> Result<Arc<Live>> {
+        let project = self.db(|c| store::project(c, &session.project_id))?;
+        if !Path::new(&project.path).is_dir() {
+            return Err(msg(format!("The project folder {} doesn't exist any more.", project.path)));
+        }
+        let cli = codex::find_cli().ok_or_else(|| msg(codex::NOT_INSTALLED))?;
+        let runtime = tauri::async_runtime::handle();
+        let _guard = runtime.inner().enter();
+        let mut cmd = tokio::process::Command::new(&cli);
+        cmd.arg("app-server")
+            .current_dir(&project.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let thread = session.thread_id.clone().or_else(|| session.started.then(|| session.id.clone()));
+        let mut adapter = codex::Adapter::new(&session.id, thread, &project.path, session.mode, model.clone(), effort.clone());
+        let first = adapter.start();
+        self.run_process(&session, cmd, Driver::Codex(adapter), first, model, effort)
     }
 
     fn on_line(self: &Arc<Self>, id: &str, live: &Arc<Live>, v: &Value) {
@@ -442,12 +708,15 @@ impl Agent {
                     }
                     self.send_event(DELTA_EVENT, &DeltaEvent { session_id: id, item_id: &item_id, text: &text });
                 }
-                Action::Started { model } => {
+                Action::Started { model, thread } => {
                     let _ = self.db(|c| {
                         let mut s = store::session(c, id)?;
-                        if !s.started || s.model != model {
+                        if !s.started || s.model != model || (thread.is_some() && s.thread_id != thread) {
                             s.started = true;
                             s.model = model;
+                            if thread.is_some() {
+                                s.thread_id = thread;
+                            }
                             store::save_session(c, &s)?;
                         }
                         Ok(())
@@ -461,10 +730,12 @@ impl Agent {
                     self.touch(id);
                     self.emit_session(id);
                     self.schedule_idle(id, live);
+                    self.record_changes(id, live);
                 }
                 Action::Reply(line) => {
                     let _ = self.write(live, line);
                 }
+                Action::Suggestion(text) => self.send_event(SUGGESTION_EVENT, &SuggestionEvent { session_id: id, text: &text }),
             }
         }
     }
@@ -568,32 +839,61 @@ impl Agent {
         out
     }
 
-    /// Adds the folders of the desktop app's sessions that Relay doesn't list yet and that still
-    /// exist. Returns the projects to show: the ones with a session, and the ones you added.
+    /// The folders sessions ran in, from every source of sessions outside Relay, with when each
+    /// was last used. Today the Claude app's session list (its archived ones left out); a second
+    /// provider (Codex) adds its sessions here, and the project list follows without other changes.
+    fn session_folders(&self) -> Vec<(String, i64)> {
+        let mut out: Vec<(String, i64)> = self.desktop_sessions().into_iter().filter(|d| !d.archived).map(|d| (d.cwd, d.updated_at)).collect();
+        // A thread in a temp folder (a throwaway run, like Relay's own live test) makes no project.
+        out.extend(self.codex_threads().into_iter().filter(|t| !codex::temp_folder(&t.cwd)).map(|t| (t.cwd, t.updated_at)));
+        out
+    }
+
+    /// Relay's list of projects, kept in agent.db: folders you added, or started a session in from
+    /// Relay (which picks one you added). Chats from the Claude app or Codex show under the folder
+    /// they ran in, but never add one to the list, as in T3 Code; a removed folder stays removed
+    /// until you add it again.
     fn discover_projects(&self) -> Result<Vec<Project>> {
+        self.prune_stale_projects_once()?;
+        // Then, once, a clean slate: Relay keeps only sessions started (or imported) from here on.
+        self.db(store::clear_sessions_once)?;
         let mut projects = self.db(store::projects)?;
-        let mut known: HashSet<String> = projects.iter().map(|p| folder_key(&p.path)).collect();
-        let mut added = false;
-        for d in self.desktop_sessions().into_iter().filter(|d| !d.archived) {
-            if known.contains(&folder_key(&d.cwd)) || !Path::new(&d.cwd).is_dir() {
-                continue;
-            }
-            let folder = PathBuf::from(&d.cwd);
-            let name = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| d.cwd.clone());
-            let p = Project { id: new_id(), name, path: d.cwd.clone(), created_at: claude::now() };
-            // A concurrent scan may have added it first; the unique path rejects the second.
-            if self.db(|c| store::insert_project(c, &p)).is_ok() {
-                known.insert(folder_key(&d.cwd));
-                added = true;
-            }
-        }
-        if added {
-            projects = self.db(store::projects)?;
-        }
-        let mine = self.db(store::added_projects)?;
-        let used: HashSet<String> = self.all_sessions()?.into_iter().map(|s| s.project_id).collect();
-        projects.retain(|p| mine.contains(&p.id) || used.contains(&p.id));
+        let states = self.db(store::project_states)?;
+        projects.retain(|p| matches!(states.get(&p.id), Some((true, None))));
+        projects.sort_by_key(|p| p.name.to_lowercase());
         Ok(projects)
+    }
+
+    /// Once, on moving from the old list (where any Claude app or Codex chat added its folder):
+    /// keeps the folders with a session, here or there, in the last 30 days, and removes the rest.
+    fn prune_stale_projects_once(&self) -> Result<()> {
+        if self.db(store::pruned_projects)? {
+            return Ok(());
+        }
+        let now = claude::now();
+        let cutoff = now - 30 * 24 * 60 * 60 * 1000;
+        let projects = self.db(store::projects)?;
+        let by_folder: HashMap<String, String> = projects.iter().map(|p| (folder_key(&p.path), p.id.clone())).collect();
+        let mut recent: HashSet<String> = HashSet::new();
+        for s in self.db(store::sessions)?.iter().filter(|s| !s.hidden && s.updated_at >= cutoff) {
+            recent.insert(s.project_id.clone());
+        }
+        for (cwd, at) in self.session_folders() {
+            if at >= cutoff {
+                if let Some(id) = by_folder.get(&folder_key(&cwd)) {
+                    recent.insert(id.clone());
+                }
+            }
+        }
+        let states = self.db(store::project_states)?;
+        self.db(|c| {
+            for p in &projects {
+                if matches!(states.get(&p.id), Some((true, None))) && !recent.contains(&p.id) {
+                    store::remove_project(c, &p.id, now)?;
+                }
+            }
+            store::mark_pruned_projects(c)
+        })
     }
 
     /// A saved conversation's title and origin, read again only when the file changed.
@@ -621,56 +921,111 @@ impl Agent {
         })
     }
 
-    /// Every session: Relay's own, then the desktop app's sessions Relay hasn't used yet, as the
-    /// desktop app lists them. Archived ones are left out, here too once archived there.
+    /// Relay's sessions: the ones started here and the ones you imported, in folders on the list.
+    /// The Claude app's and Codex's other chats stay theirs until you import one (`importable`).
     fn all_sessions(&self) -> Result<Vec<Session>> {
-        let desktop = self.desktop_sessions();
-        let archived: HashSet<&str> = desktop.iter().filter(|d| d.archived).map(|d| d.id.as_str()).collect();
-        let stored = self.db(store::sessions)?;
-        let known: HashSet<String> = stored.iter().map(|s| s.id.clone()).collect();
-        // A new session from the Claude app starts in the mode Relay used last.
-        let mode = stored.iter().find(|s| !s.hidden).map(|s| s.mode).unwrap_or(Mode::Supervised);
-        let mut out: Vec<Session> = stored
+        // Folders first: it runs the one-time moves (dropping stale folders, then old sessions).
+        let listed: HashSet<String> = self.discover_projects()?.into_iter().map(|p| p.id).collect();
+        let mut out: Vec<Session> = self
+            .db(store::sessions)?
             .into_iter()
-            .filter(|s| !s.hidden && !(s.from_claude && archived.contains(s.id.as_str())))
+            .filter(|s| !s.hidden && listed.contains(&s.project_id))
             .map(|s| self.view(s))
             .collect();
-        let projects: HashMap<String, Project> =
-            self.db(store::projects)?.into_iter().map(|p| (folder_key(&p.path), p)).collect();
-        for d in &desktop {
-            if d.archived || known.contains(&d.id) {
-                continue;
+        // A Codex session shows its thread's latest: title, model and effort.
+        let threads = self.codex_threads();
+        let by_thread: HashMap<&str, &codex::Thread> = threads.iter().map(|t| (t.id.as_str(), t)).collect();
+        for s in out.iter_mut().filter(|s| s.provider == Provider::Codex) {
+            if let Some(t) = s.thread_id.as_deref().and_then(|id| by_thread.get(id)) {
+                s.updated_at = s.updated_at.max(t.updated_at);
+                if t.model.is_some() {
+                    s.model = t.model.clone();
+                }
+                s.effort = t.effort.clone();
+                if !s.renamed && !t.title.is_empty() {
+                    s.title = t.title.clone();
+                }
             }
-            let Some(project) = projects.get(&folder_key(&d.cwd)) else { continue };
-            let title = if d.title.is_empty() {
-                let file = claude::projects_dir().map(|dir| dir.join(claude::project_slug(&d.cwd)).join(format!("{}.jsonl", d.id)));
-                file.and_then(|f| self.transcript_info(&f)).map(|(i, _)| i.title).unwrap_or_default()
-            } else {
-                d.title.clone()
-            };
-            out.push(Session {
-                id: d.id.clone(),
-                project_id: project.id.clone(),
-                title,
-                mode,
-                plan: false,
-                started: true,
-                model: None,
-                effort: None,
-                created_at: d.updated_at,
-                updated_at: d.updated_at,
-                from_claude: true,
-                renamed: false,
-                hidden: false,
-                live: false,
-                running: false,
-                waiting: 0,
-                external: true,
-                origin: Some("Claude app".into()),
-            });
         }
         out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(out)
+    }
+
+    /// Chats in the Claude app and Codex you could import, newest first: not archived there, not
+    /// in Relay already (one you archived here imports again as a restore).
+    fn importable(&self) -> Result<Vec<Importable>> {
+        let taken: HashSet<String> = self.db(store::sessions)?.into_iter().filter(|s| !s.hidden).map(|s| s.id).collect();
+        let mut out = vec![];
+        for d in self.desktop_sessions() {
+            // Throwaway runs in the temp folder (like Relay's own live tests) aren't worth importing.
+            if d.archived || taken.contains(&d.id) || codex::temp_folder(&d.cwd) {
+                continue;
+            }
+            let file = claude::projects_dir().map(|dir| dir.join(claude::project_slug(&d.cwd)).join(format!("{}.jsonl", d.id)));
+            let Some((info, updated)) = file.filter(|f| f.is_file()).and_then(|f| self.transcript_info(&f)) else { continue };
+            let title = if d.title.is_empty() { info.title } else { d.title };
+            out.push(Importable { id: d.id, provider: Provider::Claude, title, folder: d.cwd, updated_at: d.updated_at.max(updated) });
+        }
+        for t in self.codex_threads() {
+            if taken.contains(&t.id) || codex::temp_folder(&t.cwd) {
+                continue;
+            }
+            out.push(Importable { id: t.id, provider: Provider::Codex, title: t.title, folder: t.cwd, updated_at: t.updated_at });
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(out)
+    }
+
+    /// Imports a chat from the Claude app or Codex: its folder joins the list if it isn't on it
+    /// (Claude can only continue a chat where it started), and the chat becomes a Relay session,
+    /// its history still read from the other app's file. One you'd archived here comes back.
+    fn import(&self, session_id: &str) -> Result<Session> {
+        let found = self.importable()?.into_iter().find(|i| i.id == session_id).ok_or(crate::error::Error::NotFound)?;
+        let key = folder_key(&found.folder);
+        let project = match self.db(store::projects)?.into_iter().find(|p| folder_key(&p.path) == key) {
+            Some(p) => p,
+            None => {
+                let dir = PathBuf::from(&found.folder);
+                let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| found.folder.clone());
+                let p = Project { id: new_id(), name, path: found.folder.clone(), created_at: claude::now() };
+                self.db(|c| store::insert_project(c, &p))?;
+                p
+            }
+        };
+        self.db(|c| store::list_project(c, &project.id))?;
+        match self.db(|c| store::session(c, session_id)) {
+            Ok(mut s) => {
+                s.hidden = false;
+                self.db(|c| store::save_session(c, &s))?;
+            }
+            Err(_) => self.adopt(session_id)?,
+        }
+        if found.provider == Provider::Codex {
+            self.codex_archive(session_id, false);
+        }
+        Ok(self.view(self.db(|c| store::session(c, session_id))?))
+    }
+
+    /// Archives (or with `archived` false, unarchives) an imported Codex chat in Codex too. Only
+    /// one Codex started: Relay's own Codex sessions have a thread id of their own.
+    fn codex_archive(&self, session_id: &str, archived: bool) -> Option<Result<()>> {
+        let s = self.db(|c| store::session(c, session_id)).ok()?;
+        if s.provider != Provider::Codex || s.thread_id.as_deref() != Some(session_id) {
+            return None;
+        }
+        let method = if archived { "thread/archive" } else { "thread/unarchive" };
+        let done = self.codex_read(|r| r.call(method, serde_json::json!({ "threadId": session_id })).map(|_| ()))?;
+        Some(done)
+    }
+
+    /// The Codex thread a session shows, if it's a Codex session: Some(None) for one that hasn't
+    /// started its thread yet.
+    fn codex_thread_for(&self, session_id: &str) -> Option<Option<String>> {
+        match self.db(|c| store::session(c, session_id)) {
+            Ok(s) if s.provider == Provider::Codex => Some(s.thread_id.or_else(|| s.started.then(|| s.id.clone()))),
+            Ok(_) => None,
+            Err(_) => self.codex.lock().unwrap().threads.iter().any(|t| t.id == session_id).then(|| Some(session_id.to_string())),
+        }
     }
 
     /// A conversation's items: the live output while Claude runs here, otherwise Claude Code's
@@ -684,9 +1039,21 @@ impl Agent {
 
     /// Claude Code's saved file, with what Relay knows on top. Empty before the first message.
     fn saved_items(&self, session_id: &str) -> Result<Vec<Item>> {
-        let mut items = match self.find_transcript(session_id) {
-            Some((_, path)) => claude::read_transcript(&path, session_id)?,
-            None => vec![],
+        let mut items = match self.codex_thread_for(session_id) {
+            Some(Some(thread)) => match self.codex_read(|r| r.read(&thread)) {
+                Some(Ok(t)) => codex::read_thread(&t, session_id),
+                Some(Err(e)) => {
+                    // A thread with no turns yet can't be read: nothing to show.
+                    eprintln!("[agent] couldn't read Codex thread {thread}: {e}");
+                    vec![]
+                }
+                None => vec![],
+            },
+            Some(None) => vec![],
+            None => match self.find_transcript(session_id) {
+                Some((_, path)) => claude::read_transcript(&path, session_id)?,
+                None => vec![],
+            },
         };
         if let Some(x) = self.extras.lock().unwrap().get(session_id) {
             for item in &mut items {
@@ -696,10 +1063,18 @@ impl Agent {
                     }
                 }
             }
+            // Codex keeps its own turn ends, with the ids Relay gave them: one of each.
             for extra in &x.items {
+                if items.iter().any(|i| i.id == extra.id) {
+                    continue;
+                }
                 let at = items.partition_point(|i| i.created_at <= extra.created_at);
                 items.insert(at, extra.clone());
             }
+        }
+        for extra in self.db(|c| store::changes(c, session_id)).unwrap_or_default() {
+            let at = items.partition_point(|i| i.created_at <= extra.created_at);
+            items.insert(at, extra);
         }
         for (i, item) in items.iter_mut().enumerate() {
             item.seq = i as i64 + 1;
@@ -712,6 +1087,35 @@ impl Agent {
     fn adopt(&self, session_id: &str) -> Result<()> {
         if self.db(|c| store::session(c, session_id)).is_ok() {
             return Ok(());
+        }
+        let thread = self.codex.lock().unwrap().threads.iter().find(|t| t.id == session_id).cloned();
+        if let Some(t) = thread {
+            let project = self.db(store::projects)?.into_iter().find(|p| folder_key(&p.path) == folder_key(&t.cwd)).ok_or(crate::error::Error::NotFound)?;
+            let mode = self.db(store::sessions)?.first().map(|s| s.mode).unwrap_or(Mode::Supervised);
+            let session = Session {
+                id: t.id.clone(),
+                project_id: project.id,
+                title: t.title,
+                mode,
+                plan: false,
+                started: true,
+                model: t.model,
+                effort: None,
+                created_at: t.updated_at,
+                updated_at: t.updated_at,
+                from_claude: false,
+                renamed: false,
+                hidden: false,
+                live: false,
+                running: false,
+                waiting: 0,
+                busy_elsewhere: false,
+                external: false,
+                origin: Some("Codex app".into()),
+                provider: Provider::Codex,
+                thread_id: Some(t.id),
+            };
+            return self.db(|c| store::save_session(c, &session));
         }
         let (project, path) = self.find_transcript(session_id).ok_or(crate::error::Error::NotFound)?;
         let (info, updated) = self.transcript_info(&path).ok_or_else(|| msg("That conversation's file can't be read."))?;
@@ -732,19 +1136,34 @@ impl Agent {
             hidden: false,
             live: false,
             running: false,
-            waiting: 0,
+            waiting: 0, busy_elsewhere: false,
             external: false,
             origin: Some(info.origin),
+            provider: Provider::Claude,
+            thread_id: None,
+            
         };
         self.db(|c| store::save_session(c, &session))
     }
-
-    /// Sends a message, starting (or resuming) the session's process if needed.
+    /// Sends a message, starting (or resuming) the session's process if needed. Relay itself sends
+    /// through `send_with_images`; the live tests use this.
+    #[cfg(test)]
     pub fn send(self: &Arc<Self>, session_id: &str, text: &str, model: Option<String>, effort: Option<String>) -> Result<()> {
+        self.send_with_images(session_id, text, &[], model, effort)
+    }
+
+    /// As `send`, with pictures attached (data URLs) that go to Claude as image blocks.
+    pub fn send_with_images(self: &Arc<Self>, session_id: &str, text: &str, images: &[String], model: Option<String>, effort: Option<String>) -> Result<()> {
         let text = text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && images.is_empty() {
             return Ok(());
         }
+        let shown = ItemBody::User { text: text.clone(), images: (!images.is_empty()).then(|| images.to_vec()) };
+        self.send_as(session_id, &text, images, shown, model, effort)
+    }
+
+    /// Sends `text` to Claude, showing `shown` in the conversation.
+    fn send_as(self: &Arc<Self>, session_id: &str, text: &str, images: &[String], shown: ItemBody, model: Option<String>, effort: Option<String>) -> Result<()> {
         self.adopt(session_id)?;
         let live = self.ensure_live(session_id, model, effort)?;
         if live.running.load(Ordering::SeqCst) {
@@ -755,23 +1174,75 @@ impl Agent {
             session_id: session_id.into(),
             seq: 0,
             created_at: claude::now(),
-            body: ItemBody::User { text: text.clone() },
+            body: shown,
         });
         self.db(|c| {
             let mut s = store::session(c, session_id)?;
             if s.title.is_empty() {
-                s.title = title_from(&text);
+                s.title = title_from(text);
             }
             s.updated_at = claude::now();
             store::save_session(c, &s)
         })?;
         live.running.store(true, Ordering::SeqCst);
-        if let Err(e) = self.write(&live, claude::user_message(&text)) {
-            live.running.store(false, Ordering::SeqCst);
-            return Err(e);
+        // Taken alongside Claude's first answer rather than before it, so sending isn't held up;
+        // Claude can't change a file before the model has answered.
+        if let Ok(project) = self.db(|c| store::session(c, session_id).and_then(|s| store::project(c, &s.project_id))) {
+            let dir = PathBuf::from(project.path);
+            *live.turn_start.lock().unwrap() = Some(tauri::async_runtime::spawn(async move { git::snapshot(&dir).await }));
+        }
+        let lines = match &mut *live.adapter.lock().unwrap() {
+            Driver::Claude(_) => vec![claude::user_message_with(text, images)],
+            Driver::Codex(a) => a.turn(text, images),
+        };
+        for line in lines {
+            if let Err(e) = self.write(&live, line) {
+                live.running.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
         }
         self.emit_session(session_id);
         Ok(())
+    }
+
+    /// A turn ended: what changed in the project since you sent, from git, becomes the turn's
+    /// changed-files card. Counted from the files themselves, so changes made by commands count
+    /// too, and a file whose line endings alone changed doesn't.
+    fn record_changes(self: &Arc<Self>, id: &str, live: &Arc<Live>) {
+        let Some(start) = live.turn_start.lock().unwrap().take() else { return };
+        // Placed at the turn's end even if your next message has gone out by the time git answers.
+        let ended = claude::now();
+        let agent = self.clone();
+        let id = id.to_string();
+        tauri::async_runtime::spawn(async move {
+            let Ok(Some((root, before))) = start.await else { return };
+            let Some((_, after)) = git::snapshot(&root).await else { return };
+            let files = match git::changes(&root, &before, &after).await {
+                Ok(f) if !f.is_empty() => f,
+                Ok(_) => return,
+                Err(e) => return eprintln!("[agent] couldn't read a turn's changes: {e}"),
+            };
+            let item = Item { id: format!("changes:{}", new_id()), session_id: id, seq: 0, created_at: ended, body: ItemBody::Changes { files } };
+            if let Err(e) = agent.db(|c| store::save_changes(c, &item)) {
+                eprintln!("[agent] couldn't keep a turn's changes: {e}");
+            }
+            agent.insert_changes(item);
+        });
+    }
+
+    /// Puts a turn's changes in the conversation at its time: in the live list while Claude runs
+    /// (read from the database otherwise), then sends the whole list, since it may land before
+    /// your next message rather than at the end.
+    fn insert_changes(&self, item: Item) {
+        if let Some(live) = self.live_for(&item.session_id) {
+            let mut list = live.items.lock().unwrap();
+            let at = list.partition_point(|i| i.created_at <= item.created_at);
+            list.insert(at, item.clone());
+            for (i, x) in list.iter_mut().enumerate() {
+                x.seq = i as i64 + 1;
+            }
+        }
+        self.emit_items(&item.session_id);
     }
 
     /// Your answer to an approval, a question or a plan.
@@ -785,12 +1256,28 @@ impl Agent {
             .unwrap()
             .request_input(request_id)
             .ok_or_else(|| msg("This request was already answered or has expired."))?;
+        let codex = match &mut *live.adapter.lock().unwrap() {
+            Driver::Codex(a) => Some(a.answer(request_id, answer.allow, answer.answers.clone(), answer.message.clone())),
+            Driver::Claude(_) => None,
+        };
+        if let Some(answered) = codex {
+            let (line, item) = answered.ok_or_else(|| msg("This request was already answered or has expired."))?;
+            self.write(&live, line)?;
+            if let Some(item) = item {
+                self.save_item(&item);
+            }
+            self.emit_session(session_id);
+            return Ok(());
+        }
         let input = match &answer.answers {
             Some(a) if name == "AskUserQuestion" => claude::with_answers(&input, a),
             _ => input,
         };
         self.write(&live, claude::permission_reply(request_id, answer.allow, &input, answer.message.as_deref()))?;
-        let item = live.adapter.lock().unwrap().answered(request_id, answer.allow, answer.answers, answer.message);
+        let item = match &mut *live.adapter.lock().unwrap() {
+            Driver::Claude(a) => a.answered(request_id, answer.allow, answer.answers, answer.message),
+            Driver::Codex(_) => None,
+        };
         if let Some(item) = item {
             self.save_item(&item);
         }
@@ -893,9 +1380,52 @@ pub async fn agent_cli_status() -> CliStatus {
     }
 }
 
+/// The newest Claude Code version published (npm's `latest` tag, which the native installer's
+/// default channel follows). `claude update` has no check-only mode, so Relay asks the registry.
+#[tauri::command]
+pub async fn agent_cli_latest() -> Result<String> {
+    let body: Value = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?
+        .get("https://registry.npmjs.org/@anthropic-ai/claude-code/latest")
+        .header("accept", "application/json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    body.get("version")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| msg("The npm registry didn't say which version is newest."))
+}
+
+/// Runs `claude update`, then reports what `claude --version` says afterwards. Sessions already
+/// running keep the old version until they restart.
+#[tauri::command]
+pub async fn agent_cli_update() -> Result<CliStatus> {
+    let Some(path) = claude::find_cli() else {
+        return Err(msg(NOT_INSTALLED));
+    };
+    let mut cmd = tokio::process::Command::new(&path);
+    cmd.arg("update").stdin(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
+        .await
+        .map_err(|_| msg("`claude update` took more than five minutes, so Relay stopped waiting."))?
+        .map_err(|e| msg(format!("Couldn't run `claude update`: {e}")))?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stderr);
+        let text = if text.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { text };
+        return Err(msg(format!("`claude update` failed: {}", text.trim())));
+    }
+    Ok(agent_cli_status().await)
+}
+
 #[tauri::command]
 pub async fn agent_projects(agent: Ag<'_>) -> Result<Vec<Project>> {
-    // The folders of the Claude app's sessions, read from its session list, and the ones you added.
+    // Relay's list, with folders of new sessions from the Claude app added (discover_projects).
     let agent = agent.inner().clone();
     tauri::async_runtime::spawn_blocking(move || agent.discover_projects())
         .await
@@ -910,23 +1440,24 @@ pub fn agent_add_project(agent: Ag<'_>, path: String) -> Result<Project> {
     }
     let path = dir.display().to_string();
     if let Some(p) = agent.db(|c| store::project_by_path(c, &path))? {
-        agent.db(|c| store::mark_added(c, &p.id))?;
+        agent.db(|c| store::list_project(c, &p.id))?;
         return Ok(p);
     }
     let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
     let p = Project { id: new_id(), name, path, created_at: claude::now() };
-    agent.db(|c| store::insert_project(c, &p).and_then(|_| store::mark_added(c, &p.id)))?;
+    agent.db(|c| store::insert_project(c, &p).and_then(|_| store::list_project(c, &p.id)))?;
     Ok(p)
 }
 
-/// Removes the project and its sessions from Relay. The folder itself is untouched.
+/// Takes the project off Relay's list. Its folder, Claude Code's files and its sessions' settings
+/// stay; it comes back if you add it again or a new session runs there.
 #[tauri::command]
 pub fn agent_remove_project(agent: Ag<'_>, id: String) -> Result<()> {
     let sessions = agent.db(store::sessions)?;
     for s in sessions.iter().filter(|s| s.project_id == id) {
         agent.stop_session_process(&s.id);
     }
-    agent.db(|c| store::delete_project(c, &id))
+    agent.db(|c| store::remove_project(c, &id, claude::now()))
 }
 
 /// Relay's sessions and the projects' conversations from the Claude app. Reading those files can
@@ -940,7 +1471,7 @@ pub async fn agent_sessions(agent: Ag<'_>) -> Result<Vec<Session>> {
 }
 
 #[tauri::command]
-pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bool) -> Result<Session> {
+pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bool, provider: Option<Provider>) -> Result<Session> {
     agent.db(|c| store::project(c, &project_id))?;
     let now = claude::now();
     let s = Session {
@@ -956,15 +1487,124 @@ pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bo
         updated_at: now,
         live: false,
         running: false,
-        waiting: 0,
+        waiting: 0, busy_elsewhere: false,
         from_claude: false,
         renamed: false,
         hidden: false,
         external: false,
         origin: None,
+        provider: provider.unwrap_or_default(),
+        thread_id: None,
     };
     agent.db(|c| store::save_session(c, &s))?;
     Ok(s)
+}
+
+/// Picks the agent for a session that hasn't started: after that it keeps the one it has.
+#[tauri::command]
+pub fn agent_set_provider(agent: Ag<'_>, session_id: String, provider: Provider) -> Result<Session> {
+    let s = agent.db(|c| {
+        let mut s = store::session(c, &session_id)?;
+        if s.started && s.provider != provider {
+            return Err(msg("A session keeps the agent it started with."));
+        }
+        s.provider = provider;
+        // Plan mode is Claude's alone for now.
+        if provider == Provider::Codex {
+            s.plan = false;
+        }
+        store::save_session(c, &s)?;
+        Ok(s)
+    })?;
+    agent.stop_session_process(&session_id);
+    agent.emit_session(&session_id);
+    Ok(agent.view(s))
+}
+
+/// Asks a short-lived Claude Code for your usage limits now, as /usage does: `initialize`, then a
+/// `get_usage` control request. No message is sent, so nothing is billed. None if it doesn't answer.
+async fn read_claude_usage(path: &str) -> Option<Vec<types::UsageWindow>> {
+    let mut cmd = tokio::process::Command::new(&path);
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let ask = claude::initialize("init") + &claude::control_request("usage", serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true }));
+    stdin.write_all(ask.as_bytes()).await.ok()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let read = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v["type"] == "control_response" && v["response"]["request_id"] == "usage" {
+                return claude::usage_report_of(&v["response"]["response"]);
+            }
+        }
+        None
+    };
+    let out = tokio::time::timeout(Duration::from_secs(20), read).await.ok().flatten();
+    drop(stdin);
+    let _ = child.kill().await;
+    out
+}
+
+/// How Relay reaches Claude and Codex: each CLI, the login it uses and its usage limits.
+#[tauri::command]
+pub async fn agent_connections(agent: Ag<'_>) -> Result<Vec<AgentConnection>> {
+    let agent = agent.inner().clone();
+    let reader = agent.clone();
+    let codex = tauri::async_runtime::spawn_blocking(move || reader.codex_connection());
+
+    let cli = agent_cli_status().await;
+    let mut claude = AgentConnection {
+        provider: Provider::Claude,
+        version: cli.version.map(|v| v.trim_end_matches("(Claude Code)").trim().to_string()),
+        path: cli.path.clone(),
+        signed_in: false,
+        account: None,
+        plan: None,
+        usage: agent.claude_usage.lock().unwrap().clone(),
+        error: cli.error,
+    };
+    if let Some(path) = cli.path {
+        let mut cmd = tokio::process::Command::new(&path);
+        cmd.args(["auth", "status"]).stdin(Stdio::null()).kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        // It prints JSON either way; signed out, it exits with an error.
+        match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
+            Ok(Ok(out)) => match serde_json::from_slice::<Value>(&out.stdout) {
+                Ok(v) => (claude.signed_in, claude.account, claude.plan) = claude::auth_of(&v),
+                Err(_) => claude.error = Some("Claude Code didn't answer `claude auth status`.".into()),
+            },
+            _ => claude.error = Some("Claude Code didn't answer `claude auth status`.".into()),
+        }
+        if claude.signed_in {
+            if let Some(windows) = read_claude_usage(&path).await {
+                let usage = Usage { windows, at: now_ms() };
+                if let Ok(json) = serde_json::to_vec(&usage) {
+                    let _ = std::fs::write(&agent.usage_file, json);
+                }
+                *agent.claude_usage.lock().unwrap() = Some(usage.clone());
+                claude.usage = Some(usage);
+            }
+        }
+    }
+    let codex = codex.await.map_err(|e| msg(e.to_string()))?;
+    Ok(vec![claude, codex])
+}
+
+/// The models Codex offers you, with each one's effort steps. Empty without Codex.
+#[tauri::command]
+pub async fn agent_codex_models(agent: Ag<'_>) -> Result<Vec<codex::Model>> {
+    let agent = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || agent.codex_read(|r| r.models()).unwrap_or(Ok(vec![])))
+        .await
+        .map_err(|e| msg(e.to_string()))?
 }
 
 #[tauri::command]
@@ -976,16 +1616,24 @@ pub async fn agent_items(agent: Ag<'_>, session_id: String) -> Result<Vec<Item>>
 }
 
 #[tauri::command]
-pub fn agent_send(agent: Ag<'_>, session_id: String, text: String, model: Option<String>, effort: Option<String>) -> Result<()> {
-    agent.inner().send(&session_id, &text, model, effort)
+pub fn agent_send(agent: Ag<'_>, session_id: String, text: String, images: Option<Vec<String>>, model: Option<String>, effort: Option<String>) -> Result<()> {
+    agent.inner().send_with_images(&session_id, &text, &images.unwrap_or_default(), model, effort)
 }
 
 #[tauri::command]
 pub fn agent_stop(agent: Ag<'_>, session_id: String) -> Result<()> {
     let Some(live) = agent.live_for(&session_id) else { return Ok(()) };
     if live.running.load(Ordering::SeqCst) {
-        live.adapter.lock().unwrap().interrupted();
-        agent.write(&live, claude::interrupt(&new_id()))?;
+        let line = match &mut *live.adapter.lock().unwrap() {
+            Driver::Claude(a) => {
+                a.interrupted();
+                Some(claude::interrupt(&new_id()))
+            }
+            Driver::Codex(a) => a.interrupt(),
+        };
+        if let Some(line) = line {
+            agent.write(&live, line)?;
+        }
     }
     Ok(())
 }
@@ -998,6 +1646,9 @@ pub fn agent_answer(agent: Ag<'_>, session_id: String, request_id: String, answe
 
 #[tauri::command]
 pub fn agent_set_mode(agent: Ag<'_>, session_id: String, mode: Mode, plan: bool) -> Result<Session> {
+    // A Claude app (or Codex app) session isn't in Relay's database until it's used here: picking
+    // its mode brings it in, as sending does. Without this the mode couldn't be set on one.
+    agent.adopt(&session_id)?;
     let s = agent.db(|c| {
         let mut s = store::session(c, &session_id)?;
         s.mode = mode;
@@ -1005,11 +1656,28 @@ pub fn agent_set_mode(agent: Ag<'_>, session_id: String, mode: Mode, plan: bool)
         store::save_session(c, &s)?;
         Ok(s)
     })?;
-    if let Some(live) = agent.live_for(&session_id) {
+    // Codex takes the mode as its process starts: the next message restarts an idle one.
+    if let Some(live) = agent.live_for(&session_id).filter(|_| s.provider == Provider::Claude) {
         agent.write(&live, claude::set_mode(&new_id(), mode, plan))?;
     }
     agent.emit_session(&session_id);
     Ok(agent.view(s))
+}
+
+/// The Claude app's "Allow bypass permissions mode": Bypass permissions is offered only while it's on.
+#[tauri::command]
+pub fn agent_bypass_allowed() -> bool {
+    claude::bypass_allowed()
+}
+
+/// Turns the Claude app's "Allow bypass permissions mode" on or off from Relay's settings.
+#[tauri::command]
+pub fn agent_set_bypass_allowed(on: bool) -> Result<bool> {
+    let changed = claude::set_bypass_allowed(on).map_err(|e| msg(format!("Couldn't change the Claude app's setting: {e}")))?;
+    if changed == 0 {
+        return Err(msg("Couldn't find the Claude app's settings. Is the Claude app installed and signed in?"));
+    }
+    Ok(claude::bypass_allowed())
 }
 
 #[tauri::command]
@@ -1051,7 +1719,61 @@ pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<b
         }
         s.hidden = true;
         store::save_session(c, &s)
-    })
+    })?;
+    // An imported Codex chat is archived in Codex too. The Claude app has no way to be told.
+    if !forever.unwrap_or(false) {
+        if let Some(Err(e)) = agent.codex_archive(&session_id, true) {
+            return Err(msg(format!("Archived in Relay, but Codex didn't archive it: {e}")));
+        }
+    }
+    Ok(())
+}
+
+/// Sessions you archived in Relay, most recent first, in folders still on the list and with a
+/// title: the Archived menu above Settings, where each can be restored.
+#[tauri::command]
+pub fn agent_archived_sessions(agent: Ag<'_>) -> Result<Vec<Session>> {
+    let listed: HashSet<String> = agent.discover_projects()?.into_iter().map(|p| p.id).collect();
+    let mut out: Vec<Session> = agent
+        .db(store::sessions)?
+        .into_iter()
+        .filter(|s| s.hidden && listed.contains(&s.project_id))
+        .map(|s| agent.view(s))
+        // Untitled ones are Claude Code's background and CLI runs an older Relay listed, archived
+        // in bulk: nothing you'd bring back. They stay hidden, not deleted.
+        .filter(|s| !s.title.trim().is_empty())
+        .collect();
+    out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    Ok(out)
+}
+
+/// Brings an archived session back into Relay's list, with its history.
+#[tauri::command]
+pub fn agent_restore_session(agent: Ag<'_>, session_id: String) -> Result<()> {
+    agent.db(|c| {
+        let mut s = store::session(c, &session_id)?;
+        s.hidden = false;
+        store::save_session(c, &s)
+    })?;
+    agent.emit_session(&session_id);
+    if let Some(Err(e)) = agent.codex_archive(&session_id, false) {
+        return Err(msg(format!("Restored in Relay, but Codex didn't unarchive it: {e}")));
+    }
+    Ok(())
+}
+
+/// Chats in the Claude app and Codex you could import into Relay, newest first.
+#[tauri::command]
+pub async fn agent_importable(agent: Ag<'_>) -> Result<Vec<Importable>> {
+    let agent = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || agent.importable()).await.map_err(|e| msg(e.to_string()))?
+}
+
+/// Imports one of them as a Relay session, in its own folder.
+#[tauri::command]
+pub async fn agent_import(agent: Ag<'_>, session_id: String) -> Result<Session> {
+    let agent = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || agent.import(&session_id)).await.map_err(|e| msg(e.to_string()))?
 }
 
 /// Tests that use Claude Code's folder take turns: one points CLAUDE_CONFIG_DIR elsewhere, and the
@@ -1082,6 +1804,38 @@ mod tests {
         }).collect::<Vec<_>>().join("\n")
     }
 
+    /// Moving to folders you add: once, the listed folders with no session in 30 days go; the
+    /// rest stay, and nothing is pruned again after that.
+    #[test]
+    fn prunes_folders_unused_for_30_days_once() {
+        let data = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(Box::new(|_, _| {}), data.path()).unwrap();
+        agent.desktop_dirs = vec![];
+        agent.codex.lock().unwrap().enabled = false;
+        let day = 24 * 60 * 60 * 1000;
+        let listed = |name: &str, used: i64| {
+            let p = Project { id: new_id(), name: name.into(), path: format!("/work/{name}"), created_at: 0 };
+            agent.db(|c| store::insert_project(c, &p).and_then(|_| store::list_project(c, &p.id))).unwrap();
+            let s = Session {
+                id: new_id(), project_id: p.id.clone(), title: "t".into(), mode: Mode::Supervised, plan: false,
+                started: true, model: None, effort: None, created_at: used, updated_at: used, live: false, running: false, waiting: 0, busy_elsewhere: false,
+                from_claude: false, renamed: false, hidden: false, external: false, origin: None, provider: Provider::Claude, thread_id: None,
+            };
+            agent.db(|c| store::save_session(c, &s)).unwrap();
+            p
+        };
+        let fresh = listed("fresh", claude::now() - 2 * day);
+        listed("stale", claude::now() - 40 * day);
+        let names = |a: &Agent| a.discover_projects().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(&agent), ["fresh"]);
+        // Later, an old folder you add yourself stays.
+        listed("added later", claude::now() - 90 * day);
+        assert_eq!(names(&agent), ["added later", "fresh"]);
+        assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == fresh.id));
+        // The clean slate: the sessions from before went, the one saved since stays.
+        assert_eq!(agent.db(store::sessions).unwrap().len(), 1);
+    }
+
     /// History comes from Claude Code's file, with Relay's extras on top, and the watcher notices
     /// when the file changes elsewhere. No CLI needed.
     #[test]
@@ -1096,7 +1850,8 @@ mod tests {
         let mut agent = Agent::new(Box::new(move |e, v| log.lock().unwrap().push((e.into(), v))), data.path()).unwrap();
         agent.desktop_dirs = vec![desktop.path().to_path_buf()];
         let agent = Arc::new(agent);
-        let work = tempfile::tempdir().unwrap();
+        // Outside the temp folder, which the import list leaves out.
+        let work = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
         let cwd = work.path().display().to_string();
 
         let dir = claude::projects_dir().unwrap().join(claude::project_slug(&cwd));
@@ -1119,32 +1874,31 @@ mod tests {
         ];
         std::fs::write(&path, lines.join("\n")).unwrap();
 
-        // Only the desktop app's unarchived session's folder becomes a project, plus one you add
-        // yourself; an empty folder found earlier stays out of the list.
-        let stale = Project { id: new_id(), name: "old".into(), path: "/work/old".into(), created_at: 0 };
-        agent.db(|c| store::insert_project(c, &stale)).unwrap();
-        let projects = agent.discover_projects().unwrap();
-        assert_eq!(projects.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), [cwd.as_str()]);
-        let project = projects[0].clone();
+        // A chat in the Claude app adds no folder and isn't Relay's: it's offered to import,
+        // titled from its file. The CLI's conversation alone isn't offered.
+        assert!(agent.discover_projects().unwrap().is_empty());
+        assert!(agent.all_sessions().unwrap().is_empty());
+        let offered = agent.importable().unwrap();
+        assert_eq!(offered.iter().map(|i| (i.id.as_str(), i.title.as_str())).collect::<Vec<_>>(), [(id, "Calendar sync fix")]);
+        // Imported, its folder joins the list and it's a Relay session from the Claude app.
+        let s = agent.import(id).unwrap();
+        assert_eq!((s.title.as_str(), s.origin.as_deref()), ("Calendar sync fix", Some("Claude app")));
+        let project = agent.discover_projects().unwrap().into_iter().find(|p| p.path == cwd).unwrap();
+        assert_eq!(s.project_id, project.id);
+        assert!(agent.importable().unwrap().is_empty());
         let mine = tempfile::tempdir().unwrap();
         let added = Project { id: new_id(), name: "mine".into(), path: mine.path().display().to_string(), created_at: 0 };
-        agent.db(|c| store::insert_project(c, &added).and_then(|_| store::mark_added(c, &added.id))).unwrap();
+        agent.db(|c| store::insert_project(c, &added).and_then(|_| store::list_project(c, &added.id))).unwrap();
         assert_eq!(agent.discover_projects().unwrap().len(), 2);
 
-        // Listed from the desktop app, titled from the file; the CLI's conversation isn't.
         let listed = agent.all_sessions().unwrap();
-        assert!(listed.iter().any(|s| s.id == id && s.external && s.title == "Calendar sync fix" && s.project_id == project.id));
-        assert_eq!(listed.len(), 1, "{listed:?}");
-        // Adopted, it keeps the file's title and history.
-        agent.adopt(id).unwrap();
-        let s = agent.view(agent.db(|c| store::session(c, id)).unwrap());
-        assert_eq!((s.title.as_str(), s.origin.as_deref()), ("Calendar sync fix", Some("Claude app")));
+        assert_eq!(listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [id]);
 
         // Your answer to an approval, which the file doesn't have, shows on its tool card.
         agent.remember(&Item {
             id: "tu1".into(), session_id: id.into(), seq: 0, created_at: 0,
             body: ItemBody::Tool {
-                name: "Bash".into(), input: Value::Null, summary: String::new(), output: None, is_error: false,
+                name: "Bash".into(), input: Value::Null, summary: String::new(), output: None, is_error: false, patch: None, images: None,
                 approval: Some(Approval { request_id: "r1".into(), state: types::ApprovalState::Allowed, answers: None, message: None }),
             },
         });
@@ -1172,12 +1926,18 @@ mod tests {
         }).unwrap();
         assert!(agent.all_sessions().unwrap().iter().any(|s| s.id == id && s.title == "Mine" && !s.external));
 
-        // Archived in the desktop app, it goes from Relay too, and its folder with it.
+        // Archived in the desktop app, it stays in Relay: once imported, it's Relay's.
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(desktop.path().join("local_a.json"), record(true, id, &cwd)).unwrap();
-        assert!(!agent.all_sessions().unwrap().iter().any(|s| s.id == id));
-        assert!(!agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
+        assert!(agent.all_sessions().unwrap().iter().any(|s| s.id == id));
+        assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
+        // Removed by you, it stays off the list, however recent its chats...
+        agent.db(|c| store::remove_project(c, &project.id, 0)).unwrap();
         std::fs::write(desktop.path().join("local_a.json"), record(false, id, &cwd)).unwrap();
+        assert!(!agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
+        // ...until you add it again.
+        agent.db(|c| store::list_project(c, &project.id)).unwrap();
+        assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
 
         agent.db(|c| {
             let mut s = store::session(c, id)?;
@@ -1185,11 +1945,85 @@ mod tests {
             store::save_session(c, &s)
         }).unwrap();
         assert!(!agent.all_sessions().unwrap().iter().any(|s| s.id == id));
+        // Its last session deleted, the project is still listed.
+        assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
         std::env::remove_var("CLAUDE_CONFIG_DIR");
     }
 
     /// The session manager against the real `claude` CLI (Haiku): a reply is stored, the session
     /// resumes after its process ends, and an approval goes through.
+    /// One real Codex thread through the manager: a reply, a resume after the process ends, an
+    /// approval, then its history read back from Codex and the thread listed in its project. It
+    /// leaves one thread (in a deleted temp folder) in your Codex history: archive it there.
+    /// `cargo test agent::tests::live_codex -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_codex() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(Box::new(|_, _| {}), data.path()).unwrap();
+        agent.desktop_dirs = vec![];
+        agent.codex.lock().unwrap().enabled = true;
+        let agent = Arc::new(agent);
+        let project = Project { id: new_id(), name: "work".into(), path: work.path().display().to_string(), created_at: 0 };
+        agent.db(|c| store::insert_project(c, &project)).unwrap();
+        let s = Session {
+            id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false,
+            from_claude: false, renamed: false, hidden: false, external: false, origin: None, provider: Provider::Codex, thread_id: None,
+        };
+        agent.db(|c| store::save_session(c, &s)).unwrap();
+        let pick = || (Some("gpt-6-luna".to_string()), Some("low".to_string()));
+
+        let (m, e) = pick();
+        agent.send(&s.id, "Reply with just the word: pineapple", m, e).unwrap();
+        let after = wait_until(&agent, &s.id, "first reply", |x| !x.running);
+        let thread = agent.db(|c| store::session(c, &s.id)).unwrap().thread_id.expect("the thread's id is kept");
+        println!("thread {thread}");
+        assert!(after.started && after.live, "{after:?}");
+        assert!(texts(&agent, &s.id).to_lowercase().contains("pineapple"), "{}", texts(&agent, &s.id));
+
+        // The process ends; the next message resumes the same thread.
+        agent.shutdown();
+        wait_until(&agent, &s.id, "process to end", |x| !x.live);
+        let (m, e) = pick();
+        agent.send(&s.id, "Which word did I ask you to reply with? Reply with just that word.", m, e).unwrap();
+        wait_until(&agent, &s.id, "resumed reply", |x| !x.running);
+        let all = texts(&agent, &s.id).to_lowercase();
+        assert_eq!(all.matches("pineapple").count(), 2, "{all}");
+
+        // An approval: Manual asks before a command that writes.
+        let (m, e) = pick();
+        agent.send(&s.id, "Run this shell command exactly: echo hi > hi.txt   Then reply with just: done", m, e).unwrap();
+        wait_until(&agent, &s.id, "approval request", |x| x.waiting > 0 || !x.running);
+        let request = agent.items(&s.id).unwrap().into_iter().find_map(|i| match i.body {
+            ItemBody::Tool { approval: Some(a), .. } if a.state == types::ApprovalState::Pending => Some(a.request_id),
+            _ => None,
+        }).unwrap_or_else(|| panic!("a pending approval item: {:#?}", agent.items(&s.id).unwrap().iter().rev().take(4).collect::<Vec<_>>()));
+        agent.answer(&s.id, &request, Answer { allow: true, message: None, answers: None }).unwrap();
+        wait_until(&agent, &s.id, "turn after approval", |x| !x.running);
+        assert!(work.path().join("hi.txt").exists());
+
+        let kinds = |items: &[Item]| -> Vec<&'static str> { items.iter().map(|i| match i.body {
+            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
+            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::Changes { .. } => "changes",
+        }).collect() };
+        let live = kinds(&agent.items(&s.id).unwrap());
+        println!("live {live:?}");
+        for i in agent.items(&s.id).unwrap().iter().filter(|i| matches!(i.body, ItemBody::TurnEnd { .. })) { println!("{} {:?}", i.id, i.body); }
+        assert_eq!(live.iter().filter(|k| **k == "turnEnd").count(), 3);
+
+        // Once it ends, the history comes from Codex itself, and the thread is in its project.
+        let s = wait_until(&agent, &s.id, "idle shutdown", |x| !x.live);
+        let saved = kinds(&agent.items(&s.id).unwrap());
+        println!("saved {saved:?}");
+        assert_eq!(saved.iter().filter(|k| **k == "user").count(), 3, "{saved:?}");
+        assert!(saved.contains(&"tool"), "{saved:?}");
+        let listed = agent.all_sessions().unwrap();
+        assert!(listed.iter().any(|x| x.id == s.id && x.provider == Provider::Codex), "{listed:?}");
+        assert!(!listed.iter().any(|x| x.id == thread), "the thread shows once, as Relay's session");
+    }
+
     /// `cargo test agent::tests::live_session -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1205,8 +2039,8 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project)).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0,
-            from_claude: false, renamed: false, hidden: false, external: false, origin: None,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false,
+            from_claude: false, renamed: false, hidden: false, external: false, origin: None, provider: Provider::Claude, thread_id: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();
 
@@ -1238,7 +2072,7 @@ mod tests {
         let items = agent.items(&s.id).unwrap();
         let kinds: Vec<&str> = items.iter().map(|i| match i.body {
             ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
-            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice",
+            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::Changes { .. } => "changes",
         }).collect();
         println!("{kinds:?}");
         assert_eq!(kinds.iter().filter(|k| **k == "turnEnd").count(), 3);

@@ -3,6 +3,7 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/inter";
+@import "@fontsource/ibm-plex-mono/400.css";
 /* Smooth stacked shadows for every shadow-* utility, plus smooth-shadow-ring-* for elevated surfaces. */
 @import "./shadow-plugin.css";
 @import "streamdown/styles.css";
@@ -10,8 +11,8 @@
 
 /* Dark covers the whole app in Dark, and everything outside the frames in Mixed (the framed
    content, marked .frame, stays light there, and so do dialogs, menus and popovers: keep the
-   popup list here in step with the three .mixed rules below). The command bar (.cmdbar) is the exception: always dark. */
-@custom-variant dark (&:is(.dark *, .mixed *):not(.mixed .frame, .mixed .frame *, .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar), .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) *));
+   popup list here in step with the three .mixed rules below). The command bar is a dialog, so it follows too. */
+@custom-variant dark (&:is(.dark *, .mixed *):not(.mixed .frame, .mixed .frame *, .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]), .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) *));
 
 /* The one red for "down" and "now": Home's falling-delta badge and the calendar's current-time line. */
 :root {
@@ -111,6 +112,7 @@
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
     --color-muted-foreground: var(--muted-foreground);
+    --color-trace-foreground: var(--trace-foreground);
     --color-muted: var(--muted);
     --color-secondary-foreground: var(--secondary-foreground);
     --color-secondary: var(--secondary);
@@ -149,7 +151,7 @@
 /* Mixed theme: the framed content (main panel, email/compose/settings cards) keeps the light
    colours, and so do the popups (dialogs, sheets, popovers, menus, selects, tooltips), wherever they open. */
 .mixed .frame,
-.mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) {
+.mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) {
     color-scheme: light;
     --smooth-ring-color: rgba(0, 0, 0, 0.05);
     /* Relay's accent: the logo blue. Filled buttons, checked boxes, links and unread dots.
@@ -181,6 +183,9 @@
     --muted: oklch(0.97 0 0);
     /* The Zen browser theme's light-bar ink (my-arc): a grey with a faint blue cast. */
     --muted-foreground: hsl(240 3.5% 40%);
+    /* The Code page's step lines (ui/trace.tsx): a step dimmer than muted so they sit back from
+       the reply text; 4.8:1 on --canvas. */
+    --trace-foreground: hsl(240 3.5% 42%);
     --accent: oklch(0.97 0 0);
     --accent-foreground: oklch(0.34 0 0);
     --destructive: oklch(0.577 0.245 27.325);
@@ -298,6 +303,8 @@
     --muted: #1f1f1f;
     /* Zen's docked dark-bar grey (my-arc). */
     --muted-foreground: hsl(0 0% 60%);
+    /* Step lines, a step dimmer than muted: 5.1:1 on #111. */
+    --trace-foreground: hsl(0 0% 52%);
     --accent: #232323;
     --accent-foreground: oklch(0.96 0 0);
     --destructive: oklch(0.704 0.191 22.216);
@@ -370,12 +377,22 @@
   /* Mixed theme: text inherits body's colour already resolved to the dark theme's near-white,
      so the light frames restate it from their own (light) variables. */
   .mixed .frame,
-  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) {
+  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) {
     @apply text-foreground;
     }
   html {
     @apply font-sans font-normal;
     }
+  /* No keyboard focus ring except on text fields. Tab still moves focus; only the ring is gone.
+     The ring is box-shadow built from these variables (focus-visible:ring-*) or an outline, so
+     both are cleared; other shadows on the element stay. !important beats the unflagged utilities.
+     Text fields keep theirs: it's the "you're typing here" cue and shows on click too. */
+  :focus-visible:not(textarea, select, [contenteditable]:not([contenteditable="false"]), [data-slot="select-trigger"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="file"])) {
+    outline: none !important;
+    --tw-ring-shadow: 0 0 #0000 !important;
+    --tw-ring-offset-shadow: 0 0 #0000 !important;
+    --tw-inset-ring-shadow: 0 0 #0000 !important;
+  }
   /* Tooltips are labels only and never take the pointer. They're portalled outside their
      trigger, so catching it would end hover on whatever opened them (an email row's
      actions would hide and flicker). Radix's positioning wrapper catches the pointer too
@@ -437,7 +454,7 @@
      white icons on filled buttons) are already above the floor and stay as they are. */
   :root:not(.dark, .mixed) :is(.tabler-icon, .ph-icon),
   .mixed .frame :is(.tabler-icon, .ph-icon),
-  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) :is(.tabler-icon, .ph-icon) {
+  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) :is(.tabler-icon, .ph-icon) {
     color: oklch(from currentColor max(l, 0.5) c h);
   }
   /* Native scrollbars match the thin ScrollArea ones. */
@@ -728,19 +745,21 @@
 }
 /* The effort slider (ui/slider.tsx): the thumb and its fill glide between steps and the step
    ticks fade. The glide waits for data-ready so the thumb doesn't slide in when the menu opens.
-   The tints are the colours of the efforts above Low, walking back from Max's purple through
+   The tints are the colours of the efforts above Low, walking back from Ultra's rose and Max's purple through
    indigo and blue to teal; Low stays grey. */
 :root {
   --effort-teal: #0d9488;
   --effort-blue: #2b8ae6;
   --effort-indigo: #4a4fdc;
   --effort-purple: #8e4fd6;
+  --effort-rose: #c8407a;
 }
 .dark {
   --effort-teal: #2dd4bf;
   --effort-blue: #60a5fa;
   --effort-indigo: #818cf8;
   --effort-purple: #b78bfa;
+  --effort-rose: #f472b6;
 }
 .slider-tick {
   transition: opacity 250ms var(--ease-out-soft), background-color 250ms var(--ease-out-soft);
@@ -800,8 +819,9 @@
   color: var(--destructive);
 }
 
-/* ==== Toasts: frosted like the command bar ====
-   Same recipe as .cmdbar (80% tint plus --frost-shade of black, blur 20px, saturate 1.5, hairline border, squircle), tinted
+/* ==== Toasts: frosted glass ====
+   80% tint plus --frost-shade of black, blur 20px, saturate 1.5, hairline border, squircle (the command bar's
+   recipe before it moved to the menus' glass), tinted
    to the toast's own theme. Keyed to Sonner's data-sonner-theme, so Mixed (dark toasts over a
    light app) gets the dark glass. Unlayered with one more attribute than Sonner's injected rules,
    so these win. --normal-bg stays the solid popover colour: Sonner paints the action button's
@@ -865,9 +885,6 @@
 }
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button][data-action]:hover {
   background: var(--toast-tile-hover);
-}
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button][data-action]:focus-visible {
-  box-shadow: 0 0 0 2px var(--toast-description);
 }
 
 /* ==== Frosted glass for menus, tooltips and surfaces marked .menu-glass ====
@@ -951,6 +968,27 @@
   border-left: 1px solid var(--menu-groove);
   border-right: 1px solid var(--menu-groove-light);
 }
+/* The request dock's keys (code/items.tsx QuestionDock): an option's number, or the pencil on the
+   typing row, in a 20px chip as tall as the row's line, a faint step of the text colour on the glass
+   with the rows' 6px corner less a little. */
+.dock-key {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.dock-key > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
 
 /* ==== Chat hover cards (chat-hover-card.tsx): the Zen theme's tab cards (zia-cards.css) ====
    A fresh card pops in from the list's side with a slight overshoot; one already up slides to the next
@@ -984,14 +1022,10 @@
 }
 
 /* ==== Command bar: the Zen theme's floating URL bar (my-tweaks.css sections 8, 9, 14, 20, 21, 24) ====
-   Dark in every theme (the panel carries .dark, so these tokens are Relay's dark ones). Unlayered, so these
-   win over the Dialog's and cmdk's utility classes. */
+   The menus' frosted glass (.menu-glass, which the panel also carries: tint, blur, rim and shadow), so it
+   follows the theme as they do: light in Light and Mixed, dark in Dark. Unlayered, so these win over the
+   Dialog's and cmdk's utility classes. */
 .cmdbar {
-  /* Frosted, as Zen's open URL bar (zzz-my-arc urlbar.css: arc-urlbar-bg / -blur / -saturation) */
-  --cb-bg: color-mix(in srgb, black var(--frost-shade), color-mix(in srgb, var(--frost-dark) 80%, transparent));
-  --cb-frost: blur(20px) saturate(1.5);
-  --cb-edge: var(--border);
-  --cb-outline: rgb(0 0 0 / 45%);
   --cb-text: var(--foreground);
   --cb-text-muted: var(--muted-foreground);
   /* Translucent, not Relay's solid accent / muted: over the frosted panel a solid fill blocks the frost and stays
@@ -1007,7 +1041,7 @@
   --cb-squircle: superellipse(2.3);
 }
 /* The panel: 810px (90vw at most), centred in the window at any height (it re-centres as the
-   list's height glides); a hairline border, a dark 1px outline just outside it, and a deep shadow. */
+   list's height glides). Its surface comes from .menu-glass. */
 .cmdbar {
   display: block;
   top: 50%;
@@ -1015,17 +1049,11 @@
   width: min(810px, 90vw);
   max-width: none;
   padding: 0;
-  background-color: var(--cb-bg);
-  backdrop-filter: var(--cb-frost);
   /* above the window-wide shockwave (--z-shockwave, App.tsx), which stays above the dimmed overlay (--z-overlay), so the
      wave runs under the bar */
   z-index: var(--z-command-bar);
-  border: 1px solid var(--cb-edge);
-  outline: 1px solid var(--cb-outline);
-  outline-offset: 0;
   border-radius: var(--cb-radius);
   corner-shape: var(--cb-squircle);
-  box-shadow: 0 20px 40px rgb(0 0 0 / 50%);
   color: var(--cb-text);
   letter-spacing: 0.3px;
 }
@@ -1057,8 +1085,7 @@
     backdrop-filter: blur(0px) saturate(1);
     background-color: transparent;
     border-color: transparent;
-    outline-color: transparent;
-    box-shadow: 0 20px 40px transparent;
+    box-shadow: none;
   }
 }
 @keyframes cb-content-out {
@@ -1342,27 +1369,410 @@
 .fc-cavity[data-depth="1"] { fill: var(--anatomy-cavity-1); }
 .fc-cavity[data-depth="2"] { fill: var(--anatomy-cavity-2); }
 
-/* Tables in Claude's replies (code/markdown.tsx): one frame on the card surface, like a code
-   block, instead of Streamdown's frame-in-a-frame, with its Copy button floating on hover. */
-.reply-md [data-streamdown="table-wrapper"] {
-  position: relative;
-  gap: 0;
-  padding: 0;
+/* Tables in Claude's replies (code/markdown.tsx ReplyTable): the file diff's frame (10px card,
+   rim, border, --card), the column headings on the card like the diff's header and as tall as it,
+   with its hairline under them, and the rows a step darker. Copy floats at the headings' right
+   end on hover, where the code block has it, in the same button. The rows' colour,
+   --reply-table-body, is set on the element (markdown.tsx) so the dark variant picks the theme. */
+.reply-table {
+  overflow: hidden;
+  font-size: 0.875rem;
+}
+.reply-table-scroll {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.reply-table-scroll::-webkit-scrollbar {
+  display: none;
+}
+.reply-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.reply-table :is(thead, tbody, tr, th, td) {
   border: 0;
   background: transparent;
 }
-.reply-md [data-streamdown="table-wrapper"] > div:first-child {
+.reply-table th {
+  padding: 0.75rem 0.875rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: calc(0.875rem * 1.2);
+  text-align: start;
+  white-space: nowrap;
+}
+.reply-table th:last-child {
+  padding-right: 2.75rem;
+}
+.reply-table td {
+  padding: 0.625rem 0.875rem;
+  background: var(--reply-table-body);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  vertical-align: top;
+}
+.reply-table tbody tr + tr td {
+  border-top: 1px solid var(--border);
+}
+.reply-table-copy {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  z-index: 1;
+  /* Centred on the 40.8px headings: a 30px button. */
+  top: calc(1.275rem - 15px);
+  right: 0.5625rem;
+  z-index: 2;
   opacity: 0;
   transition: opacity 150ms;
 }
-.reply-md [data-streamdown="table-wrapper"]:is(:hover, :focus-within) > div:first-child {
+.reply-table:is(:hover, :focus-within) .reply-table-copy {
   opacity: 1;
 }
-.reply-md [data-streamdown="table-wrapper"] > div:last-child {
-  border-radius: var(--radius-lg);
+@media (pointer: coarse) {
+  .reply-table-copy {
+    opacity: 1;
+  }
+}
+
+/* File diffs (code/code-view.tsx FileDiff): aicss.dev's File Diff in Relay's tokens. Its 12px
+   corner is our 10px, its shadow our card rim and border (on the element), its greys
+   --muted-foreground, its hairlines --border, its green and red --success and --destructive.
+   Set in the bundled IBM Plex Mono, so it looks the same on every machine (chosen over SF Mono,
+   which Apple's licence keeps from being bundled). No coding ligatures, so => stays two
+   characters. 14px, a touch under the 15px line above, with the reference's proportions for
+   counts (0.96), numbers (0.88) and icon (1.2), and a little more room than it everywhere: rows
+   1.7x the text, wider number and sign columns, more padding round the header, body and code. */
+.file-diff {
+  --file-diff-text: 0.875rem;
+  --file-diff-small: calc(var(--file-diff-text) * 0.88);
+  /* A number column: the reference's 32px, or wider for numbers past two digits (a digit is
+     at most 0.62em, plus 9px padding each side). */
+  --file-diff-ln: max(calc(var(--file-diff-text) * 2.8), calc(var(--file-diff-digits, 2) * 0.62 * var(--file-diff-small) + 1.125rem));
+  overflow: hidden;
+  font-family: "IBM Plex Mono", var(--font-mono, ui-monospace, monospace);
+  font-weight: 400;
+}
+.file-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--file-diff-text);
+  line-height: 1;
+}
+.file-diff-icon {
+  width: calc(var(--file-diff-text) * 1.2);
+  height: calc(var(--file-diff-text) * 1.2);
+  flex: none;
+  color: var(--muted-foreground);
+  /* The reference's gap is 7px between icon and file, 8px elsewhere. */
+  margin-right: -0.0625rem;
+}
+.file-diff-stat {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: calc(var(--file-diff-text) * 0.96);
+}
+.file-diff-body {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.5rem 0;
+  font-size: var(--file-diff-text);
+  line-height: calc(var(--file-diff-text) * 1.7);
+  scrollbar-width: none;
+}
+.file-diff-body::-webkit-scrollbar {
+  display: none;
+}
+.file-diff-lines {
+  position: relative;
+  width: max-content;
+  min-width: 100%;
+}
+/* The gutter's divider, at the edge of the two number columns: each row's new-number cell's right
+   border, so it lines up row to row and stops at an openable gap. A border, not a 1px filled box:
+   borders snap to whole device pixels, so it's as thin as every other line (the box blurred
+   across two pixels at 165% scaling and looked thicker). */
+.file-diff[data-numbered] .file-diff-ln[data-side="new"] {
+  border-right: 1px solid var(--border);
+}
+.file-diff-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(var(--file-diff-text) * 1.7) 1fr;
+  align-items: stretch;
+}
+.file-diff[data-numbered] .file-diff-row {
+  grid-template-columns: var(--file-diff-ln) var(--file-diff-ln) calc(var(--file-diff-text) * 1.7) 1fr;
+}
+.file-diff-ln,
+.file-diff-sign {
+  user-select: none;
+  color: var(--muted-foreground);
+  font-size: var(--file-diff-small);
+}
+.file-diff-ln {
+  white-space: nowrap;
+  text-align: right;
+  padding: 0 0.5625rem;
+}
+.file-diff-sign {
+  text-align: center;
+}
+.file-diff-row code {
+  /* Tailwind's base gives code its own font; here it's the block's. */
+  font-family: inherit;
+  white-space: pre;
+  padding: 0 1rem 0 0.75rem;
+  color: var(--muted-foreground);
+}
+.file-diff-row:is([data-type="add"], [data-type="del"]) code {
+  color: var(--foreground);
+}
+/* Unchanged lines: plain code grey like the reference; keywords, strings and names keep their
+   colours. Plain code is the light theme's text colour (github-light #24292E). */
+.file-diff-row[data-type="ctx"] code [style*="#24292E" i] {
+  color: var(--muted-foreground);
+}
+/* The left bar: solid green for added lines, a red hatch for removed ones. */
+.file-diff-row:is([data-type="add"], [data-type="del"])::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+}
+.file-diff-row[data-type="add"] {
+  background: color-mix(in oklab, var(--success) 10%, transparent);
+}
+.file-diff-row[data-type="add"]::before {
+  background: var(--success);
+}
+.file-diff-row[data-type="add"] :is(.file-diff-sign, [data-side="new"]) {
+  color: var(--success);
+}
+.file-diff-row[data-type="del"] {
+  background: color-mix(in oklab, var(--destructive) 10%, transparent);
+}
+.file-diff-row[data-type="del"]::before {
+  background: repeating-linear-gradient(45deg, var(--destructive) 0 1.5px, transparent 1.5px 3px);
+}
+.file-diff-row[data-type="del"] :is(.file-diff-sign, [data-side="old"]) {
+  color: var(--destructive);
+}
+/* Between hunks: a quiet row with a dotted mark in the gutter. */
+.file-diff-row[data-type="gap"] {
+  background: var(--muted);
+}
+/* An openable gap (FileDiff onGap): a ghost Button the row's width (code-view.tsx), its text the
+   file header's size. A line of its own: the gutter divider's line above and below it, full width.
+   Not above the first row (the file's header has its line) or below the last (the next file's). */
+.file-diff-gap {
+  border-block: 1px solid var(--border);
+}
+.file-diff-gap:first-child {
+  border-top-color: transparent;
+}
+.file-diff-gap:last-child {
+  border-bottom-color: transparent;
+}
+/* No space above the first line or below the last, for diffs right under a file's header. */
+.file-diff-flush .file-diff-body {
+  padding: 0;
+}
+.dark .file-diff-row[data-type="add"] {
+  background: color-mix(in oklab, var(--success) 15%, transparent);
+}
+.dark .file-diff-row[data-type="del"] {
+  background: color-mix(in oklab, var(--destructive) 15%, transparent);
+}
+
+/* Code under a header (code-view.tsx CodeSection): fenced code in a reply, and a tool's command,
+   input and output. The diff's header with Copy in place of +N −M, no number or sign columns, the
+   code lined up with the header's icon and in its full colours. It scrolls past its max-height
+   (set on the element); wrapped, long lines break instead of scrolling. A failed tool's output
+   has a red header. */
+.file-diff-title {
+  color: var(--foreground);
+}
+.file-diff[data-error] :is(.file-diff-icon, .file-diff-title) {
+  color: var(--destructive);
+}
+.file-diff[data-wrap] .file-diff-lines {
+  width: auto;
+}
+.file-diff[data-wrap] .file-diff-row code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-diff[data-plain] .file-diff-row {
+  grid-template-columns: 1fr;
+}
+.file-diff[data-plain] .file-diff-row code {
+  padding: 0 0.875rem;
+  color: var(--foreground);
+}
+/* A shell command (CodeSection `prompt`): a muted $ before the first line, every line indented past
+   it so wrapped and later lines hang under the command, not the prompt. Not part of a copy. */
+.file-diff[data-prompt] .file-diff-row code {
+  padding-left: calc(0.875rem + 2ch);
+}
+.file-diff[data-prompt] .file-diff-row:first-child::after {
+  content: "$";
+  position: absolute;
+  top: 0;
+  left: 0.875rem;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+.file-diff[data-plain] .file-diff-body {
+  overflow-y: auto;
+}
+/* A 24px button in a header whose line is 16.8px: negative margins keep the header the diff's
+   height, and the icon's edge on the header's padding. */
+.file-diff-copy {
+  flex: none;
+  margin: -0.5rem -0.3125rem -0.5rem auto;
+}
+
+/* Without a header (output alone in a group's row): Copy floats over the code's top right on
+   hover, on the card so code under it stays hidden, its icon on the header's padding line. */
+.file-diff:has(> .file-diff-copy-float) {
+  position: relative;
+}
+.file-diff-copy-float {
+  position: absolute;
+  top: 0.3125rem;
+  right: 0.5625rem;
+  z-index: 2;
   background: var(--card);
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.file-diff:is(:hover, :focus-within) > .file-diff-copy-float {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  .file-diff-copy-float {
+    opacity: 1;
+  }
+}
+
+/* A line of text in a tool's panel (items.tsx PanelRow): what happened to a refused step, and a
+   question with your answer. The diff header's padding, icon and gap, in the reply's font at
+   14px: the lead in the step lines' grey, the rest in the text colour. */
+.panel-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  font-size: 0.875rem;
+  line-height: 1.2rem;
+  color: var(--trace-foreground);
+}
+.panel-row > svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: none;
+  margin-top: 0.075rem;
+  margin-right: -0.0625rem;
+  color: var(--muted-foreground);
+}
+.panel-row strong {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+/* One rhythm in a reply, the same 12px as between the conversation's entries: every block
+   (paragraph, list, quote, table, code, rule) 12px apart, a heading 20px below what's above
+   it and 8px above its text. Streamdown's own margins were 8 to 24px, block by block. */
+.reply-md > * {
+  margin-block: 0;
+}
+.reply-md > * + * {
+  margin-top: 12px;
+}
+.reply-md > * + :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 20px;
+}
+.reply-md > :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 8px;
+}
+
+/* Quotes: upright text, and in place of Streamdown's square 4px border a 3px bar with round
+   ends, 10px from the text. */
+.reply-md blockquote {
+  position: relative;
+  border: 0;
+  padding-left: 13px;
+  font-style: normal;
+}
+.reply-md blockquote::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--muted-foreground) 30%, transparent);
+}
+
+/* The Code page's live line: three dots in the accent, brightening in turn (items.tsx, WorkingDots). */
+.working-dots > span {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--primary);
+  animation: working-dot 1.2s ease-in-out infinite;
+}
+.working-dots > span:nth-child(2) { animation-delay: 0.15s; }
+.working-dots > span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes working-dot {
+  0%, 60%, 100% { opacity: 0.35; }
+  30% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .working-dots > span { animation: none; opacity: 0.8; }
+}
+
+/*
+ * A Trace line opening and closing (ui/trace.tsx). It grows to its live height (height: auto,
+ * allowed by interpolate-size) rather than to the height Radix measures as it starts: when the
+ * content settled shorter than that measure, the text below overshot and snapped back up at the end.
+ */
+@keyframes trace-open {
+  from { height: 0; }
+  to { height: auto; }
+}
+@keyframes trace-close {
+  from { height: auto; }
+  to { height: 0; }
+}
+.trace-collapsible-content {
+  interpolate-size: allow-keywords;
+}
+.trace-collapsible-content[data-state="open"] {
+  animation: trace-open 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.trace-collapsible-content[data-state="closed"] {
+  animation: trace-close 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* While a side panel slides beside a Code conversation, messages out of view skip layout, so the
+   conversation's width changing each frame only wraps what you can see. Off again once it stops:
+   the rest then wraps once to the new width. Each skipped message holds the height it last had,
+   which the browser records only while `contain-intrinsic-size: auto` is set, hence always on
+   (it does nothing else): set with the skipping, nothing was recorded yet, every message out of
+   view took the 120px fallback and the conversation jumped. */
+.chat-items > * {
+  contain-intrinsic-size: auto 120px;
+}
+[data-sliding] .chat-items > * {
+  content-visibility: auto;
 }

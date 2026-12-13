@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { recheckCli, refresh, selectSession, startAgent, useAgent } from "@/agent/store";
 import { Conversation } from "./conversation";
+import { NewSessionPage } from "./new-session";
 
 /** Shown when the Claude Code CLI can't be found. */
 function Setup({ error }: { error: string | null }) {
@@ -33,7 +34,7 @@ function Setup({ error }: { error: string | null }) {
   );
 }
 
-export function CodePage() {
+export function CodePage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const agent = useAgent();
   // The list again each time the page opens: new conversations may have started in the Claude app.
   useEffect(() => {
@@ -44,8 +45,8 @@ export function CodePage() {
   // Opens the most recent session when none is picked (first visit, or the open one was removed).
   const selected = agent.sessions.find((s) => s.id === agent.selectedId) ?? null;
   useEffect(() => {
-    if (!selected && agent.sessions.length) selectSession(agent.sessions[0].id);
-  }, [selected, agent.sessions]);
+    if (!selected && !agent.composing && agent.sessions.length) selectSession(agent.sessions[0].id);
+  }, [selected, agent.composing, agent.sessions]);
 
   const project = selected ? agent.projects.find((p) => p.id === selected.projectId) : undefined;
 
@@ -69,8 +70,10 @@ export function CodePage() {
         <Setup error={agent.cli.error} />
       ) : (
         <section className="min-h-0 min-w-0 flex-1">
-          {selected ? (
-            <Conversation key={selected.id} session={selected} project={project} />
+          {agent.composing || (!selected && agent.projects.length > 0) ? (
+            <NewSessionPage onOpenSettings={onOpenSettings} />
+          ) : selected ? (
+            <Conversation key={selected.id} session={selected} project={project} onOpenSettings={onOpenSettings} />
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
               {agent.projects.length ? "Pick a session in the sidebar, or start one with +." : "Start a session in the Claude app and its project shows in the sidebar."}

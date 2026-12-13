@@ -16,12 +16,38 @@ pub struct Project {
     pub created_at: i64,
 }
 
+/// Which agent runs a session. Fixed for the session's life: no switching or handoffs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Provider {
+    /// Claude Code (`claude`), with your Claude login.
+    #[default]
+    Claude,
+    /// Codex (`codex app-server`), with your ChatGPT login.
+    Codex,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Codex => "codex",
+        }
+    }
+
+    pub fn parse(s: &str) -> Provider {
+        if s == "codex" { Provider::Codex } else { Provider::Claude }
+    }
+}
+
 /// How much Claude may do without asking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
-    /// Asks before commands and file edits.
+    /// Asks before commands and file edits ("Manual" in the menu, as in the Claude app).
     Supervised,
+    /// Claude Code decides what needs asking (the CLI's `auto` mode).
+    Auto,
     /// Edits files without asking; still asks before other actions.
     AcceptEdits,
     /// Never asks.
@@ -32,6 +58,7 @@ impl Mode {
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Supervised => "supervised",
+            Mode::Auto => "auto",
             Mode::AcceptEdits => "acceptEdits",
             Mode::FullAccess => "fullAccess",
         }
@@ -39,6 +66,7 @@ impl Mode {
 
     pub fn parse(s: &str) -> Mode {
         match s {
+            "auto" => Mode::Auto,
             "acceptEdits" => Mode::AcceptEdits,
             "fullAccess" => Mode::FullAccess,
             _ => Mode::Supervised,
@@ -71,6 +99,10 @@ pub struct Session {
     pub running: bool,
     /// Not stored: approvals, questions or plans waiting for an answer.
     pub waiting: usize,
+    /// Not stored: Claude is mid-turn in this conversation in another app (the Claude app or the
+    /// CLI), as read from the file it saves: its last message isn't a finished reply, and the file
+    /// changed in the last few minutes. Relay can only watch that turn, not stop or answer it.
+    pub busy_elsewhere: bool,
     /// Started outside Relay (the Claude app or the CLI). Its history is read from the file Claude
     /// Code saved, which also has anything said in it since, in either app.
     pub from_claude: bool,
@@ -85,6 +117,12 @@ pub struct Session {
     pub external: bool,
     /// Not stored: "Claude app" or "Claude Code", for one started outside Relay.
     pub origin: Option<String>,
+    pub provider: Provider,
+    /// Codex's own id for the thread, once it has one. A Codex thread found outside Relay keeps it
+    /// as the session id too; one started in Relay gets it from `thread/start`. Claude sessions use
+    /// the session id itself.
+    #[serde(skip)]
+    pub thread_id: Option<String>,
 }
 
 /// An entry in a conversation, in order of `seq`. Not stored: read from Claude Code's file, or from
@@ -107,7 +145,12 @@ pub struct Item {
 pub enum ItemBody {
     /// What you sent.
     #[serde(rename_all = "camelCase")]
-    User { text: String },
+    User {
+        text: String,
+        /// Pictures attached to it (in the Claude app), as data URLs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<String>>,
+    },
     /// Claude's reply text, as Markdown. `streaming` while it's still arriving.
     #[serde(rename_all = "camelCase")]
     Text { text: String, streaming: bool },
@@ -122,6 +165,13 @@ pub enum ItemBody {
         output: Option<String>,
         is_error: bool,
         approval: Option<Approval>,
+        /// A file change's hunks with real line numbers (Claude Code's `structuredPatch`: oldStart,
+        /// newStart, and lines starting " ", "+" or "-"), once the edit has run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch: Option<Value>,
+        /// Pictures the tool sent back (a screenshot), as data URLs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<String>>,
     },
     /// The end of a turn.
     #[serde(rename_all = "camelCase")]
@@ -131,6 +181,9 @@ pub enum ItemBody {
         duration_ms: i64,
         detail: Option<String>,
     },
+    /// The files a turn changed, read from git when it ended (see git::snapshot): what the
+    /// changed-files card shows. Only for turns run in Relay inside a git repository.
+    Changes { files: Vec<super::git::FileChange> },
     /// Something Relay itself has to say (Claude stopped unexpectedly, a session resumed).
     #[serde(rename_all = "camelCase")]
     Notice { text: String, error: bool },
@@ -186,4 +239,75 @@ pub struct CliStatus {
     pub path: Option<String>,
     pub version: Option<String>,
     pub error: Option<String>,
+}
+
+/// How Relay reaches one agent, for Settings: the CLI, the login it uses, and its usage limits.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentConnection {
+    pub provider: Provider,
+    /// Where the CLI is, and what it says its version is.
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub signed_in: bool,
+    /// The login's email and plan ("Pro", "Plus"), as the CLI reports them.
+    pub account: Option<String>,
+    pub plan: Option<String>,
+    pub usage: Option<Usage>,
+    /// Why something above couldn't be read.
+    pub error: Option<String>,
+}
+
+/// Usage limits at one moment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub windows: Vec<UsageWindow>,
+    /// When it was read (ms). Both are asked when Settings opens; Claude replies also update its copy.
+    pub at: i64,
+}
+
+/// One limit: how much of it is used and when it starts over.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWindow {
+    /// "5-hour limit", "Weekly limit", or one model's own weekly limit.
+    pub label: String,
+    /// 0–100.
+    pub used: f64,
+    /// When it resets (ms), if known.
+    pub resets_at: Option<i64>,
+    /// The window's length in minutes (300, 10080), to order the windows.
+    #[serde(skip)]
+    pub minutes: i64,
+}
+
+impl UsageWindow {
+    /// A window `minutes` long; `model` names one model's own limit. `resets` is in seconds.
+    pub fn new(minutes: i64, model: Option<&str>, used: f64, resets: Option<i64>) -> Self {
+        let span = match minutes {
+            300 => "5-hour limit".to_string(),
+            10080 => "Weekly limit".to_string(),
+            m if m % 1440 == 0 => format!("{}-day limit", m / 1440),
+            m if m % 60 == 0 => format!("{}-hour limit", m / 60),
+            m => format!("{m}-minute limit"),
+        };
+        let label = match model {
+            Some(m) => format!("{span} ({m})"),
+            None => span,
+        };
+        Self { label, used: used.clamp(0.0, 100.0), resets_at: resets.map(|s| s * 1000), minutes }
+    }
+}
+
+/// A plan's name as its service shows it: "plus" → "Plus", "edu_pro" → "Edu Pro".
+pub fn plan_name(plan: &str) -> String {
+    plan.split(['_', ' '])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }

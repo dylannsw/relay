@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::types::{Mode, Project, Session};
+use super::types::{Item, ItemBody, Mode, Project, Provider, Session};
 use crate::error::Result;
 
 const SCHEMA: &str = r#"
@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     renamed    INTEGER NOT NULL DEFAULT 0,
     hidden     INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS turn_changes (
+    id         TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    files      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turn_changes_by_session ON turn_changes(session_id, created_at);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions(project_id, updated_at DESC);
 "#;
 
@@ -39,17 +46,28 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
     // Columns added since the first agent.db.
+    // Which agent runs it, and Codex's id for its thread.
+    for (column, kind) in [("provider", "TEXT NOT NULL DEFAULT 'claude'"), ("thread_id", "TEXT")] {
+        let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1")?.exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} {kind};"))?;
+        }
+    }
     for column in ["from_claude", "renamed", "hidden"] {
         let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1")?.exists([column])?;
         if !has {
             conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
         }
     }
-    // Projects you added yourself, which show even with no sessions. The ones found from the Claude
-    // app show only while they have one.
-    let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'added'")?.exists([])?;
-    if !has {
-        conn.execute_batch("ALTER TABLE projects ADD COLUMN added INTEGER NOT NULL DEFAULT 0;")?;
+    // `added`: the project is in Relay's list, which it stays in once a session has run there or
+    // you added it, even with no sessions left. (It first meant "added by you", the only projects
+    // kept then; rows found from the Claude app before join the list when a session shows up.)
+    // `removed_at`: when you removed it from the list. It comes back only with a newer session.
+    for (column, kind) in [("added", "INTEGER NOT NULL DEFAULT 0"), ("removed_at", "INTEGER")] {
+        let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = ?1")?.exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {column} {kind};"))?;
+        }
     }
     // Relay's own copy of each conversation, from before history was read from Claude Code's files.
     conn.execute_batch("DROP TABLE IF EXISTS items;")?;
@@ -86,21 +104,44 @@ pub fn insert_project(conn: &Connection, p: &Project) -> Result<()> {
     Ok(())
 }
 
-/// Marks a project as one you added yourself.
-pub fn mark_added(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("UPDATE projects SET added = 1 WHERE id = ?1", [id])?;
+/// Puts a project in Relay's list (again, if you had removed it).
+pub fn list_project(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE projects SET added = 1, removed_at = NULL WHERE id = ?1", [id])?;
     Ok(())
 }
 
-/// The projects you added yourself.
-pub fn added_projects(conn: &Connection) -> Result<std::collections::HashSet<String>> {
-    let mut stmt = conn.prepare("SELECT id FROM projects WHERE added = 1")?;
-    let rows = stmt.query_map([], |r| r.get(0))?;
+/// Takes a project off the list, keeping its row (and its sessions' settings), so a scan doesn't
+/// find it again from sessions you already had.
+pub fn remove_project(conn: &Connection, id: &str, at: i64) -> Result<()> {
+    conn.execute("UPDATE projects SET removed_at = ?2 WHERE id = ?1", params![id, at])?;
+    Ok(())
+}
+
+/// Each project's place in the list: (listed, removed at).
+pub fn project_states(conn: &Connection) -> Result<std::collections::HashMap<String, (bool, Option<i64>)>> {
+    let mut stmt = conn.prepare("SELECT id, added, removed_at FROM projects")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, bool>(1)?, r.get::<_, Option<i64>>(2)?))))?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-pub fn delete_project(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+/// Whether the one-time move to folders you add (dropping those unused for 30 days) has run.
+pub fn pruned_projects(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 1)
+}
+
+pub fn mark_pruned_projects(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA user_version = 1;")?;
+    Ok(())
+}
+
+/// Once (version 2): forgets every session Relay had, its own and the Claude app's it listed or
+/// hid, so Relay starts from only what's started or imported after. The conversations themselves
+/// are Claude Code's and Codex's files, untouched.
+pub fn clear_sessions_once(conn: &Connection) -> Result<()> {
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 2 {
+        return Ok(());
+    }
+    conn.execute_batch("DELETE FROM sessions; DELETE FROM turn_changes; PRAGMA user_version = 2;")?;
     Ok(())
 }
 
@@ -119,15 +160,17 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         from_claude: r.get(9)?,
         renamed: r.get(10)?,
         hidden: r.get(11)?,
+        provider: Provider::parse(&r.get::<_, String>(12)?),
+        thread_id: r.get(13)?,
         live: false,
         running: false,
-        waiting: 0,
+        waiting: 0, busy_elsewhere: false,
         external: false,
         origin: None,
     })
 }
 
-const SESSION_COLS: &str = "id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden";
+const SESSION_COLS: &str = "id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden, provider, thread_id";
 
 pub fn sessions(conn: &Connection) -> Result<Vec<Session>> {
     let mut stmt = conn.prepare(&format!("SELECT {SESSION_COLS} FROM sessions ORDER BY updated_at DESC"))?;
@@ -141,19 +184,43 @@ pub fn session(conn: &Connection, id: &str) -> Result<Session> {
 
 pub fn save_session(conn: &Connection, s: &Session) -> Result<()> {
     conn.execute(
-        "INSERT INTO sessions (id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO sessions (id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden, provider, thread_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(id) DO UPDATE SET title = ?3, mode = ?4, plan = ?5, started = ?6, model = ?7, updated_at = ?9,
-           renamed = ?11, hidden = ?12",
+           renamed = ?11, hidden = ?12, provider = ?13, thread_id = ?14",
         params![
             s.id, s.project_id, s.title, s.mode.as_str(), s.plan, s.started, s.model, s.created_at, s.updated_at, s.from_claude,
-            s.renamed, s.hidden
+            s.renamed, s.hidden, s.provider.as_str(), s.thread_id
         ],
     )?;
     Ok(())
 }
 
 pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM turn_changes WHERE session_id = ?1", [id])?;
     conn.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
     Ok(())
+}
+
+/// A turn's changed files (an `ItemBody::Changes` item), kept because Claude Code's file doesn't
+/// have them.
+pub fn save_changes(conn: &Connection, item: &Item) -> Result<()> {
+    let ItemBody::Changes { files } = &item.body else { return Ok(()) };
+    conn.execute(
+        "INSERT OR REPLACE INTO turn_changes (id, session_id, created_at, files) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![item.id, item.session_id, item.created_at, serde_json::to_string(files).unwrap_or_default()],
+    )?;
+    Ok(())
+}
+
+pub fn changes(conn: &Connection, session_id: &str) -> Result<Vec<Item>> {
+    let mut st = conn.prepare("SELECT id, created_at, files FROM turn_changes WHERE session_id = ?1 ORDER BY created_at")?;
+    let rows = st.query_map([session_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+    Ok(rows
+        .filter_map(|r| r.ok())
+        .filter_map(|(id, created_at, files)| {
+            let files = serde_json::from_str(&files).ok()?;
+            Some(Item { id, session_id: session_id.into(), seq: 0, created_at, body: ItemBody::Changes { files } })
+        })
+        .collect())
 }

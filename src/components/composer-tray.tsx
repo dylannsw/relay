@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode, Ref } from "react";
-import { IconArrowUp } from "@tabler/icons-react";
+import { IconArrowUp, IconPaperclip } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 
@@ -63,6 +64,16 @@ export function ComposerSubmit({ ready, busy, label, icon, onClick, ref, before 
         <span className="sr-only">{label}</span>
       </InputGroupButton>
     </InputGroupAddon>
+  );
+}
+
+/** The paperclip button that starts the options row, in the chat's box and the Code page's. */
+export function ComposerAttach({ className, ...props }: Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
+  return (
+    <Button type="button" variant="outline" size="sm" className={cn("text-muted-foreground", className)} {...props}>
+      <IconPaperclip />
+      Attach
+    </Button>
   );
 }
 

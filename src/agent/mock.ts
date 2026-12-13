@@ -2,7 +2,8 @@
 // Replies stream in word by word, and approvals, questions and plans can be answered.
 
 import type { AgentEvent } from "@/api";
-import type { AgentAnswer, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
+import type { AgentAnswer, AgentImportable, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
+import { MOCK_DIFF, MOCK_FILES } from "./mock-git";
 
 const now = Date.now();
 const min = 60_000;
@@ -14,8 +15,8 @@ const projects: AgentProject[] = [
 
 const session = (id: string, projectId: string, title: string, ago: number, extra: Partial<AgentSession> = {}): AgentSession => ({
   id, projectId, title, mode: "supervised", plan: false, started: true, model: "claude-opus-5-5", effort: "high",
-  createdAt: now - ago - 10 * min, updatedAt: now - ago, live: false, running: false, waiting: 0,
-  fromClaude: false, external: false, origin: null, ...extra,
+  createdAt: now - ago - 10 * min, updatedAt: now - ago, live: false, running: false, waiting: 0, busyElsewhere: false,
+  fromClaude: false, external: false, origin: null, provider: "claude", ...extra,
 });
 
 const sessions: AgentSession[] = [
@@ -24,7 +25,17 @@ const sessions: AgentSession[] = [
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
   session("s3", "p2", "Pick an accent colour for the sidebar", 50 * min, { live: true, waiting: 1, mode: "acceptEdits" }),
   session("s4", "p1", "Plan worktree support", 3 * 60 * min, { live: true, waiting: 1, plan: true }),
-  session("s5", "p1", "Bookmark video player controls", 26 * 60 * min, { fromClaude: true, external: true, origin: "Claude app", model: null, effort: null }),
+];
+/** Chats in the Claude app and Codex, offered by Import Chat. */
+const importable: AgentImportable[] = [
+  { id: "s5", provider: "claude", title: "Bookmark video player controls", folder: "C:\\Users\\you\\Projects\\relay", updatedAt: now - 26 * 60 * min },
+  { id: "c1", provider: "codex", title: "Speed up the Telegram sticker grid", folder: "C:\\Users\\you\\Projects\\relay", updatedAt: now - 2 * 24 * 60 * min },
+  { id: "c2", provider: "codex", title: "Shopify section schema cleanup", folder: "C:\\Users\\you\\Projects\\dontbonk-shopify-theme", updatedAt: now - 5 * 24 * 60 * min },
+];
+/** Sessions archived in Relay, for the Archived menu. */
+const archived: AgentSession[] = [
+  session("s7", "p1", "Try a denser inbox layout", 3 * 24 * 60 * min),
+  session("s8", "p2", "Port the theme to Shopify 2.0", 9 * 24 * 60 * min, { fromClaude: true, origin: "Claude app" }),
 ];
 
 let seq = 0;
@@ -35,6 +46,11 @@ const tool = (sessionId: string, name: string, input: Record<string, unknown>, s
 
 
 const ok = { requestId: "r-ok", state: "allowed", answers: null, message: null };
+
+/** A made-up screenshot: a window with a sidebar and a few lines of text. */
+const SAMPLE_SHOT = `data:image/svg+xml;utf8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#f4f4f5"/><rect width="80" height="200" fill="#18181b"/><rect x="100" y="24" width="160" height="10" rx="3" fill="#a1a1aa"/><rect x="100" y="48" width="200" height="8" rx="3" fill="#d4d4d8"/><rect x="100" y="64" width="180" height="8" rx="3" fill="#d4d4d8"/><rect x="100" y="150" width="200" height="30" rx="6" fill="#fff" stroke="#d4d4d8"/></svg>',
+)}`;
 
 /** Every element the Code page draws, for checking the restyle in one place. */
 function styleSample(): AgentItem[] {
@@ -55,9 +71,25 @@ function styleSample(): AgentItem[] {
     item(s, { kind: "text", streaming: false, text: "Adding the badge:" }),
     t("Edit", {
       file_path: "src/components/app-sidebar.tsx",
-      old_string: "<SidebarMenuButton onClick={() => go(\"chats\")}>\n  <IconMessage />\n  <span>All chats</span>\n</SidebarMenuButton>",
-      new_string: "<SidebarMenuButton onClick={() => go(\"chats\")}>\n  <IconMessage />\n  <span>All chats</span>\n  {allUnread > 0 && <SidebarMenuBadge>{allUnread}</SidebarMenuBadge>}\n</SidebarMenuButton>",
-    }, "src/components/app-sidebar.tsx", "Edited", { approval: ok }),
+      old_string: "    All chats",
+      new_string: "    <span>All chats</span>\n    {allUnread > 0 && <SidebarMenuBadge>{allUnread}</SidebarMenuBadge>}",
+    }, "src/components/app-sidebar.tsx", "Edited", {
+      approval: ok,
+      // What Claude Code sends once an edit has run: the hunk with real line numbers and context.
+      patch: [{
+        oldStart: 325, oldLines: 6, newStart: 325, newLines: 7,
+        lines: [
+          " <SidebarMenuItem>",
+          "   <SidebarMenuButton onClick={() => go(\"chats\")}>",
+          "     <IconMessage />",
+          "-    All chats",
+          "+    <span>All chats</span>",
+          "+    {allUnread > 0 && <SidebarMenuBadge>{allUnread}</SidebarMenuBadge>}",
+          "   </SidebarMenuButton>",
+          " </SidebarMenuItem>",
+        ],
+      }],
+    }),
     item(s, { kind: "text", streaming: false, text: "And a helper for the count:" }),
     t("Write", {
       file_path: "src/lib/unread.ts",
@@ -139,6 +171,9 @@ function styleSample(): AgentItem[] {
   ];
 }
 
+/** The Claude app's "Allow bypass permissions mode", off as it starts. */
+let bypassAllowed = false;
+
 const items: Record<string, AgentItem[]> = {
   s6: styleSample(),
   s1: [
@@ -148,6 +183,19 @@ const items: Record<string, AgentItem[]> = {
     tool("s1", "Read", { file_path: "src/components/app-sidebar.tsx" }, "src/components/app-sidebar.tsx", "(412 lines)"),
     tool("s1", "Edit", { file_path: "src/components/app-sidebar.tsx", old_string: "<span>All chats</span>", new_string: "<span>All chats</span>\n{allUnread > 0 && <SidebarMenuBadge>{allUnread}</SidebarMenuBadge>}" }, "src/components/app-sidebar.tsx", "Edited", { requestId: "r0", state: "allowed", answers: null, message: null }),
     tool("s1", "Bash", { command: "npm run typecheck" }, "npm run typecheck", "> relay@2.1.0 typecheck\n> tsc --noEmit\n", { requestId: "r00", state: "allowed", answers: null, message: null }),
+    item("s1", { kind: "text", streaming: false, text: "Checking it in the browser:" }),
+    // Browser steps, worded as the Claude app words them; the screenshot shows as a thumbnail.
+    tool("s1", "mcp__Claude_Browser__resize_window", { width: 1300, height: 850 }, "", "Viewport set to 1300x850 on this tab."),
+    tool("s1", "mcp__Claude_Browser__javascript_tool", { action: "javascript_exec", text: "document.title" }, "", '"Relay"\n\nTab Context:\n- Executed on tabId: seed\n- Available tabs:\n  • tabId seed: "Relay" ("http://localhost:1420/")'),
+    item("s1", { kind: "tool", name: "mcp__Claude_Browser__computer", input: { action: "screenshot" }, summary: "", output: "", isError: false, approval: null, images: [SAMPLE_SHOT] }),
+    item("s1", {
+      kind: "tool", name: "mcp__ccd_turn__wrap_up", summary: "", output: "", isError: false, approval: null,
+      input: {
+        recap: "The Chats tab shows an unread badge, and muted chats don't count. Type check passes; nothing is committed.",
+        ask: "Commit it now?",
+        actions: [{ action: "commit" }, { label: "Not yet" }],
+      },
+    }),
     item("s1", {
       kind: "text", streaming: false,
       text: "Done. **All chats** now shows a badge with the unread count:\n\n- It uses `unreadChats(tg.chats, null)`, so muted chats don't count, as in Telegram.\n- Folders already had counts, so nothing changed there.\n\n```tsx\n{allUnread > 0 && <SidebarMenuBadge>{allUnread}</SidebarMenuBadge>}\n```\n\nType check passes.",
@@ -177,6 +225,14 @@ const items: Record<string, AgentItem[]> = {
   s5: [
     item("s5", { kind: "user", text: "The video player in Bookmarks needs a floating control bar." }),
     item("s5", { kind: "text", streaming: false, text: "Added a control bar that fades in on hover, with play, scrub and mute." }),
+    // Then, still working on it in the Claude app (busyElsewhere): its own task list, and a command under way.
+    item("s5", { kind: "user", text: "Now add keyboard shortcuts for it." }),
+    tool("s5", "mcp__ccd_turn__update_plan", { items: [
+      { content: "Find the player's key handling", status: "completed" },
+      { content: "Add Space, J/K/L and M", status: "in_progress" },
+      { content: "Check it in the preview", status: "pending" },
+    ], scope: "continuation" }, "", "Plan shown (3 steps)."),
+    tool("s5", "Edit", { file_path: "src/components/bookmarks/video-player.tsx", old_string: "onKeyDown={undefined}", new_string: "onKeyDown={onKey}" }, "src/components/bookmarks/video-player.tsx", null),
   ],
   s4: [
     item("s4", { kind: "user", text: "Plan how sessions could each run in their own git worktree." }),
@@ -233,25 +289,48 @@ function stream(sessionId: string, msg: AgentItem, text: string, done: () => voi
   timers.set(sessionId, window.setTimeout(tick, wait));
 }
 
-/** Thinking that streams in and folds away, then a command that runs, then the reply. */
+/** A finished task-list call (Claude Code's TaskCreate / TaskUpdate), as the real backend sends one. */
+const taskCall = (sessionId: string, name: string, input: Record<string, unknown>, output: string) =>
+  push(sessionId, { kind: "tool", name, input, summary: "", output, isError: false, approval: null });
+let taskIds = 0;
+
+/** A task list, then thinking that streams in and folds away, a command that runs, then the reply. */
 function replyWithThinking(sessionId: string, text: string) {
   patch(sessionId, { live: true, running: true });
+  const tasks = [
+    ["Read the request", "Reading the request"],
+    ["Run the type check", "Running the type check"],
+    ["Write the reply", "Writing the reply"],
+  ].map(([subject, activeForm]) => {
+    const id = String(++taskIds);
+    taskCall(sessionId, "TaskCreate", { subject, description: subject, activeForm }, `Task #${id} created successfully: ${subject}`);
+    return id;
+  });
+  const set = (i: number, status: string) => taskCall(sessionId, "TaskUpdate", { taskId: tasks[i], status }, `Updated task #${tasks[i]} status`);
+  set(0, "in_progress");
   const started = Date.now();
   const thought = push(sessionId, { kind: "thinking", text: "", streaming: true, durationMs: null });
   const thinking =
     "This is the browser preview, so there's no Claude to send this to. I'll show what a real turn looks like instead: my thinking streams in here, then I run a command, then the reply streams in below.";
   stream(sessionId, thought, thinking, () => {
     replace(sessionId, { ...thought, streaming: false, durationMs: Date.now() - started } as AgentItem);
-    const cmd = push(sessionId, { kind: "tool", name: "Bash", input: { command: "npm run typecheck" }, summary: "npm run typecheck", output: null, isError: false, approval: null });
+    set(0, "completed");
+    set(1, "in_progress");
+    // A moment between steps, where the live line shows the task Claude is on.
     timers.set(sessionId, window.setTimeout(() => {
-      replace(sessionId, { ...cmd, output: "> tsc --noEmit\n\n\u001b[32m✓\u001b[0m No errors" } as AgentItem);
-      reply(sessionId, text);
-    }, 1800));
+      const cmd = push(sessionId, { kind: "tool", name: "Bash", input: { command: "npm run typecheck" }, summary: "npm run typecheck", output: null, isError: false, approval: null });
+      timers.set(sessionId, window.setTimeout(() => {
+        replace(sessionId, { ...cmd, output: "> tsc --noEmit\n\n\u001b[32m✓\u001b[0m No errors" } as AgentItem);
+        set(1, "completed");
+        set(2, "in_progress");
+        reply(sessionId, text, () => set(2, "completed"));
+      }, 1800));
+    }, 1500));
   }, 400);
 }
 
 /** Streams `text` in as a reply, then ends the turn. */
-function reply(sessionId: string, text: string) {
+function reply(sessionId: string, text: string, done?: () => void) {
   patch(sessionId, { live: true, running: true });
   const msg = push(sessionId, { kind: "text", text: "", streaming: true });
   const words = text.split(/(?<= )/);
@@ -266,19 +345,24 @@ function reply(sessionId: string, text: string) {
       return;
     }
     replace(sessionId, { ...msg, text, streaming: false } as AgentItem);
+    done?.();
     push(sessionId, { kind: "turnEnd", outcome: "completed", costUsd: 0.03, durationMs: words.length * 45, detail: null });
     patch(sessionId, { running: false });
   };
   timers.set(sessionId, window.setTimeout(tick, 600));
 }
 
-const delay = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 80));
+const delay = <T,>(v: T, ms = 80) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
 export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   const sid = args.sessionId as string;
   switch (cmd) {
     case "agent_cli_status":
       return delay({ found: true, path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: "2.1.330 (Claude Code)", error: null }) as Promise<T>;
+    case "agent_cli_latest":
+      return delay("2.1.332", 800) as Promise<T>;
+    case "agent_cli_update":
+      return delay({ found: true, path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: "2.1.332 (Claude Code)", error: null }, 2000) as Promise<T>;
     case "agent_projects":
       return delay([...projects]) as Promise<T>;
     case "agent_add_project": {
@@ -297,16 +381,46 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
     case "agent_new_session": {
       const s = session(`s${sessions.length + 1}-${Date.now()}`, args.projectId as string, "", 0, {
         started: false, mode: args.mode as AgentMode, plan: Boolean(args.plan), model: null, effort: null,
+        provider: args.provider === "codex" ? "codex" : "claude",
       });
       sessions.unshift(s);
       items[s.id] = [];
       return delay({ ...s }) as Promise<T>;
     }
+    case "agent_set_provider": {
+      const s = sessions.find((x) => x.id === sid);
+      if (!s) throw new Error("No such session.");
+      s.provider = args.provider === "codex" ? "codex" : "claude";
+      if (s.provider === "codex") s.plan = false;
+      return delay({ ...s }) as Promise<T>;
+    }
+    case "agent_connections": {
+      const at = Date.now();
+      const h = 3_600_000;
+      return delay([
+        { provider: "claude", path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: "2.1.330", signedIn: true, account: "you@example.com", plan: "Pro", error: null,
+          usage: { at: at - 12 * 60_000, windows: [
+            { label: "5-hour limit", used: 71, resetsAt: at + 2.2 * h },
+            { label: "Weekly limit", used: 14, resetsAt: at + 4.5 * 24 * h },
+          ] } },
+        { provider: "codex", path: "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\resources\\codex.exe", version: "0.177.0-alpha.2.1", signedIn: true, account: "you@example.com", plan: "Plus", error: null,
+          usage: { at, windows: [
+            { label: "5-hour limit", used: 86, resetsAt: at + 0.9 * h },
+            { label: "Weekly limit", used: 3, resetsAt: at + 6 * 24 * h },
+          ] } },
+      ], 700) as Promise<T>;
+    }
+    case "agent_codex_models": {
+      const steps = ["low", "medium", "high", "xhigh", "max", "ultra"];
+      const m = (id: string, label: string, efforts = steps, isDefault = false) => ({ id, label, efforts, defaultEffort: "medium", isDefault });
+      return delay([m("gpt-6.2-sol", "GPT-6.2 Sol", steps, true), m("gpt-6.2-astra", "GPT-6.2 Astra"), m("gpt-6-luna", "GPT-6 Luna", steps.slice(0, 5))]) as Promise<T>;
+    }
     case "agent_items":
       return delay((items[sid] ?? []).map((x) => ({ ...x }))) as Promise<T>;
     case "agent_send": {
       const text = String(args.text);
-      push(sid, { kind: "user", text });
+      const images = (args.images as string[] | null) ?? null;
+      push(sid, { kind: "user", text, images });
       const s = find(sid);
       if (s.external) patch(sid, { external: false });
       if (!s.title) patch(sid, { title: text.split("\n")[0].slice(0, 60) });
@@ -345,12 +459,50 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       patch(sid, { mode: args.mode as AgentMode, plan: Boolean(args.plan) });
       return delay({ ...find(sid) }) as Promise<T>;
     }
+    case "agent_bypass_allowed":
+      return delay(bypassAllowed) as Promise<T>;
+    case "agent_set_bypass_allowed":
+      bypassAllowed = Boolean(args.on);
+      return delay(bypassAllowed) as Promise<T>;
     case "agent_rename_session":
       patch(sid, { title: String(args.title) });
       return delay(undefined) as Promise<T>;
+    case "agent_git_diff":
+      return delay({ branch: "main", diff: MOCK_DIFF }) as Promise<T>;
+    case "agent_read_file":
+      return delay(MOCK_FILES[String(args.path)] ?? "") as Promise<T>;
     case "agent_delete_session": {
       const i = sessions.findIndex((s) => s.id === sid);
-      if (i >= 0) sessions.splice(i, 1);
+      if (i >= 0) {
+        const [gone] = sessions.splice(i, 1);
+        if (!args.forever) archived.unshift(gone);
+      }
+      return delay(undefined) as Promise<T>;
+    }
+    case "agent_importable":
+      return delay(importable.map((c) => ({ ...c }))) as Promise<T>;
+    case "agent_import": {
+      const i = importable.findIndex((c) => c.id === sid);
+      if (i < 0) return Promise.reject("That chat isn't there anymore.");
+      const [c] = importable.splice(i, 1);
+      let p = projects.find((x) => x.path === c.folder);
+      if (!p) {
+        p = { id: `p${projects.length + 1}`, name: c.folder.split("\\").pop()!, path: c.folder, createdAt: now };
+        projects.push(p);
+      }
+      const s = session(c.id, p.id, c.title, Date.now() - c.updatedAt, {
+        provider: c.provider,
+        fromClaude: c.provider === "claude",
+        origin: c.provider === "codex" ? "Codex app" : "Claude app",
+      });
+      sessions.push(s);
+      return delay({ ...s }) as Promise<T>;
+    }
+    case "agent_archived_sessions":
+      return delay(archived.map((s) => ({ ...s }))) as Promise<T>;
+    case "agent_restore_session": {
+      const i = archived.findIndex((s) => s.id === sid);
+      if (i >= 0) sessions.push(...archived.splice(i, 1));
       return delay(undefined) as Promise<T>;
     }
     default:

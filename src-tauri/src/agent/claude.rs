@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::types::{Approval, ApprovalState, Item, ItemBody, Mode, Outcome};
+use super::types::{plan_name, Approval, ApprovalState, Item, ItemBody, Mode, Outcome, UsageWindow};
 
 // ---------------------------------------------------------------------------------------------
 // Finding the CLI
@@ -70,10 +70,20 @@ pub fn permission_mode(mode: Mode, plan: bool) -> &'static str {
     }
     match mode {
         Mode::Supervised => "default",
+        Mode::Auto => "auto",
         Mode::AcceptEdits => "acceptEdits",
         Mode::FullAccess => "bypassPermissions",
     }
 }
+
+/// Added to Claude's instructions in every session Relay runs, as the Claude app adds its own: keep
+/// a task list for most jobs, so the Code page's task box shows as often as the app's does.
+/// Plain Claude Code only makes one for bigger multi-step work.
+const TASK_LIST_PROMPT: &str = "The user follows your progress through your task list, shown above your live status line. \
+For every request that edits files or runs more than one command, first make a task list with your task tools \
+(TaskCreate, or TodoWrite if that's what you have): the whole plan in order, short imperative steps of a few words. \
+Mark a step in_progress as you start it and completed as soon as it's done, keeping exactly one in progress. \
+If the plan changes, update the list. Skip the list for a question, a quick read-and-explain, or a single command.";
 
 /// Arguments for one session's process. A new session gets its id with `--session-id`, so Relay's
 /// id and Claude's are the same; a started one is resumed. `model` and `effort` are the ones picked
@@ -99,6 +109,8 @@ pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool, model: Opti
     ]
     .map(String::from)
     .to_vec();
+    a.push("--append-system-prompt".into());
+    a.push(TASK_LIST_PROMPT.into());
     a.push(if started { "--resume" } else { "--session-id" }.into());
     a.push(session_id.into());
     for (flag, value) in [("--model", model), ("--effort", effort)] {
@@ -117,10 +129,28 @@ pub fn line(v: Value) -> String {
     s
 }
 
-pub fn user_message(text: &str) -> String {
+/// A message with pictures (data URLs) attached: image blocks first, then the text. Anything that
+/// isn't a base64 data URL is skipped.
+pub fn user_message_with(text: &str, images: &[String]) -> String {
+    let blocks: Vec<Value> = images
+        .iter()
+        .filter_map(|u| {
+            let (head, data) = u.strip_prefix("data:")?.split_once(";base64,")?;
+            Some(json!({ "type": "image", "source": { "type": "base64", "media_type": head, "data": data } }))
+        })
+        .collect();
+    let content = if blocks.is_empty() {
+        json!(text)
+    } else {
+        let mut all = blocks;
+        if !text.is_empty() {
+            all.push(json!({ "type": "text", "text": text }));
+        }
+        json!(all)
+    };
     line(json!({
         "type": "user",
-        "message": { "role": "user", "content": text },
+        "message": { "role": "user", "content": content },
         "parent_tool_use_id": null
     }))
 }
@@ -130,7 +160,9 @@ pub fn control_request(id: &str, request: Value) -> String {
 }
 
 pub fn initialize(id: &str) -> String {
-    control_request(id, json!({ "subtype": "initialize" }))
+    // promptSuggestions: after each turn Claude predicts your next message (`prompt_suggestion`),
+    // as Claude Code's own box shows it. Off on the first turn and in plan mode, by Claude's rules.
+    control_request(id, json!({ "subtype": "initialize", "promptSuggestions": true }))
 }
 
 pub fn interrupt(id: &str) -> String {
@@ -186,13 +218,15 @@ pub enum Action {
     Upsert(Item),
     /// More text for a streaming text item. Shown, not stored: the item is stored when it ends.
     Delta { item_id: String, text: String },
-    /// The CLI started (or resumed) the session.
-    Started { model: Option<String> },
+    /// The CLI started (or resumed) the session. `thread`: Codex's id for a thread it just started.
+    Started { model: Option<String>, thread: Option<String> },
     /// Claude wants an answer: an approval, a question or a plan.
     Waiting { request_id: String, tool_use_id: String },
     /// A request Claude no longer needs answered.
     Cancelled { request_id: String },
     TurnEnded { outcome: Outcome },
+    /// A guess at your next message, for the empty box. Shown, not stored.
+    Suggestion(String),
     /// Write this to Claude's stdin.
     Reply(String),
 }
@@ -216,6 +250,65 @@ pub struct Adapter {
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// The usage limits in a `rate_limit_event`, which Claude Code sends with each reply: the 5-hour
+/// and weekly windows, and a model's own weekly one (`seven_day_opus`) when the plan has it.
+pub fn usage_of(v: &Value) -> Option<Vec<UsageWindow>> {
+    let windows = v["rate_limit_info"]["unifiedWindows"].as_object()?;
+    let mut out: Vec<UsageWindow> = windows
+        .iter()
+        .filter_map(|(k, w)| {
+            let (minutes, rest) = match (k.strip_prefix("five_hour"), k.strip_prefix("seven_day")) {
+                (Some(r), _) => (300, r),
+                (_, Some(r)) => (10080, r),
+                _ => return None,
+            };
+            let model = rest.strip_prefix('_').map(plan_name);
+            // `utilization` is a fraction of the limit.
+            Some(UsageWindow::new(minutes, model.as_deref(), w["utilization"].as_f64()? * 100.0, w["resetsAt"].as_i64()))
+        })
+        .collect();
+    out.sort_by(|a, b| a.minutes.cmp(&b.minutes).then(a.label.cmp(&b.label)));
+    (!out.is_empty()).then_some(out)
+}
+
+/// The usage limits in the answer to a `get_usage` control request, which reads them from the
+/// account right now (what /usage shows). `utilization` here is already 0–100.
+pub fn usage_report_of(r: &Value) -> Option<Vec<UsageWindow>> {
+    let limits = r["rate_limits"].as_object()?;
+    let window = |minutes, model: Option<String>, w: &Value| {
+        let used = w["utilization_precise"].as_f64().or(w["utilization"].as_f64())?;
+        let resets = w["resets_at"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.timestamp());
+        Some(UsageWindow::new(minutes, model.as_deref(), used, resets))
+    };
+    let mut out: Vec<UsageWindow> = limits
+        .iter()
+        .filter_map(|(k, w)| match k.as_str() {
+            "five_hour" => window(300, None, w),
+            "seven_day" => window(10080, None, w),
+            "seven_day_opus" | "seven_day_sonnet" => window(10080, Some(plan_name(&k["seven_day_".len()..])), w),
+            _ => None,
+        })
+        .collect();
+    for w in limits.get("model_scoped").and_then(|m| m.as_array()).into_iter().flatten() {
+        out.extend(window(10080, w["display_name"].as_str().map(String::from), w));
+    }
+    out.sort_by(|a, b| a.minutes.cmp(&b.minutes).then(a.label.cmp(&b.label)));
+    (!out.is_empty()).then_some(out)
+}
+
+/// `claude auth status`'s answer: (signed in, email, plan).
+pub fn auth_of(v: &Value) -> (bool, Option<String>, Option<String>) {
+    if !v["loggedIn"].as_bool().unwrap_or(false) {
+        return (false, None, None);
+    }
+    let plan = match v["subscriptionType"].as_str() {
+        Some(p) => Some(plan_name(p)),
+        None if v["authMethod"].as_str().is_some_and(|m| m.contains("key")) => Some("API key".into()),
+        None => None,
+    };
+    (true, v["email"].as_str().map(String::from), plan)
 }
 
 impl Adapter {
@@ -296,6 +389,8 @@ impl Adapter {
                     output: None,
                     is_error: false,
                     approval: None,
+                    patch: None,
+                    images: None,
                 },
             );
             self.tools.insert(id.into(), item);
@@ -310,7 +405,7 @@ impl Adapter {
         // them inside the Agent card). Their approvals still come through as control requests.
         let nested = !v["parent_tool_use_id"].is_null() && v.get("parent_tool_use_id").is_some();
         match ty {
-            "system" if sub == "init" => vec![Action::Started { model: v["model"].as_str().map(String::from) }],
+            "system" if sub == "init" => vec![Action::Started { model: v["model"].as_str().map(String::from), thread: None }],
             "system" if sub == "permission_denied" => self.denied(v),
             "stream_event" if !nested => self.stream(&v["event"]),
             "assistant" if !nested => self.assistant(v),
@@ -330,6 +425,10 @@ impl Adapter {
                 }
             }
             "result" => self.result(v),
+            "prompt_suggestion" => match v["suggestion"].as_str().map(str::trim) {
+                Some(s) if !s.is_empty() => vec![Action::Suggestion(s.into())],
+                _ => vec![],
+            },
             _ => vec![],
         }
     }
@@ -386,6 +485,12 @@ impl Adapter {
                         ));
                     }
                 }
+                // A narration line: shown as a reply, as the Claude app shows it.
+                "thinking" => {
+                    if let Some(text) = narration(block) {
+                        out.push(Action::Upsert(self.item(format!("{msg_id}:narration{i}"), ItemBody::Text { text, streaming: false })));
+                    }
+                }
                 "tool_use" => {
                     let id = block["id"].as_str().unwrap_or("").to_string();
                     let name = block["name"].as_str().unwrap_or("");
@@ -405,15 +510,20 @@ impl Adapter {
 
     fn tool_results(&mut self, v: &Value) -> Vec<Action> {
         let mut out = vec![];
+        let patch = patch_of(v, &v["message"]["content"]);
         for block in v["message"]["content"].as_array().into_iter().flatten() {
             if block["type"] != "tool_result" {
                 continue;
             }
             let id = block["tool_use_id"].as_str().unwrap_or("");
             let Some(item) = self.tools.get_mut(id) else { continue };
-            if let ItemBody::Tool { output, is_error, .. } = &mut item.body {
+            if let ItemBody::Tool { output, is_error, patch: p, images, .. } = &mut item.body {
                 *output = Some(clip(&result_text(&block["content"]), 20_000));
+                *images = result_images(&block["content"]);
                 *is_error = block["is_error"].as_bool().unwrap_or(false);
+                if patch.is_some() {
+                    *p = patch.clone();
+                }
             }
             out.push(Action::Upsert(item.clone()));
         }
@@ -525,6 +635,20 @@ pub fn project_slug(path: &str) -> String {
 /// organisation: `claude-code-sessions/<account>/<org>/` under its data folder (`Claude-Data\<package>`
 /// in LOCALAPPDATA for the Store build, `Claude` in APPDATA or Application Support otherwise).
 pub fn desktop_session_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![];
+    for base in desktop_data_dirs() {
+        let Ok(accounts) = std::fs::read_dir(base.join("claude-code-sessions")) else { continue };
+        for account in accounts.flatten() {
+            let Ok(orgs) = std::fs::read_dir(account.path()) else { continue };
+            dirs.extend(orgs.flatten().map(|o| o.path()).filter(|p| p.is_dir()));
+        }
+    }
+    dirs
+}
+
+/// The Claude desktop app's data folders: `Claude-Data\<package>` in LOCALAPPDATA for the Store
+/// build, `Claude` in APPDATA or Application Support otherwise.
+fn desktop_data_dirs() -> Vec<PathBuf> {
     let mut bases = vec![];
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         if let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("Claude-Data")) {
@@ -537,15 +661,67 @@ pub fn desktop_session_dirs() -> Vec<PathBuf> {
     if let Some(home) = std::env::var_os("HOME").filter(|_| cfg!(target_os = "macos")) {
         bases.push(PathBuf::from(home).join("Library/Application Support/Claude"));
     }
-    let mut dirs = vec![];
-    for base in bases {
-        let Ok(accounts) = std::fs::read_dir(base.join("claude-code-sessions")) else { continue };
-        for account in accounts.flatten() {
-            let Ok(orgs) = std::fs::read_dir(account.path()) else { continue };
-            dirs.extend(orgs.flatten().map(|o| o.path()).filter(|p| p.is_dir()));
+    bases
+}
+
+/// Where the Claude app keeps "Allow bypass permissions mode" (its Settings, Claude Code), per
+/// account, in its `claude_desktop_config.json`.
+const BYPASS_OPT_IN: &str = "/preferences/bypassPermissionsOptInByAccount";
+
+/// Whether the Claude app allows Bypass permissions: on for any account in any of its data folders.
+pub fn bypass_allowed() -> bool {
+    desktop_data_dirs().iter().any(|dir| {
+        let Ok(text) = std::fs::read_to_string(dir.join("claude_desktop_config.json")) else { return false };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
+        v.pointer(BYPASS_OPT_IN).and_then(Value::as_object).is_some_and(|m| m.values().any(|x| x == true))
+    })
+}
+
+/// Turns the Claude app's "Allow bypass permissions mode" on or off, as its own switch does: for
+/// every account it already lists there and every account with Code sessions in that folder. The
+/// rest of the file is kept as it was (same keys, same order, 2-space indent) and replaced in one
+/// step. Returns how many config files it changed.
+pub fn set_bypass_allowed(on: bool) -> std::io::Result<usize> {
+    let mut changed = 0;
+    for dir in desktop_data_dirs() {
+        let path = dir.join("claude_desktop_config.json");
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
+        if set_bypass_in(&mut v, &dir, on) == 0 {
+            continue;
+        }
+        let tmp = path.with_extension("json.relay-tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&v)?)?;
+        std::fs::rename(&tmp, &path)?;
+        changed += 1;
+    }
+    Ok(changed)
+}
+
+/// Sets the opt-in in one config for its accounts (see `set_bypass_allowed`); how many it set.
+fn set_bypass_in(v: &mut Value, dir: &Path, on: bool) -> usize {
+    let mut accounts: Vec<String> =
+        v.pointer(BYPASS_OPT_IN).and_then(Value::as_object).map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    if let Ok(entries) = std::fs::read_dir(dir.join("claude-code-sessions")) {
+        for name in entries.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+            if !accounts.contains(&name) {
+                accounts.push(name);
+            }
         }
     }
-    dirs
+    let Some(root) = v.as_object_mut() else { return 0 };
+    let Some(prefs) = root.entry("preferences").or_insert_with(|| Value::Object(Default::default())).as_object_mut() else { return 0 };
+    let Some(map) = prefs
+        .entry("bypassPermissionsOptInByAccount")
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+    else {
+        return 0;
+    };
+    for a in &accounts {
+        map.insert(a.clone(), Value::Bool(on));
+    }
+    accounts.len()
 }
 
 /// A Code session as the Claude desktop app lists it.
@@ -599,6 +775,8 @@ pub struct TranscriptInfo {
     /// The model and reasoning effort of the latest reply, whichever app asked for it.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Its last message isn't a finished reply: a turn is still going (or was cut off).
+    pub mid_turn: bool,
 }
 
 /// Reads a saved conversation's title, origin, and the model and effort of its latest reply. None
@@ -612,8 +790,16 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
     let (mut custom, mut ai, mut first, mut entry) = (None::<String>, None::<String>, None::<String>, None::<String>);
     // The latest reply's line, kept raw and parsed once at the end (a subagent's has isSidechain set).
     let mut last_reply: Option<String> = None;
+    // The last message of the conversation itself, yours or Claude's, to tell whether a turn is still going.
+    let mut last_msg: Option<String> = None;
     for line in std::io::BufReader::new(file).lines() {
         let Ok(line) = line else { break };
+        if (line.contains("\"type\":\"assistant\"") || line.contains("\"type\":\"user\""))
+            && !line.contains("\"isSidechain\":true")
+            && !line.contains("\"isMeta\":true")
+        {
+            last_msg = Some(line.clone());
+        }
         if line.contains("\"type\":\"assistant\"") && !line.contains("\"isSidechain\":true") {
             // A reply Claude Code made up itself (an interrupted turn) doesn't say what ran.
             if last_reply.is_none() || !line.contains("<synthetic>") {
@@ -652,19 +838,90 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
         Some(e) if e.contains("desktop") => "Claude app",
         _ => "Claude Code",
     };
-    Some(TranscriptInfo { title, origin: origin.into(), model, effort })
+    let mid_turn = last_msg.and_then(|l| serde_json::from_str::<Value>(&l).ok()).is_some_and(|m| mid_turn(&m));
+    Some(TranscriptInfo { title, origin: origin.into(), model, effort, mid_turn })
+}
+
+/// Whether a conversation whose last message is `m` is mid-turn. A turn ends with Claude's reply
+/// marked `end_turn`, or with one Claude Code made up itself (`<synthetic>`: an error or a stop);
+/// a tool call, a tool's result or your message means Claude is still at it. A stopped turn ends
+/// with "[Request interrupted…]" from you, which isn't one.
+fn mid_turn(m: &Value) -> bool {
+    match m["type"].as_str() {
+        Some("assistant") => m["message"]["stop_reason"].as_str() != Some("end_turn") && m["message"]["model"].as_str() != Some("<synthetic>"),
+        Some("user") => !m["message"]["content"].to_string().contains("[Request interrupted"),
+        _ => false,
+    }
 }
 
 /// What you typed in a user message, or None for one that's only tool results or Claude Code's
 /// own bookkeeping (a command's output). A slash command shows as the command.
+/// Blocks Claude Code and the Claude app add to what you sent, for Claude and not for you to read:
+/// reminders (memory, linked sessions, hooks), context from the app, events it reports (a
+/// background task finishing) and messages between its sessions. The Claude app hides them, so
+/// Relay does.
+const HIDDEN_BLOCKS: [&str; 9] = [
+    "system-reminder",
+    "artifact-view-context",
+    "recent-project-folders",
+    "side-sessions-event",
+    "cross-session-message",
+    "task-notification",
+    "ci-monitor-event",
+    "ide_opened_file",
+    "ide_selection",
+];
+
+/// What you typed, without those blocks. Text you pasted arrives wrapped in `<pasted_content id="…">`
+/// tags; the text inside is yours, so only the tags go.
+fn without_reminders(text: &str) -> String {
+    static RES: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    static PASTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let res = RES.get_or_init(|| {
+        HIDDEN_BLOCKS.iter().map(|t| regex::Regex::new(&format!(r"(?s)<{t}[^>]*>.*?</{t}>")).unwrap()).collect()
+    });
+    let mut out = text.to_string();
+    for re in res {
+        out = re.replace_all(&out, "").into_owned();
+    }
+    let pasted = PASTED.get_or_init(|| regex::Regex::new(r"</?pasted_content[^>]*>").unwrap());
+    pasted.replace_all(&out, "").trim().to_string()
+}
+
+/// The most pictures shown with one message.
+const USER_IMAGES: usize = 8;
+
+/// Pictures attached to what you sent, as data URLs.
+fn user_images(content: &Value) -> Option<Vec<String>> {
+    let images: Vec<String> = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "image" && p["source"]["type"] == "base64")
+        .filter_map(|p| Some(format!("data:{};base64,{}", p["source"]["media_type"].as_str()?, p["source"]["data"].as_str()?)))
+        .take(USER_IMAGES)
+        .collect();
+    (!images.is_empty()).then_some(images)
+}
+
 fn user_text(content: &Value) -> Option<String> {
     let text = match content {
-        Value::String(s) => s.clone(),
+        Value::String(s) => without_reminders(s),
         Value::Array(parts) => {
-            let mut out: Vec<String> = parts.iter().filter_map(|p| p["text"].as_str().map(String::from)).collect();
-            let images = parts.iter().filter(|p| p["type"] == "image").count();
-            if images > 0 {
-                out.push(format!("[{images} image{}]", if images == 1 { "" } else { "s" }));
+            let mut out: Vec<String> = parts
+                .iter()
+                .filter_map(|p| p["text"].as_str().map(without_reminders))
+                .filter(|t| !t.is_empty())
+                .collect();
+            // Pictures show as thumbnails (user_images); anything else attached (a PDF) as a count.
+            let files = parts.iter().filter(|p| !matches!(p["type"].as_str(), Some("text" | "image" | "tool_result"))).count();
+            if files > 0 {
+                out.push(format!("[{files} file{} attached]", if files == 1 { "" } else { "s" }));
+            }
+            // Pictures past the ones shown.
+            let hidden = parts.iter().filter(|p| p["type"] == "image").count().saturating_sub(USER_IMAGES);
+            if hidden > 0 {
+                out.push(format!("[+{hidden} more image{}]", if hidden == 1 { "" } else { "s" }));
             }
             out.join("\n")
         }
@@ -718,18 +975,26 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                     items.push(item(format!("t:{uuid}"), at, ItemBody::Notice { text: "Earlier messages were summarized to save space.".into(), error: false }));
                     continue;
                 }
+                let patch = patch_of(&v, content);
                 for block in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                     let Some(&i) = block["tool_use_id"].as_str().and_then(|id| tools.get(id)) else { continue };
-                    if let ItemBody::Tool { output, is_error, .. } = &mut items[i].body {
+                    if let ItemBody::Tool { output, is_error, patch: p, images, .. } = &mut items[i].body {
                         *output = Some(clip(&result_text(&block["content"]), 20_000));
+                        *images = result_images(&block["content"]);
                         *is_error = block["is_error"].as_bool().unwrap_or(false);
+                        if patch.is_some() {
+                            *p = patch.clone();
+                        }
                     }
                 }
                 if v["isMeta"].as_bool().unwrap_or(false) {
                     continue;
                 }
-                if let Some(text) = user_text(content) {
-                    items.push(item(format!("t:{uuid}"), at, ItemBody::User { text }));
+                let images = user_images(content);
+                let text = user_text(content);
+                // A message of only pictures has no text but is still shown.
+                if text.is_some() || images.is_some() {
+                    items.push(item(format!("t:{uuid}"), at, ItemBody::User { text: text.unwrap_or_default(), images }));
                 }
             }
             "assistant" => {
@@ -741,6 +1006,11 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                                 items.push(item(format!("t:{uuid}:{i}"), at, ItemBody::Text { text, streaming: false }));
                             }
                         }
+                        "thinking" => {
+                            if let Some(text) = narration(block) {
+                                items.push(item(format!("t:{uuid}:{i}"), at, ItemBody::Text { text, streaming: false }));
+                            }
+                        }
                         "tool_use" => {
                             let id = block["id"].as_str().unwrap_or("").to_string();
                             let name = block["name"].as_str().unwrap_or("").to_string();
@@ -749,7 +1019,7 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                             items.push(item(
                                 id,
                                 at,
-                                ItemBody::Tool { summary: summarize(&name, &input), name, input, output: None, is_error: false, approval: None },
+                                ItemBody::Tool { summary: summarize(&name, &input), name, input, output: None, is_error: false, approval: None, patch: None, images: None },
                             ));
                         }
                         _ => {}
@@ -779,6 +1049,31 @@ pub fn summarize(name: &str, input: &Value) -> String {
     clip(&s.unwrap_or_default().replace('\n', " "), 160)
 }
 
+/// A file change's hunks (`structuredPatch`), which Claude Code puts beside a tool result: as
+/// `tool_use_result` when it streams, `toolUseResult` in its files. It's for the message as a
+/// whole, so it's only taken when the message carries one tool result.
+/// The text of a narration block: a thinking block Claude writes as a short line to you while it
+/// works ("Found the table…"), which the Claude app shows as a reply. Its signature says which
+/// kind it is (an encoded "narration" near its start; plain thinking says "thinking" there).
+fn narration(block: &Value) -> Option<String> {
+    use base64::Engine;
+    let text = block["thinking"].as_str()?.trim();
+    let sig = block["signature"].as_str()?;
+    let head = &sig[..sig.len().min(64) / 4 * 4];
+    let bytes = base64::engine::general_purpose::STANDARD.decode(head).ok()?;
+    let marked = bytes.windows(9).any(|w| w == b"narration");
+    (marked && !text.is_empty()).then(|| text.to_string())
+}
+
+fn patch_of(v: &Value, content: &Value) -> Option<Value> {
+    let results = content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result").count();
+    if results != 1 {
+        return None;
+    }
+    let r = if v["tool_use_result"].is_object() { &v["tool_use_result"] } else { &v["toolUseResult"] };
+    r["structuredPatch"].as_array().filter(|h| !h.is_empty()).map(|h| Value::Array(h.clone()))
+}
+
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -790,6 +1085,20 @@ fn result_text(content: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// Pictures a tool sent back (a screenshot), as data URLs: at most four, so a long session of
+/// screenshots stays a reasonable size to send to the page.
+fn result_images(content: &Value) -> Option<Vec<String>> {
+    let images: Vec<String> = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "image" && p["source"]["type"] == "base64")
+        .filter_map(|p| Some(format!("data:{};base64,{}", p["source"]["media_type"].as_str()?, p["source"]["data"].as_str()?)))
+        .take(4)
+        .collect();
+    (!images.is_empty()).then_some(images)
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -872,6 +1181,43 @@ mod tests {
     }
 
     #[test]
+    fn narration_shows_as_a_reply_but_thinking_does_not() {
+        let narr = json!({"type": "thinking", "thinking": "Found the table.
+
+", "signature": "CAQSwwYKEQgUGAI4AUIJbmFycmF0aW9uEgw8iZwQyuS06PUwsmwaDJZdyKi93EN0"});
+        let plain = json!({"type": "thinking", "thinking": "hm", "signature": "CAQShj4KEAgUGAI4AUIIdGhpbmtpbmcSDK14AXQ//7MBlvNwChoMBqSrM0PC0zdy"});
+        assert_eq!(narration(&narr).as_deref(), Some("Found the table."));
+        assert_eq!(narration(&plain), None);
+    }
+
+    #[test]
+    fn tool_result_pictures_become_data_urls() {
+        let content = json!([
+            {"type": "text", "text": "Took a screenshot"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        ]);
+        assert_eq!(result_images(&content), Some(vec!["data:image/png;base64,AAAA".to_string()]));
+        assert_eq!(result_images(&json!("just text")), None);
+    }
+
+    #[test]
+    fn edit_keeps_its_patch() {
+        let mut a = Adapter::new("s");
+        let out = feed(
+            &mut a,
+            &[
+                r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"a.ts","old_string":"x","new_string":"y"}}]},"parent_tool_use_id":null}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]},"tool_use_result":{"structuredPatch":[{"oldStart":12,"oldLines":1,"newStart":12,"newLines":1,"lines":["-x","+y"]}]},"parent_tool_use_id":null}"#,
+            ],
+        );
+        let patch = out.iter().find_map(|x| match x {
+            Action::Upsert(Item { body: ItemBody::Tool { patch: Some(p), .. }, .. }) => Some(p.clone()),
+            _ => None,
+        });
+        assert_eq!(patch.unwrap()[0]["oldStart"], 12);
+    }
+
+    #[test]
     fn unknown_control_requests_get_an_error_reply() {
         let mut a = Adapter::new("s");
         let out = feed(&mut a, &[r#"{"type":"control_request","request_id":"r9","request":{"subtype":"elicitation"}}"#]);
@@ -883,6 +1229,63 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn system_reminders_are_not_shown_as_what_you_said() {
+        let only = json!([{ "type": "text", "text": "<system-reminder>
+linked
+</system-reminder>" }]);
+        assert_eq!(user_text(&only), None);
+        let mixed = json!([{ "type": "text", "text": "<system-reminder>
+a
+</system-reminder>
+
+fix the sidebar" }, { "type": "text", "text": "<system-reminder>b</system-reminder>" }]);
+        assert_eq!(user_text(&mixed).as_deref(), Some("fix the sidebar"));
+        assert_eq!(user_text(&json!("hi <system-reminder>x</system-reminder>")).as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn pasted_text_keeps_its_words_and_events_are_hidden() {
+        let pasted = json!("fix this
+
+<pasted_content id=\"e4bd\">
+the error
+</pasted_content id=\"e4bd\">");
+        assert_eq!(user_text(&pasted).as_deref(), Some("fix this
+
+
+the error"));
+        // Messages between the Claude app's sessions, and its events, aren't what you said.
+        let wrapped = json!("<cross-session-message from=\"local_z\" from-name=\"Boss\">\nDo it\n</cross-session-message>\n\nnote");
+        assert_eq!(user_text(&wrapped).as_deref(), Some("note"));
+        let event = json!("<side-sessions-event>a session finished</side-sessions-event>");
+        assert_eq!(user_text(&event), None);
+        let done = json!("<task-notification><summary>Tests passed</summary></task-notification>");
+        assert_eq!(user_text(&done), None);
+        let task = json!("<task-notification>
+<task-id>1</task-id>
+</task-notification>");
+        assert_eq!(user_text(&task), None);
+    }
+
+    #[test]
+    fn attachments_show_pictures_as_thumbnails_and_other_files_as_a_count() {
+        let img = |d: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": d } });
+        let doc = json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "x" } });
+        // Two pictures and a PDF with a caption.
+        let c = json!([{ "type": "text", "text": "look" }, img("a"), img("b"), doc]);
+        assert_eq!(user_images(&c), Some(vec!["data:image/png;base64,a".to_string(), "data:image/png;base64,b".to_string()]));
+        assert_eq!(user_text(&c).as_deref(), Some("look\n[1 file attached]"));
+        // Pictures only: no text, still shown by the reader.
+        let only = json!([img("a")]);
+        assert_eq!(user_text(&only), None);
+        assert!(user_images(&only).is_some());
+        // More than the limit: the extra ones are counted.
+        let many = Value::Array((0..10).map(|i| img(&i.to_string())).collect());
+        assert_eq!(user_images(&many).unwrap().len(), USER_IMAGES);
+        assert_eq!(user_text(&many).as_deref(), Some("[+2 more images]"));
     }
 
     #[test]
@@ -929,7 +1332,7 @@ mod tests {
             prompt: &str,
             answer: &dyn Fn(&str, &Value) -> (bool, Value),
         ) -> (String, Vec<String>) {
-            stdin.write_all(user_message(prompt).as_bytes()).await.unwrap();
+            stdin.write_all(user_message_with(prompt, &[]).as_bytes()).await.unwrap();
             let (mut text, mut tools) = (String::new(), vec![]);
             while let Some(l) = lines.next_line().await.unwrap() {
                 let v: Value = serde_json::from_str(&l).unwrap();
@@ -1000,6 +1403,39 @@ mod tests {
     }
 
     #[test]
+    fn usage_read_on_demand() {
+        let r = json!({ "rate_limits": {
+            "five_hour": { "utilization": 80, "utilization_precise": 79.4, "resets_at": "2026-12-13T10:29:59.811589+00:00" },
+            "seven_day": { "utilization": 16, "resets_at": "2026-12-19T14:59:59+00:00" },
+            "seven_day_opus": null,
+            "model_scoped": [{ "display_name": "Fable", "utilization": 5, "resets_at": null }]
+        }});
+        let w = usage_report_of(&r).unwrap();
+        assert_eq!(w.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["5-hour limit", "Weekly limit", "Weekly limit (Fable)"]);
+        assert_eq!(w[0].used, 79.4);
+        assert_eq!(w[1].resets_at, Some(1_797_692_399_000));
+        assert!(usage_report_of(&json!({ "rate_limits": null })).is_none());
+    }
+
+    #[test]
+    fn usage_and_login_from_the_cli() {
+        let v = json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed", "unifiedWindows": {
+            "seven_day": { "utilization": 0.14, "resetsAt": 1797692400, "status": "allowed" },
+            "five_hour": { "utilization": 0.71, "resetsAt": 1797157800, "status": "allowed" },
+            "seven_day_opus": { "utilization": 0.5, "resetsAt": 1797692400 },
+        } } });
+        let w = usage_of(&v).unwrap();
+        assert_eq!(w.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["5-hour limit", "Weekly limit", "Weekly limit (Opus)"]);
+        assert!((w[0].used - 71.0).abs() < 1e-9);
+        assert_eq!(w[0].resets_at, Some(1797157800000));
+        assert!(usage_of(&json!({ "type": "rate_limit_event", "rate_limit_info": {} })).is_none());
+
+        let auth = json!({ "loggedIn": true, "authMethod": "claude.ai", "email": "me@example.com", "subscriptionType": "pro" });
+        assert_eq!(auth_of(&auth), (true, Some("me@example.com".into()), Some("Pro".into())));
+        assert_eq!(auth_of(&json!({ "loggedIn": false })), (false, None, None));
+    }
+
+    #[test]
     fn reads_a_saved_conversation() {
         let dir = tempfile::tempdir().unwrap();
         let id = "0a6c6b1e-1111-4222-8333-944455556666";
@@ -1025,7 +1461,7 @@ mod tests {
 
         let items = read_transcript(&path, id).unwrap();
         let shown: Vec<String> = items.iter().map(|i| match &i.body {
-            ItemBody::User { text } => format!("user:{text}"),
+            ItemBody::User { text, .. } => format!("user:{text}"),
             ItemBody::Text { text, .. } => format!("text:{text}"),
             ItemBody::Tool { name, output, .. } => format!("tool:{name}:{}", output.clone().unwrap_or_default()),
             other => format!("{other:?}"),
@@ -1051,15 +1487,48 @@ mod tests {
     }
 
     #[test]
+    fn tells_a_turn_still_going() {
+        let m = |v: Value| mid_turn(&v);
+        // Claude's last word was a tool call, or a tool's result is in: still working.
+        assert!(m(json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "stop_reason": "tool_use", "content": []}})));
+        assert!(m(json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}})));
+        // You just sent it.
+        assert!(m(json!({"type": "user", "message": {"content": "Fix the build"}})));
+        // A finished reply, an error or stop Claude Code wrote itself, or a stop from you: done.
+        assert!(!m(json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "stop_reason": "end_turn", "content": []}})));
+        assert!(!m(json!({"type": "assistant", "message": {"model": "<synthetic>", "stop_reason": "stop_sequence", "content": []}})));
+        assert!(!m(json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}})));
+    }
+
+    #[test]
     fn args_start_or_resume() {
         let new = args("abc", false, Mode::Supervised, false, None, None);
         assert!(new.windows(2).any(|w| w == ["--session-id", "abc"]));
         assert!(new.windows(2).any(|w| w == ["--permission-mode", "default"]));
+        assert!(new.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == TASK_LIST_PROMPT));
         let resumed = args("abc", true, Mode::FullAccess, true, Some("opus"), Some("high"));
         assert!(resumed.windows(2).any(|w| w == ["--resume", "abc"]));
         assert!(resumed.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(resumed.windows(2).any(|w| w == ["--model", "opus"]));
         assert!(resumed.windows(2).any(|w| w == ["--effort", "high"]));
         assert!(!new.iter().any(|a| a == "--model" || a == "--effort"));
+        assert_eq!(permission_mode(Mode::Auto, false), "auto");
+    }
+
+    #[test]
+    fn bypass_opt_in_keeps_the_rest_of_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("claude-code-sessions/acct-b/org")).unwrap();
+        let mut v: Value = serde_json::from_str(
+            r#"{"globalShortcut":"x","preferences":{"zeta":1,"bypassPermissionsOptInByAccount":{"acct-a":false},"alpha":2}}"#,
+        )
+        .unwrap();
+        assert_eq!(set_bypass_in(&mut v, dir.path(), true), 2);
+        assert_eq!(v.pointer(BYPASS_OPT_IN).unwrap(), &json!({"acct-a": true, "acct-b": true}));
+        // Keys stay where they were.
+        let keys: Vec<_> = v["preferences"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["zeta", "bypassPermissionsOptInByAccount", "alpha"]);
+        assert_eq!(v["globalShortcut"], "x");
+        assert_eq!(Mode::parse(Mode::Auto.as_str()), Mode::Auto);
     }
 }

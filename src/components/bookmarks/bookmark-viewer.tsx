@@ -94,7 +94,8 @@ function ViewerContents({ bookmark, hasPrevious, hasNext, step, onClose, onEdit,
           )}
         </div>
         <aside className="menu-glass flex w-full min-w-0 shrink-0 flex-col overflow-hidden rounded-[14px] corner-smooth md:w-80">
-          <div className="flex h-14 shrink-0 items-center gap-1 px-3">
+          {/* 38px buttons in a 56px row sit 9px in from the top, so 9px in from the sides too. */}
+          <div className="flex h-14 shrink-0 items-center gap-1 px-2.25">
             <Button variant="ghost" size="icon-sm" onClick={() => step(-1)} disabled={!hasPrevious} aria-label="Previous bookmark"><IconArrowLeft /></Button>
             <Button variant="ghost" size="icon-sm" onClick={() => step(1)} disabled={!hasNext} aria-label="Next bookmark"><IconArrowRight /></Button>
             <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close viewer" className="ml-auto"><IconX /></Button>

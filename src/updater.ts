@@ -8,7 +8,7 @@ import { useSyncExternalStore } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { isTauri, errorText } from "@/api";
+import { api, isTauri, errorText } from "@/api";
 
 export type UpdateStatus =
   | { kind: "idle" }
@@ -20,6 +20,24 @@ export type UpdateStatus =
   | { kind: "installing"; version: string }
   | { kind: "error"; message: string };
 
+/** The Claude Code CLI Relay drives: what's installed against the newest published version. */
+export type CliUpdateStatus =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  /** No `claude` on this machine; the Code page explains how to install it. */
+  | { kind: "missing" }
+  | { kind: "current" }
+  | { kind: "available"; latest: string }
+  | { kind: "updating"; latest: string }
+  | { kind: "error"; message: string };
+
+export interface CliUpdate {
+  /** The installed version, like "2.1.332", or null until known or when not installed. */
+  installed: string | null;
+  status: CliUpdateStatus;
+  checkedAt: number | null;
+}
+
 export interface UpdaterState {
   /** The running version, or "" until it's known. */
   version: string;
@@ -28,6 +46,7 @@ export interface UpdaterState {
   checkedAt: number | null;
   /** Check on launch and every few hours. */
   auto: boolean;
+  cli: CliUpdate;
 }
 
 const AUTO_KEY = "relay.updates.auto";
@@ -41,7 +60,13 @@ function readAuto(): boolean {
   }
 }
 
-let state: UpdaterState = { version: "", status: { kind: "idle" }, checkedAt: null, auto: readAuto() };
+let state: UpdaterState = {
+  version: "",
+  status: { kind: "idle" },
+  checkedAt: null,
+  auto: readAuto(),
+  cli: { installed: null, status: { kind: "idle" }, checkedAt: null },
+};
 let pending: Update | null = null;
 const listeners = new Set<() => void>();
 
@@ -123,6 +148,64 @@ export async function installUpdate(): Promise<void> {
   }
 }
 
+function setCli(patch: Partial<CliUpdate>) {
+  set({ cli: { ...state.cli, ...patch } });
+}
+
+/** "2.1.332 (Claude Code)" → "2.1.332". */
+function cliVersion(text: string | null): string | null {
+  return text?.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
+}
+
+/** True when `a` is an older version than `b`. */
+function olderThan(a: string, b: string): boolean {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+
+/** Compares the installed Claude Code with the newest published one. Resolves to the newer version, or null. */
+export async function checkCliUpdate(): Promise<string | null> {
+  const busy = state.cli.status.kind;
+  if (busy === "checking" || busy === "updating") return null;
+  setCli({ status: { kind: "checking" } });
+  try {
+    const cli = await api.agent.cliStatus();
+    if (!cli.found) {
+      setCli({ installed: null, status: { kind: "missing" }, checkedAt: Date.now() });
+      return null;
+    }
+    const installed = cliVersion(cli.version);
+    const latest = await api.agent.cliLatest();
+    const behind = installed !== null && olderThan(installed, latest);
+    setCli({ installed, status: behind ? { kind: "available", latest } : { kind: "current" }, checkedAt: Date.now() });
+    return behind ? latest : null;
+  } catch (e) {
+    setCli({ status: { kind: "error", message: friendlyError(e) }, checkedAt: Date.now() });
+    return null;
+  }
+}
+
+/** Runs `claude update`. Running sessions keep the old version until they restart. */
+export async function installCliUpdate(): Promise<void> {
+  if (state.cli.status.kind !== "available") return;
+  const { latest } = state.cli.status;
+  setCli({ status: { kind: "updating", latest } });
+  try {
+    const cli = await api.agent.cliUpdate();
+    const installed = cliVersion(cli.version);
+    const done = installed !== null && !olderThan(installed, latest);
+    setCli({
+      installed,
+      status: done ? { kind: "current" } : { kind: "error", message: `Claude Code CLI is still on ${installed ?? "an unknown version"}. Try \`claude update\` in a terminal.` },
+      checkedAt: Date.now(),
+    });
+  } catch (e) {
+    setCli({ status: { kind: "error", message: friendlyError(e) }, checkedAt: Date.now() });
+  }
+}
+
 export function setAutoUpdate(auto: boolean) {
   try {
     localStorage.setItem(AUTO_KEY, auto ? "on" : "off");
@@ -136,15 +219,20 @@ export function setAutoUpdate(auto: boolean) {
  * Checks shortly after launch and then every few hours (Relay tends to stay open), while
  * automatic checks are on. Calls `onFound` once per new version. Returns a stop function.
  */
-export function startAutoCheck(onFound: (version: string) => void): () => void {
+export function startAutoCheck(onFound: (version: string) => void, onCliFound: (version: string) => void): () => void {
   if (!isTauri) return () => {};
   let told = "";
+  let toldCli = "";
   const run = async () => {
     if (!state.auto) return;
-    const version = await checkForUpdates();
+    const [version, cliVersion] = await Promise.all([checkForUpdates(), checkCliUpdate()]);
     if (version && version !== told) {
       told = version;
       onFound(version);
+    }
+    if (cliVersion && cliVersion !== toldCli) {
+      toldCli = cliVersion;
+      onCliFound(cliVersion);
     }
   };
   const first = setTimeout(run, 5000);

@@ -1,12 +1,18 @@
 // The sidebar in Code mode: projects with their sessions, in place of Relay's pages and accounts.
 // The Code page beside it shows the conversation picked here.
 
-import { useMemo, useState } from "react";
-import { IconArchive, IconFolder, IconFolderOpen, IconPencil, IconPlus, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
+import { useState } from "react";
+import { IconArchive, IconCircleCheck, IconFileImport, IconFolder, IconFolderMinus, IconFolderOpen, IconPencil, IconPlus, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
-import { errorText } from "@/api";
-import { deleteSession, newSession, renameSession, selectSession, useAgent } from "@/agent/store";
+import { api, errorText } from "@/api";
+import { deleteSession, newSession, openNewSession, removeProject, renameSession, restoreSession, selectSession, useAgent } from "@/agent/store";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { AgentProject, AgentSession } from "@/agent/types";
 import {
   AlertDialog,
@@ -31,6 +37,9 @@ import {
   SidebarMenuSubButton,
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
+import { ProviderIcon } from "@/agent/provider-icon";
+import { ago } from "./ago";
+import { ImportDialog } from "./import-dialog";
 import { RowChevron } from "@/components/sidebar-row";
 import { ease } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -38,10 +47,62 @@ import { cn } from "@/lib/utils";
 /** What's waiting for you to confirm deleting: one session, or every session in a project. */
 type Deleting = { sessions: AgentSession[]; project?: AgentProject } | null;
 
-/** A session's state at a glance: waiting for you, working, or nothing. */
-function SessionDot({ s }: { s: AgentSession }) {
+
+/**
+ * Above Settings in Code mode: the sessions you archived, read when it opens. Picking one restores
+ * it under its folder, with its history, and opens it.
+ */
+export function ArchivedMenu() {
+  const agent = useAgent();
+  const [list, setList] = useState<AgentSession[] | null>(null);
+  const load = () => {
+    setList(null);
+    api.agent.archivedSessions().then(setList).catch((e) => toast.error(errorText(e)));
+  };
+  const folder = (id: string) => agent.projects.find((p) => p.id === id)?.name ?? "";
+  return (
+    <DropdownMenu onOpenChange={(o) => o && load()}>
+      <DropdownMenuTrigger asChild>
+        <SidebarMenuButton>
+          <IconArchive />
+          <span>Archived</span>
+        </SidebarMenuButton>
+      </DropdownMenuTrigger>
+      {/* As wide as the sidebar's rows (its trigger). */}
+      <DropdownMenuContent side="top" align="start" className="max-h-96 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto">
+        {!list ? (
+          <div className="flex justify-center py-3">
+            <Spinner className="text-muted-foreground" />
+          </div>
+        ) : list.length === 0 ? (
+          <p className="px-2 py-1.5 text-sm text-muted-foreground">Nothing archived.</p>
+        ) : (
+          list.map((s) => (
+            <DropdownMenuItem
+              key={s.id}
+              title="Restore and open it"
+              onSelect={() => restoreSession(s.id).catch((e) => toast.error(errorText(e)))}
+              className="gap-2.5"
+            >
+              <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{s.title || "Untitled"}</span>
+                <span className="block truncate text-xs text-muted-foreground">{folder(s.projectId)}</span>
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>
+            </DropdownMenuItem>
+          ))
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** A session's state at a glance: waiting for you, working, done while you were away, or nothing. */
+function SessionDot({ s, done }: { s: AgentSession; done: boolean }) {
+  if (done && !s.running && !s.waiting) return <IconCircleCheck role="img" aria-label="Done" className="size-3.5 shrink-0 text-success" title="Done" />;
   if (s.waiting > 0) return <span role="img" aria-label="Waiting for you" className="size-2 shrink-0 rounded-full bg-star" title="Waiting for you" />;
-  if (s.running) return <Spinner aria-label="Working" className="size-3 shrink-0 text-muted-foreground" />;
+  if (s.running || s.busyElsewhere) return <Spinner aria-label="Working" className="size-3 shrink-0 text-muted-foreground" />;
   return null;
 }
 
@@ -50,7 +111,7 @@ async function archive(sessions: AgentSession[]) {
   try {
     for (const s of sessions) await deleteSession(s.id);
     toast(sessions.length === 1 ? "Session archived" : `${sessions.length} sessions archived`, {
-      description: "Still in the Claude app.",
+      description: "Restore it from Archived, above Settings.",
     });
   } catch (e) {
     toast.error(errorText(e));
@@ -58,7 +119,7 @@ async function archive(sessions: AgentSession[]) {
 }
 
 /** A session under its project, inside a <FoldRow>. Right-click to rename, archive or delete it; renaming edits it in place. */
-function SessionItem({ s, selected, onDelete }: { s: AgentSession; selected: boolean; onDelete: () => void }) {
+function SessionItem({ s, selected, done, onDelete }: { s: AgentSession; selected: boolean; done: boolean; onDelete: () => void }) {
   const [renaming, setRenaming] = useState(false);
   const finish = (title: string) => {
     setRenaming(false);
@@ -89,9 +150,22 @@ function SessionItem({ s, selected, onDelete }: { s: AgentSession; selected: boo
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <SidebarMenuSubButton asChild isActive={selected}>
-              <button type="button" className="w-full" onClick={() => selectSession(s.id)}>
+              <button
+                type="button"
+                className="w-full"
+                onClick={() => selectSession(s.id)}
+                title={s.origin ? `Imported from the ${s.origin}` : undefined}
+              >
+                <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3.5 shrink-0" />
                 <span className={cn("min-w-0 flex-1 truncate", !s.title && "text-muted-foreground")}>{s.title || "New session"}</span>
-                <SessionDot s={s} />
+                {/* Imported from the Claude app or Codex: which one, as a small tag. */}
+                {s.origin && (
+                  <span className="shrink-0 rounded-sm border px-1 text-[0.6875rem] leading-4 text-muted-foreground">
+                    {s.origin.startsWith("Codex") ? "Codex" : "Claude"}
+                  </span>
+                )}
+                <SessionDot s={s} done={done} />
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>
               </button>
             </SidebarMenuSubButton>
           </ContextMenuTrigger>
@@ -191,12 +265,14 @@ function writeClosed(id: string, closed: boolean) {
  * A project, folding open to its sessions like All Chats. Hovering it swaps the chevron for a plus
  * that starts a session there; right-click for the same and to archive or delete all its sessions.
  */
-function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
+function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRemove }: {
   project: AgentProject;
   sessions: AgentSession[];
   all: AgentSession[];
   selectedId: string | null;
+  done: Record<string, true>;
   onDelete: (d: Deleting) => void;
+  onRemove: () => void;
 }) {
   const [open, setOpenState] = useState(() => !readClosed().includes(project.id));
   const setOpen = (next: boolean | ((o: boolean) => boolean)) =>
@@ -244,6 +320,11 @@ function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
                 </ContextMenuItem>
               </>
             )}
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={onRemove}>
+              <IconFolderMinus />
+              Remove from Relay
+            </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
         <SidebarMenuAction
@@ -271,7 +352,7 @@ function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
           ) : (
             shown.map((s) => (
               <FoldRow key={s.id}>
-                <SessionItem s={s} selected={s.id === selectedId} onDelete={() => onDelete({ sessions: [s] })} />
+                <SessionItem s={s} selected={s.id === selectedId} done={!!done[s.id]} onDelete={() => onDelete({ sessions: [s] })} />
               </FoldRow>
             ))
           )}
@@ -281,16 +362,24 @@ function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
   );
 }
 
-/** Projects and their sessions, most recent first. */
+/**
+ * Projects and their sessions, most recent first: Relay's own and the Claude app's in one list,
+ * as T3 Code lists every provider's threads together. Each row shows its provider, and a Claude app
+ * session is marked until you continue it here.
+ */
 export function CodeSidebarItems() {
   const agent = useAgent();
   const [deleting, setDeleting] = useState<Deleting>(null);
   const [busy, setBusy] = useState(false);
-  const byProject = useMemo(() => {
-    const m = new Map<string, AgentSession[]>();
-    for (const s of agent.sessions) m.set(s.projectId, [...(m.get(s.projectId) ?? []), s]);
-    return m;
-  }, [agent.sessions]);
+  // The folder waiting for you to confirm removing it, with its sessions.
+  const [removing, setRemoving] = useState<{ project: AgentProject; sessions: AgentSession[] } | null>(null);
+  const remove = (project: AgentProject) => {
+    setRemoving(null);
+    removeProject(project.id).catch((e) => toast.error(errorText(e)));
+  };
+  const byProject = new Map<string, AgentSession[]>();
+  for (const s of agent.sessions) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
+  const projects = agent.projects;
 
   const confirmDelete = async () => {
     if (!deleting) return;
@@ -305,27 +394,73 @@ export function CodeSidebarItems() {
     }
   };
   const one = deleting?.sessions.length === 1 && !deleting.project;
+  const [importing, setImporting] = useState(false);
 
   return (
+    <>
+    {agent.loaded && (
+      <SidebarGroup className="px-1.5 pb-0">
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton isActive={agent.composing} onClick={openNewSession}>
+              <IconSquareRoundedPlus />
+              <span>New Session</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton onClick={() => setImporting(true)}>
+              <IconFileImport />
+              <span>Import Chat</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarGroup>
+    )}
     <SidebarGroup className="px-1.5">
       <SidebarGroupLabel>Projects</SidebarGroupLabel>
       <SidebarGroupContent>
         {agent.loaded && agent.projects.length === 0 && (
-          <p className="px-2 py-2 text-xs text-muted-foreground">Projects show here once you start a session in them in the Claude app.</p>
+          <p className="px-2 py-2 text-xs text-muted-foreground">Start a session with New Session, or bring one in from the Claude app or Codex with Import Chat.</p>
         )}
         <SidebarMenu>
-          {agent.projects.map((p) => (
+          {projects.map((p) => (
             <ProjectItem
               key={p.id}
               project={p}
               sessions={byProject.get(p.id) ?? []}
               all={agent.sessions}
               selectedId={agent.selectedId}
+              done={agent.done}
               onDelete={setDeleting}
+              onRemove={() => {
+                const sessions = byProject.get(p.id) ?? [];
+                // With nothing in it, it just goes; with sessions, you confirm first.
+                if (sessions.length) setRemoving({ project: p, sessions });
+                else remove(p);
+              }}
             />
           ))}
         </SidebarMenu>
       </SidebarGroupContent>
+
+      <ImportDialog open={importing} onOpenChange={setImporting} />
+
+      <AlertDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {removing?.project.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {removing?.sessions.length === 1 ? "Its session leaves" : `Its ${removing?.sessions.length} sessions leave`} Relay too
+              {removing?.sessions.some((s) => s.running) ? ", and any that are working are stopped" : ""}. Nothing is deleted: the
+              folder and its chats stay, in the Claude app and Codex too. Add the folder again to bring them back.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => removing && remove(removing.project)}>Remove</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && !busy && setDeleting(null)}>
         <AlertDialogContent>
@@ -355,5 +490,6 @@ export function CodeSidebarItems() {
         </AlertDialogContent>
       </AlertDialog>
     </SidebarGroup>
+    </>
   );
 }

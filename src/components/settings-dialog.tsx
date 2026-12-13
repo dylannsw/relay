@@ -30,10 +30,12 @@ import {
   IconRestore,
   IconSettings,
   IconSmartHome,
+  IconTerminal2,
   IconTrash,
   IconUsers,
 } from "@tabler/icons-react";
 import { CalendarIcon, CalendarOffIcon } from "@/components/icons";
+import { loadBypass, setBypassAllowed, useBypassAllowed } from "@/agent/bypass";
 import { cn } from "@/lib/utils";
 import {
   AlertDialog,
@@ -103,11 +105,13 @@ import { ColorPicker } from "@/components/color-picker";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { playShockwave } from "@/lib/sfx";
-import { checkForUpdates, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
+import { checkCliUpdate, checkForUpdates, installCliUpdate, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
+import { ProviderIcon } from "@/agent/provider-icon";
+import { AgentConnections, useAgentConnections } from "@/components/code/agent-connections";
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
-import { CHAT_WIDTHS, setChatWidth, useChatWidth, type ChatWidth } from "@/telegram/chat-width";
+import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
 import { relativeTime } from "@/format";
 import {
   FIXED_SHORTCUTS,
@@ -171,12 +175,13 @@ const SECTIONS = [
   { id: "home", group: "Features", label: "Home", icon: IconSmartHome, note: "Home settings save automatically." },
   { id: "mail", group: "Features", label: "Mail", icon: IconMail, note: "Mail settings save automatically." },
   { id: "chats", group: "Features", label: "Chats", icon: IconMessages, note: "Chat settings apply right away." },
+  { id: "code", group: "Features", label: "Code", icon: IconTerminal2, note: "Code settings apply right away." },
   { id: "calendar", group: "Features", label: "Calendar", icon: CalendarIcon, note: "Calendar settings save automatically." },
   { id: "tasks", group: "Features", label: "Tasks", icon: IconChecklist, note: "Tasks settings save automatically." },
   { id: "bookmarks", group: "Features", label: "Bookmarks", icon: IconBookmark, note: "Bookmark settings save automatically." },
   { id: "appearance", group: "Relay", label: "Appearance", icon: IconPalette, note: "Appearance changes apply right away." },
   { id: "shortcuts", group: "Relay", label: "Shortcuts", icon: IconKeyboard, note: "Shortcut changes save automatically." },
-  { id: "updates", group: "Relay", label: "Updates", icon: IconRefreshDot, note: "Updates download from GitHub Releases." },
+  { id: "updates", group: "Relay", label: "Updates", icon: IconRefreshDot, note: "Relay updates download from GitHub Releases." },
   { id: "connections", group: "Advanced", label: "Sign-in setup", icon: IconKey, note: "Save to apply sign-in changes." },
 ] as const;
 export type SettingsSection = (typeof SECTIONS)[number]["id"];
@@ -236,7 +241,9 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               </Fragment>
             ))}
           </TabsList>
-          <ScrollArea className="min-h-0 min-w-0 flex-1">
+          {/* Radix wraps the content in a `display: table` box that grows to fit unbroken text
+              (a long path) instead of truncating it; a block keeps it to the pane's width. */}
+          <ScrollArea className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
           <div className="px-8 py-6">
             <TabsContent value="home">
               <SectionTitle>{SECTIONS.find((x) => x.id === "home")!.label}</SectionTitle>
@@ -261,6 +268,10 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
             <TabsContent value="chats">
               <SectionTitle>{SECTIONS.find((x) => x.id === "chats")!.label}</SectionTitle>
               <ChatsTab />
+            </TabsContent>
+            <TabsContent value="code">
+              <SectionTitle>{SECTIONS.find((x) => x.id === "code")!.label}</SectionTitle>
+              <CodeTab />
             </TabsContent>
             <TabsContent value="connections">
               <SectionTitle>{SECTIONS.find((x) => x.id === "connections")!.label}</SectionTitle>
@@ -776,7 +787,7 @@ function Subsection({ title, description, action, children }: {
   children: React.ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3 py-5">
+    <section className="flex flex-col gap-3 py-5 first:pt-0">
       <div className="flex items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h3 className="text-sm font-semibold">{title}</h3>
@@ -1188,19 +1199,59 @@ function MailTab() {
   );
 }
 
+/** Narrow or Wide, for one of the two conversation widths (telegram/chat-width.ts). */
+function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: ChatWidth) => void }) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as ChatWidth)}>
+      <SelectTrigger aria-label="Conversation width"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {(Object.keys(CHAT_WIDTHS) as ChatWidth[]).map((id) => (
+          <SelectItem key={id} value={id}>{CHAT_WIDTHS[id].label}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 function ChatsTab() {
   const width = useChatWidth();
   return (
     <div className="flex flex-col divide-y">
-      <SettingRow title="Conversation width" description="How wide messages and the message box can grow, in chats and Code sessions. In a wider window they stay centred.">
-        <Select value={width} onValueChange={(v) => setChatWidth(v as ChatWidth)}>
-          <SelectTrigger aria-label="Conversation width"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {(Object.keys(CHAT_WIDTHS) as ChatWidth[]).map((id) => (
-              <SelectItem key={id} value={id}>{CHAT_WIDTHS[id].label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <SettingRow title="Conversation width" description="How wide messages and the message box can grow in chats. In a wider window they stay centred.">
+        <WidthSelect value={width} onChange={setChatWidth} />
+      </SettingRow>
+    </div>
+  );
+}
+
+/** Code: the Claude app's "Allow bypass permissions mode", shared with it (agent/bypass.ts), and Code sessions' own width. */
+function CodeTab() {
+  const allowed = useBypassAllowed();
+  const width = useCodeWidth();
+  const agents = useAgentConnections();
+  useEffect(() => loadBypass(), []);
+  return (
+    <div className="flex flex-col divide-y">
+      <Subsection
+        title="Agents"
+        description="Relay runs Claude Code and Codex on this PC, each with its own sign-in and plan limits."
+        action={
+          <Button variant="outline" size="sm" className="shrink-0" disabled={agents.loading} onClick={() => void agents.reload()}>
+            {agents.loading ? <Spinner /> : <IconRefresh />}
+            Refresh
+          </Button>
+        }
+      >
+        <AgentConnections list={agents.list} error={agents.error} />
+      </Subsection>
+      <SettingRow
+        title="Allow bypass permissions mode"
+        description="Adds Bypass permissions to the Mode menu, where Claude never asks before running commands or changing files. This is the Claude app's own setting: turning it on here turns it on there too."
+      >
+        <Switch checked={allowed} onCheckedChange={(on) => void setBypassAllowed(on)} aria-label="Allow bypass permissions mode" />
+      </SettingRow>
+      <SettingRow title="Conversation width" description="How wide messages and the message box can grow in Code sessions. In a wider window they stay centred.">
+        <WidthSelect value={width} onChange={setCodeWidth} />
       </SettingRow>
     </div>
   );
@@ -1463,6 +1514,9 @@ function UpdatesTab() {
   const s = u.status;
   const busy = s.kind === "checking" || s.kind === "downloading" || s.kind === "installing";
   const checked = u.checkedAt ? `Checked ${relativeTime(u.checkedAt)}` : null;
+  const c = u.cli.status;
+  const cliBusy = c.kind === "checking" || c.kind === "updating";
+  const cliChecked = u.cli.checkedAt ? `Checked ${relativeTime(u.cli.checkedAt)}` : null;
 
   return (
     <div className="flex flex-col">
@@ -1476,8 +1530,15 @@ function UpdatesTab() {
               {!isTauri && " · preview"}
             </div>
           </div>
-          <Button variant="outline" disabled={busy} onClick={() => void checkForUpdates()}>
-            {s.kind === "checking" ? <Spinner /> : <IconRefresh />}
+          <Button
+            variant="outline"
+            disabled={busy || cliBusy}
+            onClick={() => {
+              void checkForUpdates();
+              void checkCliUpdate();
+            }}
+          >
+            {s.kind === "checking" || c.kind === "checking" ? <Spinner /> : <IconRefresh />}
             Check for updates
           </Button>
         </div>
@@ -1530,10 +1591,66 @@ function UpdatesTab() {
           </motion.div>
         </AnimatePresence>
       </div>
+      <div className="mt-4 rounded-xl border">
+        <div className="flex items-center gap-4 p-4">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted">
+            <ProviderIcon provider="anthropic" className="size-6" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">Claude Code CLI</div>
+            <div className="text-sm text-muted-foreground">
+              {u.cli.installed ? `Version ${u.cli.installed}` : c.kind === "missing" ? "Not installed" : "Version …"}
+            </div>
+          </div>
+        </div>
+        <Separator />
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.div
+            key={c.kind}
+            className="flex min-h-16 items-center gap-3 px-4 py-3.5"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={quick}
+          >
+            {c.kind === "idle" && <UpdateLine muted>Relay hasn't checked Claude Code CLI since it started.</UpdateLine>}
+            {c.kind === "checking" && <UpdateLine muted>Checking for updates…</UpdateLine>}
+            {c.kind === "missing" && (
+              <UpdateLine icon={<IconAlertCircle className="text-destructive" />} detail="The Code page explains how to install it.">
+                Claude Code CLI isn't installed
+              </UpdateLine>
+            )}
+            {c.kind === "current" && (
+              <UpdateLine icon={<IconCircleCheck className="text-success" />} detail={cliChecked}>
+                Claude Code CLI is up to date
+              </UpdateLine>
+            )}
+            {c.kind === "error" && (
+              <UpdateLine icon={<IconAlertCircle className="text-destructive" />} detail={cliChecked}>
+                {c.message}
+              </UpdateLine>
+            )}
+            {c.kind === "available" && (
+              <>
+                <UpdateLine
+                  icon={<IconDownload className="text-primary" />}
+                  detail="Sessions already open keep the old version until they restart."
+                >
+                  Claude Code CLI {c.latest} is available
+                </UpdateLine>
+                <Button className="shrink-0" onClick={() => void installCliUpdate()}>
+                  Update
+                </Button>
+              </>
+            )}
+            {c.kind === "updating" && <UpdateLine icon={<Spinner />}>Updating Claude Code CLI to {c.latest}…</UpdateLine>}
+          </motion.div>
+        </AnimatePresence>
+      </div>
       <div className="mt-6 flex flex-col divide-y">
         <SettingRow
           title="Check for updates automatically"
-          description="When Relay starts and every few hours. Nothing installs until you choose Update."
+          description="Relay and Claude Code CLI, when Relay starts and every few hours. Nothing installs until you choose Update."
         >
           <Switch checked={u.auto} onCheckedChange={setAutoUpdate} aria-label="Check for updates automatically" />
         </SettingRow>
@@ -1650,7 +1767,7 @@ function ThemeCard({ id, label, selected, onSelect }: {
     <button type="button" onClick={onSelect} aria-pressed={selected} className="group flex flex-col gap-2 text-left outline-none">
       <span
         className={cn(
-          "relative block aspect-[16/10] overflow-hidden rounded-xl border transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) group-focus-visible:border-ring",
+          "relative block aspect-[16/10] overflow-hidden rounded-xl border transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft)",
           selected ? "border-primary ring-1 ring-primary" : "group-hover:border-border-strong",
         )}
       >
@@ -1774,7 +1891,7 @@ function AppearanceTab() {
                   >
                     <img src={appIconSrc(icon.id)} alt="" draggable={false} className="size-10" />
                     {/* The outline follows the icon's own corner shape, 3px out from it. */}
-                    <svg viewBox="0 0 48 48" fill="none" strokeWidth="2" aria-hidden className={cn("pointer-events-none absolute inset-0 size-full transition-[stroke] duration-200", selected ? "stroke-primary" : "stroke-transparent group-focus-visible:stroke-ring")}>
+                    <svg viewBox="0 0 48 48" fill="none" strokeWidth="2" aria-hidden className={cn("pointer-events-none absolute inset-0 size-full transition-[stroke] duration-200", selected ? "stroke-primary" : "stroke-transparent")}>
                       <path d={iconOutlinePath(icon.id, 40, 3)} />
                     </svg>
                   </button>

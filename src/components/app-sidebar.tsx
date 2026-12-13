@@ -22,6 +22,7 @@ import {
 } from "@tabler/icons-react";
 import { CalendarIcon, DraftIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
+import { UsageSidebar, usageMock } from "@/components/code/usage-meter-mock";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -50,7 +51,7 @@ import { useTasks } from "@/tasks/store";
 import { useTodayEvents } from "@/calendar/events";
 import { unreadChats, useTelegram } from "@/telegram/store";
 import { startAgent, useAgent, waitingSessions } from "@/agent/store";
-import { CodeSidebarItems } from "@/components/code/code-sidebar";
+import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LayoutGroup, motion } from "motion/react";
 import { glide } from "@/lib/motion";
@@ -510,11 +511,12 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
   return (
     <Sidebar variant="inset" className={className}>
       <SidebarBrand />
-      <SidebarContent className="hover-pill-host relative isolate">
+      {/* Pinned: the items below scroll under it, fading out at the edge like the model list. */}
+      <SidebarGroup className={cn(GUTTER, "pb-0 shrink-0")}>
+        <ModeSwitch view={view} onView={onView} />
+      </SidebarGroup>
+      <SidebarContent className="hover-pill-host fade-scroll relative isolate">
         <SidebarHoverPill />
-        <SidebarGroup className={cn(GUTTER, "pb-0")}>
-          <ModeSwitch view={view} onView={onView} />
-        </SidebarGroup>
         {/* Both stay mounted and the other one is hidden, so switching keeps what you folded or
             unfolded. Shown again, it fades in (the animation restarts when it stops being hidden). */}
         <div hidden={view.kind !== "code"} className="animate-in fade-in duration-200">
@@ -606,6 +608,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
       </SidebarContent>
 
       <SidebarFooter className={GUTTER}>
+        {view.kind === "code" && usageMock === "sidebar" && <UsageSidebar />}
         {/* The menus' engraved divider, edge to edge across the sidebar (out past the footer's 6px and the
             sidebar's 8px). The footer's own gap puts Settings as far below it as the footer's padding below. */}
         <div
@@ -613,6 +616,11 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
           className="menu-divider -mx-3.5 shrink-0"
         />
         <SidebarMenu>
+          {view.kind === "code" && (
+            <SidebarMenuItem>
+              <ArchivedMenu />
+            </SidebarMenuItem>
+          )}
           <SidebarMenuItem>
             <SidebarMenuButton onClick={onOpenSettings}>
               <IconSettings />
