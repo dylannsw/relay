@@ -62,7 +62,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     >
       <Command shouldFilter={false} value={current} onValueChange={setHighlight} className="rounded-none! bg-transparent p-0">
         <div className="p-2 pb-0">
-          <SearchField value={query} onValueChange={setQuery} placeholder="Search chats from the Claude app and Codex…" autoFocus />
+          <SearchField size="lg" value={query} onValueChange={setQuery} placeholder="Search chats from the Claude app and Codex…" autoFocus />
         </div>
         {/* Rows 4px apart, as in the sidebar, under its sliding hover pill. */}
         <CommandList className="max-h-[26rem] scroll-py-2 p-2 **:[[cmdk-list-sizer]]:relative **:[[cmdk-list-sizer]]:isolate **:[[cmdk-list-sizer]]:flex **:[[cmdk-list-sizer]]:flex-col **:[[cmdk-list-sizer]]:gap-1">
