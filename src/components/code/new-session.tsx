@@ -265,6 +265,13 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
                 }}
                 onOpen={() => void addFolder()}
               />
+              <ModelMenu
+                session={draft}
+                onProvider={(p) => {
+                  rememberProvider(p);
+                  setProvider(p);
+                }}
+              />
               <ModeMenu
                 session={draft}
                 onOpenSettings={onOpenSettings}
@@ -272,13 +279,6 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
                   setMode(m);
                   setPlan(p);
                   box.current?.focus();
-                }}
-              />
-              <ModelMenu
-                session={draft}
-                onProvider={(p) => {
-                  rememberProvider(p);
-                  setProvider(p);
                 }}
               />
             </ComposerOptions>

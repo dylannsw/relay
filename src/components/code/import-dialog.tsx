@@ -8,7 +8,9 @@ import { api, errorText } from "@/api";
 import { importSession } from "@/agent/store";
 import type { AgentImportable } from "@/agent/types";
 import { ProviderIcon } from "@/agent/provider-icon";
-import { Command, CommandDialog, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandDialog, CommandEmpty, CommandItem, CommandList } from "@/components/ui/command";
+import { MenuHoverPill } from "@/components/ui/menu-hover-pill";
+import { SearchField } from "@/components/search-field";
 import { Spinner } from "@/components/ui/spinner";
 import { ago } from "./ago";
 
@@ -17,10 +19,13 @@ const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?
 export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const [list, setList] = useState<AgentImportable[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState("");
   // Read fresh each time it opens: new chats may have started in either app.
   useEffect(() => {
     if (!open) return;
     setList(null);
+    setQuery("");
     api.agent.importable().then(setList).catch((e) => toast.error(errorText(e)));
   }, [open]);
 
@@ -37,20 +42,40 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     }
   };
 
+  // Every word typed must appear in the title, folder or app (cmdk's fuzzy match finds too much).
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = list?.filter((c) => {
+    const text = `${c.title} ${folderName(c.folder)} ${c.provider === "codex" ? "codex" : "claude"}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+  // The highlighted row stays put while it still shows; once searching hides it, the first match takes it.
+  const current = shown?.some((c) => c.id === highlight) ? highlight : (shown?.[0]?.id ?? "");
+
   return (
-    <CommandDialog open={open} onOpenChange={onOpenChange} title="Import a Chat" description="Continue a chat from the Claude app or Codex in Relay.">
-      <Command>
-        <CommandInput placeholder="Search chats from the Claude app and Codex…" />
-        <CommandList className="max-h-96">
-          {!list ? (
+    // The menus' frosted glass. 14px corners: field and rows sit 8px in at rounded-md (6px), concentric.
+    <CommandDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Import a Chat"
+      description="Continue a chat from the Claude app or Codex in Relay."
+      className="menu-glass rounded-[14px]! sm:max-w-xl"
+    >
+      <Command shouldFilter={false} value={current} onValueChange={setHighlight} className="rounded-none! bg-transparent p-0">
+        <div className="p-2 pb-0">
+          <SearchField value={query} onValueChange={setQuery} placeholder="Search chats from the Claude app and Codex…" autoFocus />
+        </div>
+        {/* Rows 4px apart, as in the sidebar, under its sliding hover pill. */}
+        <CommandList className="max-h-[26rem] scroll-py-2 p-2 **:[[cmdk-list-sizer]]:relative **:[[cmdk-list-sizer]]:isolate **:[[cmdk-list-sizer]]:flex **:[[cmdk-list-sizer]]:flex-col **:[[cmdk-list-sizer]]:gap-1">
+          {!shown ? (
             <div className="flex justify-center py-6">
               <Spinner className="text-muted-foreground" />
             </div>
           ) : (
             <>
-              <CommandEmpty>No chats to import.</CommandEmpty>
-              {list.map((c) => (
-                <CommandItem key={c.id} value={`${c.title} ${folderName(c.folder)} ${c.id}`} onSelect={() => void pick(c)} className="gap-2.5" title={c.folder}>
+              <MenuHoverPill list="command" />
+              <CommandEmpty>{list?.length ? "No chats found." : "No chats to import."}</CommandEmpty>
+              {shown.map((c) => (
+                <CommandItem key={c.id} value={c.id} onSelect={() => void pick(c)} className="gap-2.5 rounded-md! px-2.5 [&>.tabler-icon-check]:hidden" title={c.folder}>
                   <ProviderIcon provider={c.provider === "codex" ? "openai" : "anthropic"} className="size-4 shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{c.title || "Untitled"}</span>
@@ -58,7 +83,9 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                       {c.provider === "codex" ? "Codex" : "Claude"} · {folderName(c.folder)}
                     </span>
                   </span>
-                  {busy === c.id ? <Spinner className="size-3.5 text-muted-foreground" /> : <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(c.updatedAt)}</span>}
+                  <span className="ml-auto shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+                    {busy === c.id ? <Spinner className="size-3.5" /> : ago(c.updatedAt)}
+                  </span>
                 </CommandItem>
               ))}
             </>

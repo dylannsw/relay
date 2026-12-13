@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   IconCheck,
   IconChevronDown,
@@ -37,7 +37,6 @@ import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { clearSuggestion, deleteSession, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
 import { EFFORTS, effortsFor, loadCodexModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
@@ -117,7 +116,7 @@ export function ModeMenu({ session, onOpenSettings, onChange }: {
       }}
     >
       <DropdownMenuTrigger asChild>
-        {/* Styled as the chat's Attach button, in its place. */}
+        {/* Styled as the chat's Attach button; at the far right, after the model. */}
         <Button type="button" variant="outline" size="sm" className={cn("text-muted-foreground", session.plan && "text-primary")}>
           {session.plan ? <IconListCheck /> : <IconShieldCheck />}
           {modeLabel(session)}
@@ -125,7 +124,7 @@ export function ModeMenu({ session, onOpenSettings, onChange }: {
       </DropdownMenuTrigger>
       {/* As wide as its longest line, so every mode's line stays on one row. */}
       <DropdownMenuContent
-        align="start"
+        align="end"
         className="w-max min-w-75"
         onKeyDown={(e) => {
           const n = Number(e.key);
@@ -234,21 +233,32 @@ export function ModelMenu({ session, onProvider }: {
 }) {
   usePickVersion();
   const provider = session.provider;
+  // Claude or Codex: chosen before the first message, then kept.
+  const canSwitch = !session.started && !session.external;
   useEffect(() => {
-    if (provider === "codex") void loadCodexModels();
-  }, [provider]);
+    if (provider === "codex" || canSwitch) void loadCodexModels();
+  }, [provider, canSwitch]);
   const { model, effort } = pickFor(session);
-  const list = modelsFor(provider);
   const current = modelFor(model, provider);
-  // A model the saved file names that isn't in the list still shows, checked, after Default.
-  const models = list.some((m) => m.id === model) ? list : [list[0], current, ...list.slice(1)];
+  // One list: Claude's models, then Codex's under a divider (only the session's own once it has started).
+  // A model the saved file names that isn't in its list still shows, checked, after Default.
+  const section = (p: AgentSession["provider"]) => {
+    const list = modelsFor(p);
+    return p !== provider || list.some((m) => m.id === model) ? list : [list[0], current, ...list.slice(1)];
+  };
+  const sections = (canSwitch ? (["claude", "codex"] as const) : [provider]).map((p) => ({ p, models: section(p) }));
   // The model's own steps (Codex models differ); the slider moves along them.
   const steps = effortsFor(provider, model);
   const picked = steps.indexOf((effort ?? current.defaultEffort ?? "medium") as Effort);
   const step = picked >= 0 ? picked : Math.max(0, steps.indexOf("medium"));
   const level = Math.max(0, EFFORTS.findIndex((e) => e.id === steps[step]));
-  // Claude or Codex: chosen before the first message, then kept.
-  const canSwitch = !session.started && !session.external;
+  const pick = (p: AgentSession["provider"], id: string) => {
+    // Saved under the provider it belongs to, so switching to Codex lands on the Codex model picked.
+    setSessionPick({ ...session, provider: p }, { model: id });
+    if (p === provider) return;
+    if (onProvider) return onProvider(p);
+    setProvider(session.id, p).catch((e) => toast.error(errorText(e)));
+  };
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -260,43 +270,40 @@ export function ModelMenu({ session, onProvider }: {
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" className="w-64 gap-0 p-2">
-        {canSwitch && (
-          <Tabs
-            value={provider}
-            onValueChange={(v) => {
-              const p = v as AgentSession["provider"];
-              if (onProvider) return onProvider(p);
-              setProvider(session.id, p).catch((e) => toast.error(errorText(e)));
-            }}
-          >
-            <TabsList className="mb-2 w-full">
-              <TabsTrigger value="claude">
-                <ProviderIcon provider="anthropic" />
-                Claude
-              </TabsTrigger>
-              <TabsTrigger value="codex">
-                <ProviderIcon provider="openai" />
-                Codex
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-        )}
-        <div className="relative isolate flex max-h-60 flex-col gap-1 overflow-y-auto no-scrollbar fade-scroll" role="listbox" aria-label="Model">
+        {/* Out to the menu's edges (padded back in) so the divider between the two runs rim to rim.
+            Opens scrolled to the checked model, which for Codex sits below Claude's. */}
+        <div
+          ref={(el) => {
+            const on = el?.querySelector<HTMLElement>('[aria-selected="true"]');
+            if (el && on) el.scrollTop = on.offsetTop - (el.clientHeight - on.offsetHeight) / 2;
+          }}
+          className="relative isolate -mx-2 flex max-h-72 flex-col gap-1 overflow-y-auto px-2 no-scrollbar fade-scroll"
+          role="listbox"
+          aria-label="Model"
+        >
           <SidebarHoverPill rows='[data-slot="model-option"]' className="menu-hover-pill" />
-          {models.map((m) => (
-            <button
-              key={m.id || "default"}
-              type="button"
-              role="option"
-              aria-selected={m.id === model}
-              data-slot="model-option"
-              onClick={() => setSessionPick(session, { model: m.id })}
-              className="relative flex w-full shrink-0 cursor-default items-center gap-2.5 rounded-md corner-smooth py-1.5 pr-8 pl-2.5 text-left text-sm outline-hidden select-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <ProviderIcon provider={m.provider} className="size-4.5 shrink-0" />
-              {m.label}
-              {m.id === model && <IconCheck className="absolute right-2 size-4.5 shrink-0" />}
-            </button>
+          {sections.map(({ p, models }, i) => (
+            <Fragment key={p}>
+              {i > 0 && <div role="separator" className="menu-divider -mx-2 my-1 shrink-0" />}
+              {models.map((m) => {
+                const on = p === provider && m.id === model;
+                return (
+                  <button
+                    key={m.id || "default"}
+                    type="button"
+                    role="option"
+                    aria-selected={on}
+                    data-slot="model-option"
+                    onClick={() => pick(p, m.id)}
+                    className="relative flex w-full shrink-0 cursor-default items-center gap-2.5 rounded-md corner-smooth py-1.5 pr-8 pl-2.5 text-left text-sm outline-hidden select-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <ProviderIcon provider={m.provider} className="size-4.5 shrink-0" />
+                    {m.label}
+                    {on && <IconCheck className="absolute right-2 size-4.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </Fragment>
           ))}
         </div>
         <div className="menu-divider -mx-2 my-2" />
@@ -593,9 +600,9 @@ function Composer({
             }}
           />
           <ComposerAttach onClick={() => picker.current?.click()} />
-          <ModeMenu session={session} onOpenSettings={onOpenSettings} />
           {usageMock === "composer" && <UsageComposer />}
           <ModelMenu session={session} />
+          <ModeMenu session={session} onOpenSettings={onOpenSettings} />
         </ComposerOptions>
       </ComposerTray>
     </div>

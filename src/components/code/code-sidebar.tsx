@@ -11,7 +11,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { AgentProject, AgentSession } from "@/agent/types";
@@ -69,14 +68,14 @@ export function ArchivedMenu() {
           <span>Archived</span>
         </SidebarMenuButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" className="max-h-96 w-72 overflow-y-auto">
-        <DropdownMenuLabel>Archived</DropdownMenuLabel>
+      {/* As wide as the sidebar's rows (its trigger). */}
+      <DropdownMenuContent side="top" align="start" className="max-h-96 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto">
         {!list ? (
           <div className="flex justify-center py-3">
             <Spinner className="text-muted-foreground" />
           </div>
         ) : list.length === 0 ? (
-          <p className="px-2 pb-2 text-sm text-muted-foreground">Nothing archived.</p>
+          <p className="px-2 py-1.5 text-sm text-muted-foreground">Nothing archived.</p>
         ) : (
           list.map((s) => (
             <DropdownMenuItem

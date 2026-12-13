@@ -11,8 +11,8 @@
 
 /* Dark covers the whole app in Dark, and everything outside the frames in Mixed (the framed
    content, marked .frame, stays light there, and so do dialogs, menus and popovers: keep the
-   popup list here in step with the three .mixed rules below). The command bar (.cmdbar) is the exception: always dark. */
-@custom-variant dark (&:is(.dark *, .mixed *):not(.mixed .frame, .mixed .frame *, .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar), .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) *));
+   popup list here in step with the three .mixed rules below). The command bar is a dialog, so it follows too. */
+@custom-variant dark (&:is(.dark *, .mixed *):not(.mixed .frame, .mixed .frame *, .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]), .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) *));
 
 /* The one red for "down" and "now": Home's falling-delta badge and the calendar's current-time line. */
 :root {
@@ -151,7 +151,7 @@
 /* Mixed theme: the framed content (main panel, email/compose/settings cards) keeps the light
    colours, and so do the popups (dialogs, sheets, popovers, menus, selects, tooltips), wherever they open. */
 .mixed .frame,
-.mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) {
+.mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) {
     color-scheme: light;
     --smooth-ring-color: rgba(0, 0, 0, 0.05);
     /* Relay's accent: the logo blue. Filled buttons, checked boxes, links and unread dots.
@@ -377,7 +377,7 @@
   /* Mixed theme: text inherits body's colour already resolved to the dark theme's near-white,
      so the light frames restate it from their own (light) variables. */
   .mixed .frame,
-  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) {
+  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) {
     @apply text-foreground;
     }
   html {
@@ -454,7 +454,7 @@
      white icons on filled buttons) are already above the floor and stay as they are. */
   :root:not(.dark, .mixed) :is(.tabler-icon, .ph-icon),
   .mixed .frame :is(.tabler-icon, .ph-icon),
-  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]):not(.cmdbar) :is(.tabler-icon, .ph-icon) {
+  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) :is(.tabler-icon, .ph-icon) {
     color: oklch(from currentColor max(l, 0.5) c h);
   }
   /* Native scrollbars match the thin ScrollArea ones. */
@@ -819,8 +819,9 @@
   color: var(--destructive);
 }
 
-/* ==== Toasts: frosted like the command bar ====
-   Same recipe as .cmdbar (80% tint plus --frost-shade of black, blur 20px, saturate 1.5, hairline border, squircle), tinted
+/* ==== Toasts: frosted glass ====
+   80% tint plus --frost-shade of black, blur 20px, saturate 1.5, hairline border, squircle (the command bar's
+   recipe before it moved to the menus' glass), tinted
    to the toast's own theme. Keyed to Sonner's data-sonner-theme, so Mixed (dark toasts over a
    light app) gets the dark glass. Unlayered with one more attribute than Sonner's injected rules,
    so these win. --normal-bg stays the solid popover colour: Sonner paints the action button's
@@ -1021,14 +1022,10 @@
 }
 
 /* ==== Command bar: the Zen theme's floating URL bar (my-tweaks.css sections 8, 9, 14, 20, 21, 24) ====
-   Dark in every theme (the panel carries .dark, so these tokens are Relay's dark ones). Unlayered, so these
-   win over the Dialog's and cmdk's utility classes. */
+   The menus' frosted glass (.menu-glass, which the panel also carries: tint, blur, rim and shadow), so it
+   follows the theme as they do: light in Light and Mixed, dark in Dark. Unlayered, so these win over the
+   Dialog's and cmdk's utility classes. */
 .cmdbar {
-  /* Frosted, as Zen's open URL bar (zzz-my-arc urlbar.css: arc-urlbar-bg / -blur / -saturation) */
-  --cb-bg: color-mix(in srgb, black var(--frost-shade), color-mix(in srgb, var(--frost-dark) 80%, transparent));
-  --cb-frost: blur(20px) saturate(1.5);
-  --cb-edge: var(--border);
-  --cb-outline: rgb(0 0 0 / 45%);
   --cb-text: var(--foreground);
   --cb-text-muted: var(--muted-foreground);
   /* Translucent, not Relay's solid accent / muted: over the frosted panel a solid fill blocks the frost and stays
@@ -1044,7 +1041,7 @@
   --cb-squircle: superellipse(2.3);
 }
 /* The panel: 810px (90vw at most), centred in the window at any height (it re-centres as the
-   list's height glides); a hairline border, a dark 1px outline just outside it, and a deep shadow. */
+   list's height glides). Its surface comes from .menu-glass. */
 .cmdbar {
   display: block;
   top: 50%;
@@ -1052,17 +1049,11 @@
   width: min(810px, 90vw);
   max-width: none;
   padding: 0;
-  background-color: var(--cb-bg);
-  backdrop-filter: var(--cb-frost);
   /* above the window-wide shockwave (--z-shockwave, App.tsx), which stays above the dimmed overlay (--z-overlay), so the
      wave runs under the bar */
   z-index: var(--z-command-bar);
-  border: 1px solid var(--cb-edge);
-  outline: 1px solid var(--cb-outline);
-  outline-offset: 0;
   border-radius: var(--cb-radius);
   corner-shape: var(--cb-squircle);
-  box-shadow: 0 20px 40px rgb(0 0 0 / 50%);
   color: var(--cb-text);
   letter-spacing: 0.3px;
 }
@@ -1094,8 +1085,7 @@
     backdrop-filter: blur(0px) saturate(1);
     background-color: transparent;
     border-color: transparent;
-    outline-color: transparent;
-    box-shadow: 0 20px 40px transparent;
+    box-shadow: none;
   }
 }
 @keyframes cb-content-out {
