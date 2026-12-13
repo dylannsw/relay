@@ -107,6 +107,7 @@ import { Switch } from "@/components/ui/switch";
 import { playShockwave } from "@/lib/sfx";
 import { checkCliUpdate, checkForUpdates, installCliUpdate, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
 import { ProviderIcon } from "@/agent/provider-icon";
+import { AgentConnections, useAgentConnections } from "@/components/code/agent-connections";
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
@@ -784,7 +785,7 @@ function Subsection({ title, description, action, children }: {
   children: React.ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3 py-5">
+    <section className="flex flex-col gap-3 py-5 first:pt-0">
       <div className="flex items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h3 className="text-sm font-semibold">{title}</h3>
@@ -1225,9 +1226,22 @@ function ChatsTab() {
 function CodeTab() {
   const allowed = useBypassAllowed();
   const width = useCodeWidth();
+  const agents = useAgentConnections();
   useEffect(() => loadBypass(), []);
   return (
     <div className="flex flex-col divide-y">
+      <Subsection
+        title="Agents"
+        description="Relay runs Claude Code and Codex on this PC, each with its own sign-in and plan limits."
+        action={
+          <Button variant="outline" size="sm" className="shrink-0" disabled={agents.loading} onClick={() => void agents.reload()}>
+            {agents.loading ? <Spinner /> : <IconRefresh />}
+            Refresh
+          </Button>
+        }
+      >
+        <AgentConnections list={agents.list} error={agents.error} />
+      </Subsection>
       <SettingRow
         title="Allow bypass permissions mode"
         description="Adds Bypass permissions to the Mode menu, where Claude never asks before running commands or changing files. This is the Claude app's own setting: turning it on here turns it on there too."

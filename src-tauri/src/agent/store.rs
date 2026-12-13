@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::types::{Item, ItemBody, Mode, Project, Session};
+use super::types::{Item, ItemBody, Mode, Project, Provider, Session};
 use crate::error::Result;
 
 const SCHEMA: &str = r#"
@@ -46,6 +46,13 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
     // Columns added since the first agent.db.
+    // Which agent runs it, and Codex's id for its thread.
+    for (column, kind) in [("provider", "TEXT NOT NULL DEFAULT 'claude'"), ("thread_id", "TEXT")] {
+        let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1")?.exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} {kind};"))?;
+        }
+    }
     for column in ["from_claude", "renamed", "hidden"] {
         let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1")?.exists([column])?;
         if !has {
@@ -132,6 +139,8 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         from_claude: r.get(9)?,
         renamed: r.get(10)?,
         hidden: r.get(11)?,
+        provider: Provider::parse(&r.get::<_, String>(12)?),
+        thread_id: r.get(13)?,
         live: false,
         running: false,
         waiting: 0, busy_elsewhere: false,
@@ -140,7 +149,7 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     })
 }
 
-const SESSION_COLS: &str = "id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden";
+const SESSION_COLS: &str = "id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden, provider, thread_id";
 
 pub fn sessions(conn: &Connection) -> Result<Vec<Session>> {
     let mut stmt = conn.prepare(&format!("SELECT {SESSION_COLS} FROM sessions ORDER BY updated_at DESC"))?;
@@ -154,13 +163,13 @@ pub fn session(conn: &Connection, id: &str) -> Result<Session> {
 
 pub fn save_session(conn: &Connection, s: &Session) -> Result<()> {
     conn.execute(
-        "INSERT INTO sessions (id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO sessions (id, project_id, title, mode, plan, started, model, created_at, updated_at, from_claude, renamed, hidden, provider, thread_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(id) DO UPDATE SET title = ?3, mode = ?4, plan = ?5, started = ?6, model = ?7, updated_at = ?9,
-           renamed = ?11, hidden = ?12",
+           renamed = ?11, hidden = ?12, provider = ?13, thread_id = ?14",
         params![
             s.id, s.project_id, s.title, s.mode.as_str(), s.plan, s.started, s.model, s.created_at, s.updated_at, s.from_claude,
-            s.renamed, s.hidden
+            s.renamed, s.hidden, s.provider.as_str(), s.thread_id
         ],
     )?;
     Ok(())

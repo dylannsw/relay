@@ -4,7 +4,8 @@
 
 import { useSyncExternalStore } from "react";
 import { api, errorText, type AgentEvent } from "@/api";
-import type { AgentCliStatus, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
+import type { AgentCliStatus, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession } from "./types";
+import { lastProvider, rememberProvider } from "./model-pick";
 import { drainQueues } from "./queue";
 
 export interface AgentState {
@@ -175,8 +176,15 @@ export function selectSession(id: string | null) {
   dropDraft(left);
 }
 
+/** Picks Claude or Codex for a session that hasn't started; new sessions start with it too. */
+export async function setProvider(id: string, provider: AgentProvider) {
+  rememberProvider(provider);
+  upsertSession(await api.agent.setProvider(id, provider));
+}
+
 export async function newSession(projectId: string, mode: AgentMode, plan: boolean): Promise<AgentSession> {
-  const s = await api.agent.newSession(projectId, mode, plan);
+  const provider = lastProvider();
+  const s = await api.agent.newSession(projectId, mode, plan && provider === "claude", provider);
   const left = state.selectedId;
   set({ items: { ...state.items, [s.id]: [] }, selectedId: s.id });
   upsertSession(s);

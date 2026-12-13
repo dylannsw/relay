@@ -9,7 +9,7 @@ import type {
 } from "./bookmarks/types";
 import { mockTelegramEvents } from "./telegram/mock";
 import { mockAgentEvents } from "./agent/mock";
-import type { AgentAnswer, AgentCliStatus, AgentItem, AgentMode, AgentProject, AgentSession } from "./agent/types";
+import type { AgentAnswer, AgentCliStatus, AgentConnection, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel } from "./agent/types";
 import type { TgChatList, TgEvent, TgFormat, TgMembers, TgMention, TgMessage, TgProgress, TgReactor, TgStatus, TgStickerSet, TgTopic } from "./telegram/types";
 import type {
   Account,
@@ -308,8 +308,11 @@ export const api = {
     /** Removes it from Relay; the folder is untouched. */
     removeProject: (id: string) => call<void>("agent_remove_project", { id }),
     sessions: () => call<AgentSession[]>("agent_sessions"),
-    newSession: (projectId: string, mode: AgentMode, plan: boolean) =>
-      call<AgentSession>("agent_new_session", { projectId, mode, plan }),
+    newSession: (projectId: string, mode: AgentMode, plan: boolean, provider?: AgentProvider) =>
+      call<AgentSession>("agent_new_session", { projectId, mode, plan, provider }),
+    setProvider: (sessionId: string, provider: AgentProvider) => call<AgentSession>("agent_set_provider", { sessionId, provider }),
+    codexModels: () => call<CodexModel[]>("agent_codex_models"),
+    connections: () => call<AgentConnection[]>("agent_connections"),
     items: (sessionId: string) => call<AgentItem[]>("agent_items", { sessionId }),
     /** `model` and `effort` are the composer's picks; null leaves them to Claude Code's defaults. */
     /** `images`: pictures attached to the message, as data URLs. */

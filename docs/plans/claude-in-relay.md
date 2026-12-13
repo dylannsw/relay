@@ -34,6 +34,7 @@ release yet.
 | 2026-12-13 | Orchestrator dropped, nested sessions with it. Built on 2026-12-13 (a `relay` tool server giving every session `start_session`, `list_sessions`, `read_session`, `send_message` and `stop_session`, rules for when to delegate, a Done / Files / Left / Risks report from each child, children nested in the sidebar and shown as cards and message rows), committed in 913dcff, then removed the same day. Why: the work here is mostly short, iterative fixes run by hand, so per-session status and notifications matter more than an agent that delegates. Sessions the Claude app started from one another now list flat; messages between its sessions are hidden like its other events. Kept from that work: picture attachments, the session rail, the task list belonging to its turn. |
 | 2026-12-13 | The changed-files card counts from git: Relay snapshots the project as a git tree when you send (a copy of the index plus `add -A`, so your index, branch and stash are untouched) and again when the turn ends, and lists what differs. Changes made by commands now count, and a file whose line endings alone flipped doesn't. Kept in agent.db (`turn_changes`); older turns, Claude app turns and folders outside git still add up their edit tool calls. |
 | 2026-12-13 | Projects are Relay's own list in agent.db, fed by Claude's sessions (later Codex's) and the folders you add. A folder joins when a session runs there and stays with no sessions left; Remove takes it off the list (`removed_at`) and it comes back only with a newer session there. Sources report their folders through `session_folders()`, so a second provider adds projects without changing the sidebar. Claude's session files, the watcher and history reading are unchanged. |
+| 2026-12-13 | Codex as a second agent (Phase 6). A new session picks Claude or Codex in the model menu (a switch above the models, there until the first message; new sessions start with the last one picked) and keeps it for life (`provider`, `thread_id` in agent.db). Codex runs as `codex app-server` from the Codex app's package (`agent/codex.rs`), one per live session, with the same items, approvals, questions, Stop and idle shutdown as Claude; its models and their effort steps come from Codex (`model/list`), and Plan is hidden for it. Your Codex threads show in their projects and feed the project list; the Codex app's scratch folders (`Documents\Codex\<date>\…`) are skipped. Checked live with one thread (reply, resume, approval, history read back). |
 | 2026-12-06 | Git changes view, like the Claude app diff view (local sessions): a header button shows the project +/- since the last commit and opens a panel titled "main → working tree" (60% of the page, 360 to 860px; refresh, file-list toggle, ×; Esc closes; one side panel at a time). Every changed file, new ones included, is a header that folds (chevron, name, folder in grey, +/-; diffs over 500 lines start folded) over its lines edge to edge, wrapped, with old and new line numbers; unchanged stretches show as "N unmodified lines" and "Show more lines" rows that open to the lines read from disk. A file list on the right jumps to a file. Backend `agent/git.rs`: `agent_git_diff` runs `git diff HEAD` in the session folder and adds untracked files as all-added (binary or over 1 MB: header only), `agent_read_file` reads a repo file (refused outside the repo). Read again as each turn ends. Mock `agent/mock-git.ts` for the preview. The per-turn changed-files panel now uses the same flat file sections (`FileSection` in `diff-panel.tsx`) instead of cards. Then: the header button is the file-diff icon alone (no +/-). Opening lagged because every file was drawn and syntax-highlighted at once (highlighting runs in render; a real branch is thousands of lines), and each open re-read git and rebuilt every file: a file now draws only when it comes within 600px of view (until then it holds its estimated height), and a re-read that finds the same diff keeps what is drawn. Panel header: refresh, Collapse all / Expand all (one arrow-autofit-height icon, its tooltip saying which), file list toggle as list-details, ×. Neither column draws a scrollbar; the file list never scrolls sideways (the folder truncates first, then the name). Unmodified-line rows drawn as the Claude app does: a plain line, no bar, in the file name size (`--text-sm`), chevrons in the number gutter (down over up when closed, one down for "Show more lines", one up when open) and the text where code starts; an opened row stays above its lines and folds them away again. No space above the first line or below the last (`file-diff-flush`). File-type icons by extension in the headers and list (`code/file-icon.tsx`: TS, React, JS, CSS, HTML, JSON braces, Markdown, Rust, Python, Go, Vue, SQL, images, shell, config; anything else the code icon), new files named in green. Then: the per-turn file panel is gone. A changed-files card row now opens the changes panel scrolled to that file (matched by the end of its full path; a toast if it has nothing uncommitted), and the card drops View changes, takes the file-type icons, has no fill (outline only) and a tint-hover row hover. Unmodified-line rows sit between full-width lines in the gutter divider style, which stops at them. The gutter divider is now each new-number cell's right border instead of a 1px filled box: borders snap to device pixels, the box blurred to look thicker at 165% scaling. Unmodified-line rows are now a row-wide ghost `Button` (its 18px icon and 6px gap), the icon centred under the file header chevron (no side borders), text the header size: one icon whatever the state (chevrons-down-up closed, up when open, down for Show more lines), so the row stays 38px when opened and folded (two stacked chevrons had changed its height). Opening the panel (from the card especially) stuttered: every update re-rendered every drawn file, and files drew during the slide. Each file is now memoized with path-taking callbacks, and files wait to draw until the 240ms slide has finished (280ms timer). Then: that wait left the panel empty while it slid in, so it is gone; instead the first screenful of files from the one opened (or the top) draws at once, the rest as they come into view, and the opened file stays pinned to the top while files above it draw taller than estimated (until you scroll, click or type, or 1s). Then: closing lagged because the panel narrowed beside the conversation, which wrapped its whole text again on every frame, and every open or close drew the whole conversation again (`ItemList` now memoized, its callbacks stable). The panel now closes by sliding off over the conversation, which takes its full width at once (`SlideAside`); opening still widens beside it. The panel reopens as you left it: the file list shown or hidden (kept in localStorage, across restarts), and folded files and where you had scrolled (the file at the top and how far down it, per project while Relay runs; a card row still goes to its file). Then: sliding off over the conversation looked wrong, the conversation already full width while the panel trailed, so both panels (changes and plan, `SlideAside`) widen in and narrow away again, the conversation edge moving with them; while one moves, messages out of view skip layout (`[data-sliding]` gives them `content-visibility: auto`, styles.css) and the panel contents are `contain: strict` at their fixed width, so each frame wraps only what is on screen. Expand all hung: folded, every file fit on one screen and was marked drawn, so unfolding drew and highlighted them all at once. A file is now marked drawn only while open, Collapse all clears the marks, and Expand all keeps the file at the top in place and draws the screenful from there, the rest as you scroll. Then: opening scrolled the conversation, because a skipped message holds its last recorded height and none was recorded until skipping began, so every message out of view fell to the 120px fallback (the conversation went from 1088 to 2196px tall in the first frame); `contain-intrinsic-size: auto` is now always on so heights are recorded, and only `content-visibility` waits for the slide. Not yet: comparing against another branch (worktree sessions), remote (SSH/cloud) sessions, the app open-in-editor and viewed marks, search. |
 
 ### Where to pick up
@@ -438,11 +439,73 @@ Done when: two sessions can work on two branches of Relay at once, and I can see
 
 Done when: selecting tasks and pressing Send to Claude starts a working session in one step.
 
-## Phase 6: Codex
+## Phase 6: Codex (built, to try in the app)
 
-A second adapter, `src-tauri/src/agent/codex.rs`, emitting the same `AgentEvent`. T3 Code drives
-Codex through its app-server protocol (`packages/effect-codex-app-server`), which is the place to
-start. Projects and sessions pick a provider.
+A second adapter, `src-tauri/src/agent/codex.rs`, giving the same items and events as
+`claude.rs`. Each session stores its provider in agent.db and keeps it for life: no switching, no
+handoffs. Researched 2026-12-13 against this PC.
+
+**Install.** No `codex` on PATH. The Codex desktop app (Microsoft Store, 26.1209) bundles the CLI at
+`<package>\app\resources\codex.exe` (codex-cli 0.177.0-alpha), logged in with ChatGPT (Plus).
+The package folder is versioned and changes with every update, so Relay finds it from the
+package's install location (`Get-AppxPackage OpenAI.Codex`, once per launch) after trying PATH.
+T3 Code downloads its own copy instead; Relay doesn't need to.
+
+**app-server, not `codex exec`.** `exec` runs one prompt to the end: no approvals, questions,
+interrupt or live items. `codex app-server` is what the Codex app and T3 Code use: JSON-RPC as one
+JSON object per line on stdio (as Relay already does with Claude), `initialize` then
+`initialized`, and one process can host many threads. Relay runs one per live session (in its
+project folder, ended when idle like Claude's), plus one long-lived reader for listing threads,
+reading history and models. `codex app-server generate-ts` writes the exact protocol of the installed version.
+Methods used: `thread/list`, `thread/read` (with turns), `thread/start`, `thread/resume`,
+`turn/start`, `turn/interrupt`, `model/list`; streamed `item/started`, `item/completed`,
+`item/agentMessage/delta`, `turn/started`, `turn/completed`.
+
+**Sessions on disk.** Each thread is `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`;
+archived ones move to `~/.codex/archived_sessions` as `.jsonl.zst`. `state_5.sqlite` indexes them
+(table `threads`: `cwd` with a `\\?\` prefix, title, model, effort, archived, source).
+On this PC: 47 threads, 39 of them Codex's own "Guardian review" sub-threads, and 8 live rollout
+files. A thread's folder is `session_meta.cwd` in its file. Relay reads none of these directly: `thread/list` gives
+each thread's folder, name and time and leaves sub-threads out, `thread/read` gives its history
+(the items in the file are the same shapes), and `thread/resume` continues it. The watcher only
+checks whether `session_index.jsonl` or `state_5.sqlite-wal` changed before asking again. Codex
+sessions feed projects through `session_folders()`. Threads in the Codex app's scratch folders
+(`Documents\Codex\<date>\<first words>`, made for chats not tied to a repo) are skipped: they
+would each become a project.
+
+Threads Relay starts are written by Codex itself, so they show in the Codex app too (listed by
+`thread/list` with the same source as the app's own). A Relay session keeps its own id and stores
+the thread's in `thread_id`; a thread found outside Relay uses the thread id as the session id.
+
+**Items.** UserMessage → your message; AgentMessage → narration (`phase: commentary`) or the reply;
+Reasoning → skipped (encrypted on this account); CommandExecution → a
+command step; FileChange → an edit step with its unified diff; McpToolCall → a tool step.
+
+**Approvals and questions.** Codex asks with server requests: `item/commandExecution/requestApproval`
+(command, folder, reason) and `item/fileChange/requestApproval` become the approval card;
+`item/tool/requestUserInput` (questions with options) becomes the question dock. Answers: Allow →
+`accept`, Allow for session → `acceptForSession`, Deny → `decline`.
+
+**Modes.** Codex has an approval policy, a sandbox and a reviewer:
+| Relay | Codex |
+| --- | --- |
+| Manual | `untrusted`, `workspace-write`, reviewer `user` |
+| Accept edits | `on-request`, `workspace-write`, reviewer `user` |
+| Auto | `on-request`, `workspace-write`, reviewer `auto_review` (Codex's own reviewer, like Claude's auto mode) |
+| Bypass permissions | `never`, `danger-full-access` |
+
+**Models.** From `model/list` at run time: 8 shown on this PC (gpt-6.2-sol the default, then
+gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-luna), each with its own
+effort steps (low, medium, high, xhigh, max, and ultra on the newer ones) and default. The menu
+shows the session provider's list; the effort slider takes that model's steps.
+
+**Left out at first.** Plan mode (Codex has one, but the stable protocol can't start a turn in it,
+so Plan is hidden for Codex); steering a running turn (Relay's queue sends next instead); usage
+and rate limits; archived threads; the Codex app's own projects, sections, goals and memories;
+showing Guardian (auto review) verdicts; the git-based changed-files card is there for Codex too,
+but the per-edit fallback only for edits Codex reports as file changes. A thread open in the Codex
+app at the same time may refuse to resume; Relay shows the error. Not yet tried in the running app,
+only through the manager in `live_codex` and the menu against the mock.
 
 ## Out of scope
 

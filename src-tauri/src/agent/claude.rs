@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::types::{Approval, ApprovalState, Item, ItemBody, Mode, Outcome};
+use super::types::{plan_name, Approval, ApprovalState, Item, ItemBody, Mode, Outcome, UsageWindow};
 
 // ---------------------------------------------------------------------------------------------
 // Finding the CLI
@@ -216,8 +216,8 @@ pub enum Action {
     Upsert(Item),
     /// More text for a streaming text item. Shown, not stored: the item is stored when it ends.
     Delta { item_id: String, text: String },
-    /// The CLI started (or resumed) the session.
-    Started { model: Option<String> },
+    /// The CLI started (or resumed) the session. `thread`: Codex's id for a thread it just started.
+    Started { model: Option<String>, thread: Option<String> },
     /// Claude wants an answer: an approval, a question or a plan.
     Waiting { request_id: String, tool_use_id: String },
     /// A request Claude no longer needs answered.
@@ -246,6 +246,40 @@ pub struct Adapter {
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// The usage limits in a `rate_limit_event`, which Claude Code sends with each reply: the 5-hour
+/// and weekly windows, and a model's own weekly one (`seven_day_opus`) when the plan has it.
+pub fn usage_of(v: &Value) -> Option<Vec<UsageWindow>> {
+    let windows = v["rate_limit_info"]["unifiedWindows"].as_object()?;
+    let mut out: Vec<UsageWindow> = windows
+        .iter()
+        .filter_map(|(k, w)| {
+            let (minutes, rest) = match (k.strip_prefix("five_hour"), k.strip_prefix("seven_day")) {
+                (Some(r), _) => (300, r),
+                (_, Some(r)) => (10080, r),
+                _ => return None,
+            };
+            let model = rest.strip_prefix('_').map(plan_name);
+            // `utilization` is a fraction of the limit.
+            Some(UsageWindow::new(minutes, model.as_deref(), w["utilization"].as_f64()? * 100.0, w["resetsAt"].as_i64()))
+        })
+        .collect();
+    out.sort_by(|a, b| a.minutes.cmp(&b.minutes).then(a.label.cmp(&b.label)));
+    (!out.is_empty()).then_some(out)
+}
+
+/// `claude auth status`'s answer: (signed in, email, plan).
+pub fn auth_of(v: &Value) -> (bool, Option<String>, Option<String>) {
+    if !v["loggedIn"].as_bool().unwrap_or(false) {
+        return (false, None, None);
+    }
+    let plan = match v["subscriptionType"].as_str() {
+        Some(p) => Some(plan_name(p)),
+        None if v["authMethod"].as_str().is_some_and(|m| m.contains("key")) => Some("API key".into()),
+        None => None,
+    };
+    (true, v["email"].as_str().map(String::from), plan)
 }
 
 impl Adapter {
@@ -342,7 +376,7 @@ impl Adapter {
         // them inside the Agent card). Their approvals still come through as control requests.
         let nested = !v["parent_tool_use_id"].is_null() && v.get("parent_tool_use_id").is_some();
         match ty {
-            "system" if sub == "init" => vec![Action::Started { model: v["model"].as_str().map(String::from) }],
+            "system" if sub == "init" => vec![Action::Started { model: v["model"].as_str().map(String::from), thread: None }],
             "system" if sub == "permission_denied" => self.denied(v),
             "stream_event" if !nested => self.stream(&v["event"]),
             "assistant" if !nested => self.assistant(v),
@@ -1333,6 +1367,24 @@ the error"));
             let _ = std::fs::remove_file(f);
         }
         let _ = std::fs::remove_dir_all(projects_dir().unwrap().join(project_slug(&dir.path().display().to_string())));
+    }
+
+    #[test]
+    fn usage_and_login_from_the_cli() {
+        let v = json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed", "unifiedWindows": {
+            "seven_day": { "utilization": 0.14, "resetsAt": 1797692400, "status": "allowed" },
+            "five_hour": { "utilization": 0.71, "resetsAt": 1797157800, "status": "allowed" },
+            "seven_day_opus": { "utilization": 0.5, "resetsAt": 1797692400 },
+        } } });
+        let w = usage_of(&v).unwrap();
+        assert_eq!(w.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["5-hour limit", "Weekly limit", "Weekly limit (Opus)"]);
+        assert!((w[0].used - 71.0).abs() < 1e-9);
+        assert_eq!(w[0].resets_at, Some(1797157800000));
+        assert!(usage_of(&json!({ "type": "rate_limit_event", "rate_limit_info": {} })).is_none());
+
+        let auth = json!({ "loggedIn": true, "authMethod": "claude.ai", "email": "me@example.com", "subscriptionType": "pro" });
+        assert_eq!(auth_of(&auth), (true, Some("me@example.com".into()), Some("Pro".into())));
+        assert_eq!(auth_of(&json!({ "loggedIn": false })), (false, None, None));
     }
 
     #[test]

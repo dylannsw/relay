@@ -13,6 +13,9 @@ export interface AgentProject {
  */
 export type AgentMode = "supervised" | "auto" | "acceptEdits" | "fullAccess";
 
+/** Which agent runs a session, fixed for its life. */
+export type AgentProvider = "claude" | "codex";
+
 export interface AgentSession {
   id: string;
   projectId: string;
@@ -39,8 +42,18 @@ export interface AgentSession {
   fromClaude: boolean;
   /** Found in Claude Code's files but not used in Relay yet. Sending a message brings it in. */
   external: boolean;
-  /** "Claude app" or "Claude Code", for one started outside Relay. */
+  /** "Claude app", "Claude Code" or "Codex app", for one started outside Relay. */
   origin: string | null;
+  provider: AgentProvider;
+}
+
+/** A model Codex offers, from its `model/list`. */
+export interface CodexModel {
+  id: string;
+  label: string;
+  efforts: string[];
+  defaultEffort: string | null;
+  isDefault: boolean;
 }
 
 export type ApprovalState = "pending" | "allowed" | "denied" | "cancelled";
@@ -102,6 +115,24 @@ export interface AgentAnswer {
   message?: string;
   /** AskUserQuestion: question text to the chosen label(s), comma-separated for several. */
   answers?: Record<string, string>;
+}
+
+/** How Relay reaches one agent: its CLI, the login it uses and its usage limits. */
+export interface AgentConnection {
+  provider: AgentProvider;
+  path: string | null;
+  version: string | null;
+  signedIn: boolean;
+  account: string | null;
+  plan: string | null;
+  usage: AgentUsage | null;
+  error: string | null;
+}
+
+/** Usage limits at one moment (`at`, ms). */
+export interface AgentUsage {
+  windows: { label: string; used: number; resetsAt: number | null }[];
+  at: number;
 }
 
 export interface AgentCliStatus {

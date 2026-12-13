@@ -16,7 +16,7 @@ const projects: AgentProject[] = [
 const session = (id: string, projectId: string, title: string, ago: number, extra: Partial<AgentSession> = {}): AgentSession => ({
   id, projectId, title, mode: "supervised", plan: false, started: true, model: "claude-opus-5-5", effort: "high",
   createdAt: now - ago - 10 * min, updatedAt: now - ago, live: false, running: false, waiting: 0, busyElsewhere: false,
-  fromClaude: false, external: false, origin: null, ...extra,
+  fromClaude: false, external: false, origin: null, provider: "claude", ...extra,
 });
 
 const sessions: AgentSession[] = [
@@ -371,10 +371,39 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
     case "agent_new_session": {
       const s = session(`s${sessions.length + 1}-${Date.now()}`, args.projectId as string, "", 0, {
         started: false, mode: args.mode as AgentMode, plan: Boolean(args.plan), model: null, effort: null,
+        provider: args.provider === "codex" ? "codex" : "claude",
       });
       sessions.unshift(s);
       items[s.id] = [];
       return delay({ ...s }) as Promise<T>;
+    }
+    case "agent_set_provider": {
+      const s = sessions.find((x) => x.id === sid);
+      if (!s) throw new Error("No such session.");
+      s.provider = args.provider === "codex" ? "codex" : "claude";
+      if (s.provider === "codex") s.plan = false;
+      return delay({ ...s }) as Promise<T>;
+    }
+    case "agent_connections": {
+      const at = Date.now();
+      const h = 3_600_000;
+      return delay([
+        { provider: "claude", path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: "2.1.330", signedIn: true, account: "you@example.com", plan: "Pro", error: null,
+          usage: { at: at - 12 * 60_000, windows: [
+            { label: "5-hour limit", used: 71, resetsAt: at + 2.2 * h },
+            { label: "Weekly limit", used: 14, resetsAt: at + 4.5 * 24 * h },
+          ] } },
+        { provider: "codex", path: "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\resources\\codex.exe", version: "0.177.0-alpha.2.1", signedIn: true, account: "you@example.com", plan: "Plus", error: null,
+          usage: { at, windows: [
+            { label: "5-hour limit", used: 86, resetsAt: at + 0.9 * h },
+            { label: "Weekly limit", used: 3, resetsAt: at + 6 * 24 * h },
+          ] } },
+      ], 700) as Promise<T>;
+    }
+    case "agent_codex_models": {
+      const steps = ["low", "medium", "high", "xhigh", "max", "ultra"];
+      const m = (id: string, label: string, efforts = steps, isDefault = false) => ({ id, label, efforts, defaultEffort: "medium", isDefault });
+      return delay([m("gpt-6.2-sol", "GPT-6.2 Sol", steps, true), m("gpt-6.2-astra", "GPT-6.2 Astra"), m("gpt-6-luna", "GPT-6 Luna", steps.slice(0, 5))]) as Promise<T>;
     }
     case "agent_items":
       return delay((items[sid] ?? []).map((x) => ({ ...x }))) as Promise<T>;

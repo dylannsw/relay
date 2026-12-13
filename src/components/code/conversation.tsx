@@ -34,8 +34,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
-import { deleteSession, loadItems, setMode, useAgent } from "@/agent/store";
-import { EFFORTS, MODELS, modelFor, pickFor, setSessionPick, usePickVersion } from "@/agent/model-pick";
+import { deleteSession, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
+import { EFFORTS, effortsFor, loadCodexModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
@@ -84,8 +85,11 @@ function ModeMenu({ session, onOpenSettings }: { session: AgentSession; onOpenSe
   };
   const bypass = !session.plan && session.mode === "fullAccess";
   const rows = [
-    ...MODES.slice(0, 3).map((m) => ({ ...m, on: !session.plan && session.mode === m.id, pick: () => change(m.id, false) })),
-    { id: "plan", label: "Plan", hint: "Create a plan before making changes", on: session.plan, pick: () => change(session.mode, true) },
+    ...MODES.slice(0, 3).map((m) => ({ ...m, hint: m.hint.replace("Claude", agentName(session)), on: !session.plan && session.mode === m.id, pick: () => change(m.id, false) })),
+    // Codex can't start a turn in plan mode through its protocol yet.
+    ...(session.provider === "claude"
+      ? [{ id: "plan", label: "Plan", hint: "Create a plan before making changes", on: session.plan, pick: () => change(session.mode, true) }]
+      : []),
     // Usable while it's the session's mode even if the setting was turned off since.
     allowed || bypass
       ? { ...MODES[3], on: bypass, pick: () => change("fullAccess", false) }
@@ -159,13 +163,17 @@ function ModeKey({ n, on }: { n: number; on: boolean }) {
   );
 }
 
-/** Low stays grey; Medium to Max run teal, blue, indigo, purple (see --effort-* in styles.css). */
+/** The agent running a session, as the UI names it. */
+const agentName = (s: AgentSession) => (s.provider === "codex" ? "Codex" : "Claude");
+
+/** Low stays grey; Medium to Ultra run teal, blue, indigo, purple, rose (see --effort-* in styles.css). */
 const EFFORT_TINT: (string | undefined)[] = [
   undefined,
   "var(--effort-teal)",
   "var(--effort-blue)",
   "var(--effort-indigo)",
   "var(--effort-purple)",
+  "var(--effort-rose)",
 ];
 
 /** The effort's name, rolling up when the slider goes higher and down when it goes lower. */
@@ -209,11 +217,22 @@ function EffortLabel({ level }: { level: number }) {
  */
 function ModelMenu({ session }: { session: AgentSession }) {
   usePickVersion();
+  const provider = session.provider;
+  useEffect(() => {
+    if (provider === "codex") void loadCodexModels();
+  }, [provider]);
   const { model, effort } = pickFor(session);
-  const current = modelFor(model);
+  const list = modelsFor(provider);
+  const current = modelFor(model, provider);
   // A model the saved file names that isn't in the list still shows, checked, after Default.
-  const models = MODELS.some((m) => m.id === model) ? MODELS : [MODELS[0], current, ...MODELS.slice(1)];
-  const level = Math.max(0, EFFORTS.findIndex((e) => e.id === (effort ?? "medium")));
+  const models = list.some((m) => m.id === model) ? list : [list[0], current, ...list.slice(1)];
+  // The model's own steps (Codex models differ); the slider moves along them.
+  const steps = effortsFor(provider, model);
+  const picked = steps.indexOf((effort ?? current.defaultEffort ?? "medium") as Effort);
+  const step = picked >= 0 ? picked : Math.max(0, steps.indexOf("medium"));
+  const level = Math.max(0, EFFORTS.findIndex((e) => e.id === steps[step]));
+  // Claude or Codex: chosen before the first message, then kept.
+  const canSwitch = !session.started && !session.external;
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -225,6 +244,20 @@ function ModelMenu({ session }: { session: AgentSession }) {
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" className="w-64 gap-0 p-2">
+        {canSwitch && (
+          <Tabs value={provider} onValueChange={(p) => setProvider(session.id, p as AgentSession["provider"]).catch((e) => toast.error(errorText(e)))}>
+            <TabsList className="mb-2 w-full">
+              <TabsTrigger value="claude">
+                <ProviderIcon provider="anthropic" />
+                Claude
+              </TabsTrigger>
+              <TabsTrigger value="codex">
+                <ProviderIcon provider="openai" />
+                Codex
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        )}
         <div className="relative isolate flex max-h-60 flex-col gap-1 overflow-y-auto no-scrollbar fade-scroll" role="listbox" aria-label="Model">
           <SidebarHoverPill rows='[data-slot="model-option"]' className="menu-hover-pill" />
           {models.map((m) => (
@@ -256,11 +289,11 @@ function ModelMenu({ session }: { session: AgentSession }) {
         <Slider
           className="mt-1.5"
           min={0}
-          max={EFFORTS.length - 1}
-          value={level}
+          max={steps.length - 1}
+          value={step}
           tint={EFFORT_TINT[level]}
-          squares={level > 0}
-          onValueChange={(i) => setSessionPick(session, { effort: EFFORTS[i].id })}
+          squares={step > 0}
+          onValueChange={(i) => setSessionPick(session, { effort: steps[i] })}
           aria-label="Effort"
         />
       </PopoverContent>
@@ -488,7 +521,7 @@ function Composer({
               }
             }}
             rows={1}
-            placeholder={pending ? "Or reply directly…" : session.title ? "Reply to Claude" : "What should Claude do?"}
+            placeholder={pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}
             aria-label="Message to Claude"
             // The chat box's type and padding.
             className="no-scrollbar max-h-50 min-h-[calc(1.4em+16px)] pt-3 pr-4 pb-1 pl-[18px] text-title leading-[1.4] md:text-title"
@@ -682,7 +715,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
           ) : items.length === 0 ? (
             <ConversationEmptyState className="py-16">
               <p className="text-sm text-muted-foreground">
-                Claude works in <span className="font-mono text-xs">{project?.path}</span>.
+                {agentName(session)} works in <span className="font-mono text-xs">{project?.path}</span>.
                 <br />
                 Tell it what to do.
               </p>
