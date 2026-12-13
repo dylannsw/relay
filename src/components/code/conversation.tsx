@@ -415,6 +415,25 @@ function Composer({
   const queued = useQueue(session.id);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), [session.id]);
+  // Typing anywhere on the page goes into the box, as on Home; "/" just jumps there. Skipped while
+  // you're typing somewhere else, a dialog or menu is open, or the page is hidden behind another.
+  // It listens first (capture) so a plain letter types rather than firing an app shortcut.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.length !== 1 || e.key === " ") return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true'], [role=menu], [role=listbox]")) return;
+      if (document.querySelector("[role=dialog], [role=alertdialog], [role=menu], [role=listbox]")) return;
+      const el = box.current;
+      if (!el || el.disabled || !el.offsetParent) return;
+      if (e.key === "/") e.preventDefault();
+      el.focus();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   // The agent's guess at your next message: the empty box's placeholder, and Tab takes it.
   const guess = useAgent().suggestions[session.id];
   const suggestion = !pending && !session.running && !text && !pics.length ? guess : undefined;

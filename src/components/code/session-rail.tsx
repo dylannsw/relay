@@ -1,10 +1,8 @@
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
-import { IconBrain, IconChevronDown, IconChevronRight, IconDeviceDesktop, IconDeviceLaptop, IconFileDiff, IconFolder, IconGitBranch, IconNotes } from "@tabler/icons-react";
-import { api } from "@/api";
+import { useMemo, type ComponentType, type ReactNode } from "react";
+import { IconChevronDown, IconDeviceLaptop, IconFileDiff, IconFolder, IconGitBranch } from "@tabler/icons-react";
 import type { AgentProject, AgentSession } from "@/agent/types";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import type { useGitDiff } from "./diff-panel";
 
@@ -78,19 +76,6 @@ export function SessionRail({
   git: ReturnType<typeof useGitDiff>;
   onOpenChanges: () => void;
 }) {
-  // Whether the project has a CLAUDE.md; unknown (null) until read.
-  const [hasInstructions, setHasInstructions] = useState<boolean | null>(null);
-  useEffect(() => {
-    setHasInstructions(null);
-    if (!project) return;
-    let live = true;
-    api.agent
-      .readFile(project.path, "CLAUDE.md")
-      .then((t) => live && setHasInstructions(t.length > 0))
-      .catch(() => live && setHasInstructions(false));
-    return () => void (live = false);
-  }, [project?.path]);
-
   const files = git.files ?? [];
   const added = files.reduce((n, f) => n + f.added, 0);
   const removed = files.reduce((n, f) => n + f.removed, 0);
@@ -100,7 +85,6 @@ export function SessionRail({
   // The folder's name, then its path cut in the middle so both ends show.
   const path = project?.path ?? "";
   const shortPath = path.length > 26 ? `${path.slice(0, 14)}…${path.slice(-8)}` : path;
-  const [remote, setRemote] = useState(false);
 
   return (
     <ScrollArea className="h-full">
@@ -114,23 +98,6 @@ export function SessionRail({
           </Row>
         )}
         {git.branch && <Row icon={IconGitBranch}>{git.branch}</Row>}
-        <Row
-          icon={IconNotes}
-          end={
-            hasInstructions === false ? (
-              <Button variant="ghost" size="xs" disabled title="Not wired up yet">
-                Add
-              </Button>
-            ) : undefined
-          }
-        >
-          Instructions
-        </Row>
-        <Row icon={IconBrain}>Memory</Row>
-        {/* No backend for Remote Control: shown, but off and disabled. */}
-        <Row icon={IconDeviceDesktop} end={<Switch size="sm" checked={remote} onCheckedChange={setRemote} disabled aria-label="Remote Control" />}>
-          Remote Control
-        </Row>
 
         <div className="mx-2 mt-3 border-t" />
         <Heading>Context</Heading>
@@ -164,14 +131,6 @@ export function SessionRail({
         <p className="mt-2 px-2 text-xs text-muted-foreground">Compacted {CONTEXT.compacted}</p>
 
         <div className="mx-2 mt-3 border-t" />
-        {/* MOCK: connected MCP servers aren't listed by the backend. */}
-        <Row end={<span className="text-muted-foreground">7 connected</span>}>
-          <span className="flex items-center gap-1">
-            Connectors <IconChevronRight className="size-4 text-muted-foreground" />
-          </span>
-        </Row>
-
-        <div className="mx-2 border-t" />
         <Heading>Changes</Heading>
         {files.length > 0 ? (
           <div className="flex items-center gap-1">

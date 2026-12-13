@@ -21,7 +21,6 @@ export interface AgentModel {
 }
 
 export const MODELS: AgentModel[] = [
-  { id: "", label: "Default", provider: "anthropic" },
   { id: "claude-fable-5-2", label: "Claude Fable 5.2", provider: "anthropic" },
   { id: "claude-opus-5-5", label: "Claude Opus 5.5", provider: "anthropic" },
   { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", provider: "anthropic" },
@@ -62,10 +61,10 @@ export function loadCodexModels() {
   return codexLoading;
 }
 
-/** The models the menu lists for a provider, its own default first. */
+/** The models the menu lists for a provider. */
 export function modelsFor(provider: AgentProvider): AgentModel[] {
   if (provider === "claude") return MODELS;
-  return [{ id: "", label: "Default", provider: "openai" }, ...codexModels];
+  return codexModels;
 }
 
 /** The effort steps a model offers, low to high. */
@@ -138,7 +137,8 @@ export function pickFor(session: PickSession): ModelPick {
   const live = o && o.base.model === session.model && o.base.effort === session.effort ? o.pick : undefined;
   const last = lastBy[session.provider];
   return {
-    model: live?.model ?? session.model ?? last.model,
+    // No "Default" entry: a session with nothing saved takes the last chat's model, else the first listed.
+    model: live?.model || session.model || last.model || modelsFor(session.provider)[0]?.id || "",
     effort: live?.effort ?? asEffort(session.effort) ?? last.effort,
   };
 }
