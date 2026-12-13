@@ -134,6 +134,17 @@ pub fn mark_pruned_projects(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Once (version 2): forgets every session Relay had, its own and the Claude app's it listed or
+/// hid, so Relay starts from only what's started or imported after. The conversations themselves
+/// are Claude Code's and Codex's files, untouched.
+pub fn clear_sessions_once(conn: &Connection) -> Result<()> {
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 2 {
+        return Ok(());
+    }
+    conn.execute_batch("DELETE FROM sessions; DELETE FROM turn_changes; PRAGMA user_version = 2;")?;
+    Ok(())
+}
+
 fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         id: r.get(0)?,

@@ -254,6 +254,20 @@ export async function deleteSession(sessionId: string, forever = false) {
   });
 }
 
+/** Brings an archived session back, under its folder, and opens it. */
+export async function restoreSession(id: string) {
+  await api.agent.restoreSession(id);
+  await refresh();
+  selectSession(id);
+}
+
+/** Imports a chat from the Claude app or Codex, under its folder, and opens it. */
+export async function importSession(id: string) {
+  const s = await api.agent.importSession(id);
+  await refresh();
+  selectSession(s.id);
+}
+
 /** Sessions with a request waiting for you, for the sidebar badge. */
 export const waitingSessions = (s: AgentState) => s.sessions.filter((x) => x.waiting > 0).length;
 

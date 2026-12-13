@@ -16,6 +16,16 @@ export type AgentMode = "supervised" | "auto" | "acceptEdits" | "fullAccess";
 /** Which agent runs a session, fixed for its life. */
 export type AgentProvider = "claude" | "codex";
 
+/** A chat in the Claude app or Codex that can be imported into Relay. */
+export interface AgentImportable {
+  id: string;
+  provider: AgentProvider;
+  title: string;
+  /** The folder it ran in, where it continues. */
+  folder: string;
+  updatedAt: number;
+}
+
 export interface AgentSession {
   id: string;
   projectId: string;

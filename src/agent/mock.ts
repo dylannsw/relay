@@ -2,7 +2,7 @@
 // Replies stream in word by word, and approvals, questions and plans can be answered.
 
 import type { AgentEvent } from "@/api";
-import type { AgentAnswer, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
+import type { AgentAnswer, AgentImportable, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
 import { MOCK_DIFF, MOCK_FILES } from "./mock-git";
 
 const now = Date.now();
@@ -25,7 +25,17 @@ const sessions: AgentSession[] = [
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
   session("s3", "p2", "Pick an accent colour for the sidebar", 50 * min, { live: true, waiting: 1, mode: "acceptEdits" }),
   session("s4", "p1", "Plan worktree support", 3 * 60 * min, { live: true, waiting: 1, plan: true }),
-  session("s5", "p1", "Bookmark video player controls", 26 * 60 * min, { fromClaude: true, external: true, origin: "Claude app", model: null, effort: null, busyElsewhere: true }),
+];
+/** Chats in the Claude app and Codex, offered by Import Chat. */
+const importable: AgentImportable[] = [
+  { id: "s5", provider: "claude", title: "Bookmark video player controls", folder: "C:\\Users\\you\\Projects\\relay", updatedAt: now - 26 * 60 * min },
+  { id: "c1", provider: "codex", title: "Speed up the Telegram sticker grid", folder: "C:\\Users\\you\\Projects\\relay", updatedAt: now - 2 * 24 * 60 * min },
+  { id: "c2", provider: "codex", title: "Shopify section schema cleanup", folder: "C:\\Users\\you\\Projects\\dontbonk-shopify-theme", updatedAt: now - 5 * 24 * 60 * min },
+];
+/** Sessions archived in Relay, for the Archived menu. */
+const archived: AgentSession[] = [
+  session("s7", "p1", "Try a denser inbox layout", 3 * 24 * 60 * min),
+  session("s8", "p2", "Port the theme to Shopify 2.0", 9 * 24 * 60 * min, { fromClaude: true, origin: "Claude app" }),
 ];
 
 let seq = 0;
@@ -463,7 +473,36 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       return delay(MOCK_FILES[String(args.path)] ?? "") as Promise<T>;
     case "agent_delete_session": {
       const i = sessions.findIndex((s) => s.id === sid);
-      if (i >= 0) sessions.splice(i, 1);
+      if (i >= 0) {
+        const [gone] = sessions.splice(i, 1);
+        if (!args.forever) archived.unshift(gone);
+      }
+      return delay(undefined) as Promise<T>;
+    }
+    case "agent_importable":
+      return delay(importable.map((c) => ({ ...c }))) as Promise<T>;
+    case "agent_import": {
+      const i = importable.findIndex((c) => c.id === sid);
+      if (i < 0) return Promise.reject("That chat isn't there anymore.");
+      const [c] = importable.splice(i, 1);
+      let p = projects.find((x) => x.path === c.folder);
+      if (!p) {
+        p = { id: `p${projects.length + 1}`, name: c.folder.split("\\").pop()!, path: c.folder, createdAt: now };
+        projects.push(p);
+      }
+      const s = session(c.id, p.id, c.title, Date.now() - c.updatedAt, {
+        provider: c.provider,
+        fromClaude: c.provider === "claude",
+        origin: c.provider === "codex" ? "Codex app" : "Claude app",
+      });
+      sessions.push(s);
+      return delay({ ...s }) as Promise<T>;
+    }
+    case "agent_archived_sessions":
+      return delay(archived.map((s) => ({ ...s }))) as Promise<T>;
+    case "agent_restore_session": {
+      const i = archived.findIndex((s) => s.id === sid);
+      if (i >= 0) sessions.push(...archived.splice(i, 1));
       return delay(undefined) as Promise<T>;
     }
     default:

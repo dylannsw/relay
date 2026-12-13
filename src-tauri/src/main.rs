@@ -207,6 +207,10 @@ fn main() {
             agent::agent_set_bypass_allowed,
             agent::agent_rename_session,
             agent::agent_delete_session,
+            agent::agent_archived_sessions,
+            agent::agent_restore_session,
+            agent::agent_importable,
+            agent::agent_import,
             agent::git::agent_git_diff,
             agent::git::agent_read_file,
         ])

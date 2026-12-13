@@ -9,7 +9,7 @@ import type {
 } from "./bookmarks/types";
 import { mockTelegramEvents } from "./telegram/mock";
 import { mockAgentEvents } from "./agent/mock";
-import type { AgentAnswer, AgentCliStatus, AgentConnection, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel } from "./agent/types";
+import type { AgentAnswer, AgentCliStatus, AgentConnection, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel } from "./agent/types";
 import type { TgChatList, TgEvent, TgFormat, TgMembers, TgMention, TgMessage, TgProgress, TgReactor, TgStatus, TgStickerSet, TgTopic } from "./telegram/types";
 import type {
   Account,
@@ -330,6 +330,12 @@ export const api = {
     rename: (sessionId: string, title: string) => call<void>("agent_rename_session", { sessionId, title }),
     /** Archives a session (hidden from Relay, kept for the Claude app); `forever` deletes its saved conversation too. */
     deleteSession: (sessionId: string, forever = false) => call<void>("agent_delete_session", { sessionId, forever }),
+    /** Sessions archived in Relay, most recent first. */
+    archivedSessions: () => call<AgentSession[]>("agent_archived_sessions"),
+    restoreSession: (sessionId: string) => call<void>("agent_restore_session", { sessionId }),
+    /** Chats in the Claude app and Codex that could be imported, newest first. */
+    importable: () => call<AgentImportable[]>("agent_importable"),
+    importSession: (sessionId: string) => call<AgentSession>("agent_import", { sessionId }),
     /** The project's git changes against its last commit, new files included, as unified diff text. */
     gitDiff: (cwd: string) => call<{ branch: string | null; diff: string }>("agent_git_diff", { cwd }),
     /** A file of the project's repository as it is on disk; `path` as git names it. */

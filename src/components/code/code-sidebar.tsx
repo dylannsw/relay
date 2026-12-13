@@ -2,11 +2,18 @@
 // The Code page beside it shows the conversation picked here.
 
 import { useState } from "react";
-import { IconArchive, IconCircleCheck, IconFolder, IconFolderMinus, IconFolderOpen, IconPencil, IconPlus, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
+import { IconArchive, IconCircleCheck, IconFileImport, IconFolder, IconFolderMinus, IconFolderOpen, IconPencil, IconPlus, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
-import { errorText } from "@/api";
-import { deleteSession, newSession, openNewSession, removeProject, renameSession, selectSession, useAgent } from "@/agent/store";
+import { api, errorText } from "@/api";
+import { deleteSession, newSession, openNewSession, removeProject, renameSession, restoreSession, selectSession, useAgent } from "@/agent/store";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { AgentProject, AgentSession } from "@/agent/types";
 import {
   AlertDialog,
@@ -32,6 +39,8 @@ import {
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { ProviderIcon } from "@/agent/provider-icon";
+import { ago } from "./ago";
+import { ImportDialog } from "./import-dialog";
 import { RowChevron } from "@/components/sidebar-row";
 import { ease } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -39,14 +48,55 @@ import { cn } from "@/lib/utils";
 /** What's waiting for you to confirm deleting: one session, or every session in a project. */
 type Deleting = { sessions: AgentSession[]; project?: AgentProject } | null;
 
-/** How long ago, as short as the row allows: now, 7m, 2h, 3d, 5w. */
-function ago(ms: number) {
-  const m = Math.floor((Date.now() - ms) / 60_000);
-  if (m < 1) return "now";
-  if (m < 60) return `${m}m`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)}h`;
-  if (m < 7 * 24 * 60) return `${Math.floor(m / (24 * 60))}d`;
-  return `${Math.floor(m / (7 * 24 * 60))}w`;
+
+/**
+ * Above Settings in Code mode: the sessions you archived, read when it opens. Picking one restores
+ * it under its folder, with its history, and opens it.
+ */
+export function ArchivedMenu() {
+  const agent = useAgent();
+  const [list, setList] = useState<AgentSession[] | null>(null);
+  const load = () => {
+    setList(null);
+    api.agent.archivedSessions().then(setList).catch((e) => toast.error(errorText(e)));
+  };
+  const folder = (id: string) => agent.projects.find((p) => p.id === id)?.name ?? "";
+  return (
+    <DropdownMenu onOpenChange={(o) => o && load()}>
+      <DropdownMenuTrigger asChild>
+        <SidebarMenuButton>
+          <IconArchive />
+          <span>Archived</span>
+        </SidebarMenuButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="max-h-96 w-72 overflow-y-auto">
+        <DropdownMenuLabel>Archived</DropdownMenuLabel>
+        {!list ? (
+          <div className="flex justify-center py-3">
+            <Spinner className="text-muted-foreground" />
+          </div>
+        ) : list.length === 0 ? (
+          <p className="px-2 pb-2 text-sm text-muted-foreground">Nothing archived.</p>
+        ) : (
+          list.map((s) => (
+            <DropdownMenuItem
+              key={s.id}
+              title="Restore and open it"
+              onSelect={() => restoreSession(s.id).catch((e) => toast.error(errorText(e)))}
+              className="gap-2.5"
+            >
+              <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{s.title || "Untitled"}</span>
+                <span className="block truncate text-xs text-muted-foreground">{folder(s.projectId)}</span>
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>
+            </DropdownMenuItem>
+          ))
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 /** A session's state at a glance: waiting for you, working, done while you were away, or nothing. */
@@ -62,7 +112,7 @@ async function archive(sessions: AgentSession[]) {
   try {
     for (const s of sessions) await deleteSession(s.id);
     toast(sessions.length === 1 ? "Session archived" : `${sessions.length} sessions archived`, {
-      description: "Still in the Claude app.",
+      description: "Restore it from Archived, above Settings.",
     });
   } catch (e) {
     toast.error(errorText(e));
@@ -105,12 +155,16 @@ function SessionItem({ s, selected, done, onDelete }: { s: AgentSession; selecte
                 type="button"
                 className="w-full"
                 onClick={() => selectSession(s.id)}
-                title={s.external && s.origin ? `From the ${s.origin}. Send a message to continue it in Relay.` : undefined}
+                title={s.origin ? `Imported from the ${s.origin}` : undefined}
               >
                 <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3.5 shrink-0" />
                 <span className={cn("min-w-0 flex-1 truncate", !s.title && "text-muted-foreground")}>{s.title || "New session"}</span>
-                {/* Still the other app's until you send a message here. */}
-                {s.external && s.origin && <span className="shrink-0 text-xs text-muted-foreground">{s.origin}</span>}
+                {/* Imported from the Claude app or Codex: which one, as a small tag. */}
+                {s.origin && (
+                  <span className="shrink-0 rounded-sm border px-1 text-[0.6875rem] leading-4 text-muted-foreground">
+                    {s.origin.startsWith("Codex") ? "Codex" : "Claude"}
+                  </span>
+                )}
                 <SessionDot s={s} done={done} />
                 <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>
               </button>
@@ -341,6 +395,7 @@ export function CodeSidebarItems() {
     }
   };
   const one = deleting?.sessions.length === 1 && !deleting.project;
+  const [importing, setImporting] = useState(false);
 
   return (
     <>
@@ -353,6 +408,12 @@ export function CodeSidebarItems() {
               <span>New Session</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton onClick={() => setImporting(true)}>
+              <IconFileImport />
+              <span>Import Chat</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
         </SidebarMenu>
       </SidebarGroup>
     )}
@@ -360,7 +421,7 @@ export function CodeSidebarItems() {
       <SidebarGroupLabel>Projects</SidebarGroupLabel>
       <SidebarGroupContent>
         {agent.loaded && agent.projects.length === 0 && (
-          <p className="px-2 py-2 text-xs text-muted-foreground">Choose a folder with New Session to start working in it.</p>
+          <p className="px-2 py-2 text-xs text-muted-foreground">Start a session with New Session, or bring one in from the Claude app or Codex with Import Chat.</p>
         )}
         <SidebarMenu>
           {projects.map((p) => (
@@ -382,6 +443,8 @@ export function CodeSidebarItems() {
           ))}
         </SidebarMenu>
       </SidebarGroupContent>
+
+      <ImportDialog open={importing} onOpenChange={setImporting} />
 
       <AlertDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
         <AlertDialogContent>

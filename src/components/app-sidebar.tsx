@@ -51,7 +51,7 @@ import { useTasks } from "@/tasks/store";
 import { useTodayEvents } from "@/calendar/events";
 import { unreadChats, useTelegram } from "@/telegram/store";
 import { startAgent, useAgent, waitingSessions } from "@/agent/store";
-import { CodeSidebarItems } from "@/components/code/code-sidebar";
+import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LayoutGroup, motion } from "motion/react";
 import { glide } from "@/lib/motion";
@@ -616,6 +616,11 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
           className="menu-divider -mx-3.5 shrink-0"
         />
         <SidebarMenu>
+          {view.kind === "code" && (
+            <SidebarMenuItem>
+              <ArchivedMenu />
+            </SidebarMenuItem>
+          )}
           <SidebarMenuItem>
             <SidebarMenuButton onClick={onOpenSettings}>
               <IconSettings />
