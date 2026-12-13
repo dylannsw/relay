@@ -770,6 +770,9 @@ pub fn read_desktop_session(path: &Path) -> Option<DesktopSession> {
 #[derive(Debug, Clone)]
 pub struct TranscriptInfo {
     pub title: String,
+    /// The title was given (a rename, or the Claude app's or Claude Code's own name for it), not
+    /// just the first message cut short.
+    pub named: bool,
     /// Which app wrote it, for its label ("Claude app" or "Claude Code").
     pub origin: String,
     /// The model and reasoning effort of the latest reply, whichever app asked for it.
@@ -777,6 +780,46 @@ pub struct TranscriptInfo {
     pub effort: Option<String>,
     /// Its last message isn't a finished reply: a turn is still going (or was cut off).
     pub mid_turn: bool,
+}
+
+/// How the Claude app names a session: a short title for what your first message asks, written
+/// once, before the first reply. Asked of Haiku in one quick run that saves nothing and loads no
+/// settings, tools or MCP servers, in a scratch folder so no project's CLAUDE.md steers it. None if
+/// it fails or gives nothing usable; the message's first line stays the title then.
+pub async fn suggest_title(cli: &Path, message: &str) -> Option<String> {
+    use tokio::io::AsyncWriteExt;
+    const ASK: &str = "Write a short title for the coding session this message starts. Reply with the title only: \
+        2 to 6 words, sentence case, no quotes, no colons, no punctuation at the end. Name the task, like \
+        'Calendar sync recurring events fix' or 'Dark mode toggle'.";
+    let mut cmd = tokio::process::Command::new(cli);
+    cmd.args(["-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+        .args(["--system-prompt", ASK])
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = cmd.spawn().ok()?;
+    // A long first message is cut: its opening says what it's about.
+    let text: String = message.chars().take(2000).collect();
+    let mut stdin = child.stdin.take()?;
+    stdin.write_all(text.as_bytes()).await.ok()?;
+    drop(stdin);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    clean_title(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The model's reply as a title: its first line, without quotes or a closing full stop. None if
+/// that leaves nothing, or more than a title's worth.
+fn clean_title(reply: &str) -> Option<String> {
+    let line = reply.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let t = line.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '\u{201C}' | '\u{201D}')).trim_end_matches('.').trim();
+    (!t.is_empty() && t.chars().count() <= 80).then(|| t.to_string())
 }
 
 /// Reads a saved conversation's title, origin, and the model and effort of its latest reply. None
@@ -833,13 +876,14 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty() && !s.starts_with('<')).map(String::from);
     let model = reply.as_ref().and_then(|r| text(&r["message"]["model"]));
     let effort = reply.as_ref().and_then(|r| text(&r["effort"]));
+    let named = custom.is_some() || ai.is_some();
     let title = custom.or(ai).or_else(|| first.map(|t| clip(t.lines().next().unwrap_or(""), 60))).unwrap_or_default();
     let origin = match entry.as_deref() {
         Some(e) if e.contains("desktop") => "Claude app",
         _ => "Claude Code",
     };
     let mid_turn = last_msg.and_then(|l| serde_json::from_str::<Value>(&l).ok()).is_some_and(|m| mid_turn(&m));
-    Some(TranscriptInfo { title, origin: origin.into(), model, effort, mid_turn })
+    Some(TranscriptInfo { title, named, origin: origin.into(), model, effort, mid_turn })
 }
 
 /// Whether a conversation whose last message is `m` is mid-turn. A turn ends with Claude's reply
@@ -1530,5 +1574,24 @@ the error"));
         assert_eq!(keys, ["zeta", "bypassPermissionsOptInByAccount", "alpha"]);
         assert_eq!(v["globalShortcut"], "x");
         assert_eq!(Mode::parse(Mode::Auto.as_str()), Mode::Auto);
+    }
+
+    #[test]
+    fn titles_are_cleaned_up() {
+        assert_eq!(clean_title("\n  \"Dark mode toggle.\"  \nextra").as_deref(), Some("Dark mode toggle"));
+        assert_eq!(clean_title("**Sidebar rows**").as_deref(), Some("Sidebar rows"));
+        assert_eq!(clean_title("  \n"), None);
+        assert_eq!(clean_title(&"word ".repeat(30)), None);
+    }
+
+    /// Asks the real CLI for a title. Not run by default:
+    /// `cargo test agent::claude::tests::live_title -- --ignored --nocapture`.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore]
+    async fn live_title() {
+        let cli = find_cli().expect("claude CLI");
+        let t = suggest_title(&cli, "the calendar skips recurring events when it syncs, can you fix it").await.expect("a title");
+        println!("{t}");
+        assert!((1..=8).contains(&t.split_whitespace().count()), "{t}");
     }
 }

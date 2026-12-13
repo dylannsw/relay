@@ -89,12 +89,15 @@ pub struct Thread {
     pub id: String,
     pub cwd: String,
     pub title: String,
+    /// The title is the thread's name (from Codex or a rename), not its first message's opening.
+    pub named: bool,
     pub updated_at: i64,
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
 pub fn thread_of(v: &Value) -> Option<Thread> {
+    let named = v["name"].as_str().is_some_and(|n| !n.trim().is_empty());
     let title = [&v["name"], &v["preview"]]
         .iter()
         .find_map(|t| t.as_str().map(str::trim).filter(|t| !t.is_empty()))
@@ -104,6 +107,7 @@ pub fn thread_of(v: &Value) -> Option<Thread> {
         id: v["id"].as_str()?.into(),
         cwd: plain_path(v["cwd"].as_str()?),
         title,
+        named,
         // Seconds in the protocol.
         updated_at: v["updatedAt"].as_i64().unwrap_or(0) * 1000,
         model: v["model"].as_str().map(String::from),

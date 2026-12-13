@@ -2,7 +2,7 @@
 // The Code page beside it shows the conversation picked here.
 
 import { useState } from "react";
-import { IconArchive, IconCircleCheck, IconFileImport, IconFolder, IconFolderMinus, IconFolderOpen, IconPencil, IconPlus, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
+import { IconArchive, IconCircleCheck, IconCircleDotted, IconFileImport, IconFolder, IconFolderMinus, IconFolderOpen, IconPencil, IconPlus, IconRefresh, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { ProviderIcon } from "@/agent/provider-icon";
+import { modelFor } from "@/agent/model-pick";
 import { ago } from "./ago";
 import { ImportDialog } from "./import-dialog";
 import { RowChevron } from "@/components/sidebar-row";
@@ -98,13 +99,53 @@ export function ArchivedMenu() {
   );
 }
 
-/** A session's state at a glance: waiting for you, working, done while you were away, or nothing. */
-function SessionDot({ s, done }: { s: AgentSession; done: boolean }) {
-  if (done && !s.running && !s.waiting) return <IconCircleCheck role="img" aria-label="Done" className="size-3.5 shrink-0 text-success" title="Done" />;
-  if (s.waiting > 0) return <span role="img" aria-label="Waiting for you" className="size-2 shrink-0 rounded-full bg-star" title="Waiting for you" />;
-  if (s.running || s.busyElsewhere) return <Spinner aria-label="Working" className="size-3 shrink-0 text-muted-foreground" />;
-  return null;
+/**
+ * The top line's right end, as T3 Code has it: the session's state in words when it has one
+ * (waiting for you, working, done while you were away), otherwise how long ago it last changed.
+ */
+function SessionStatus({ s, done }: { s: AgentSession; done: boolean }) {
+  const state =
+    s.waiting > 0
+      ? { icon: <IconCircleDotted className="size-3.5" />, label: "Waiting", className: "text-star", title: "Waiting for you" }
+      : s.running || s.busyElsewhere
+        ? { icon: <Spinner className="size-3" />, label: "Working", className: "text-muted-foreground", title: undefined }
+        : done
+          ? { icon: <IconCircleCheck className="size-3.5" />, label: "Done", className: "text-success", title: undefined }
+          : null;
+  if (!state) return <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>;
+  return (
+    <span title={state.title} className={cn("inline-flex shrink-0 items-center gap-1 text-xs font-medium", state.className)}>
+      {state.icon}
+      {state.label}
+    </span>
+  );
 }
+
+/**
+ * The bottom line, muted: the provider and what it last ran on, an imported session's source, then
+ * `children` (its state or age) at the right end.
+ */
+function SessionMeta({ s, children }: { s: AgentSession; children?: React.ReactNode }) {
+  // The icon says which agent, so the model goes without it: "Opus 5.5", not "Claude Opus 5.5".
+  const model = s.model ? modelFor(s.model, s.provider).label.replace(/^(Claude|Codex|OpenAI)\s+/i, "") : "";
+  return (
+    <span className="flex h-4 min-w-0 items-center gap-1.5 text-xs font-normal text-muted-foreground">
+      <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3 shrink-0 opacity-60" />
+      <span className="min-w-0 truncate">{model}</span>
+      {/* Imported from the Claude app or Codex: a refresh icon, the source in its tooltip. */}
+      {s.origin && (
+        <IconRefresh role="img" aria-label={`Imported from the ${s.origin}`} className="size-3 shrink-0">
+          <title>Imported from the {s.origin}</title>
+        </IconRefresh>
+      )}
+      <span className="flex-1" />
+      {children}
+    </span>
+  );
+}
+
+/** A session row as a two-line card: its title on top, the full width; provider, model and state beneath. */
+const CARD = "h-auto w-full flex-col items-stretch gap-0.5 py-1.5";
 
 /** Archives sessions: gone from Relay, kept in Claude Code's files for the Claude app. */
 async function archive(sessions: AgentSession[]) {
@@ -130,42 +171,40 @@ function SessionItem({ s, selected, done, onDelete }: { s: AgentSession; selecte
     <>
       {renaming ? (
         // Same box as the row, so the name stays where it was while you edit it.
-        <SidebarMenuSubButton asChild isActive={selected}>
+        <SidebarMenuSubButton asChild isActive={selected} className={CARD}>
           <div>
-            <input
-              autoFocus
-              defaultValue={s.title}
-              onFocus={(e) => e.currentTarget.select()}
-              onBlur={(e) => finish(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") setRenaming(false);
-              }}
-              aria-label="Session name"
-              className="min-w-0 flex-1 bg-transparent outline-none"
-            />
+            <span className="flex h-5 min-w-0 items-center gap-1.5">
+              <input
+                autoFocus
+                defaultValue={s.title}
+                onFocus={(e) => e.currentTarget.select()}
+                onBlur={(e) => finish(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.currentTarget.blur();
+                  if (e.key === "Escape") setRenaming(false);
+                }}
+                aria-label="Session name"
+                className="min-w-0 flex-1 bg-transparent text-sidebar-foreground outline-none"
+              />
+            </span>
+            <SessionMeta s={s}>
+              <SessionStatus s={s} done={done} />
+            </SessionMeta>
           </div>
         </SidebarMenuSubButton>
       ) : (
         <ContextMenu>
           <ContextMenuTrigger asChild>
-            <SidebarMenuSubButton asChild isActive={selected}>
-              <button
-                type="button"
-                className="w-full"
-                onClick={() => selectSession(s.id)}
-                title={s.origin ? `Imported from the ${s.origin}` : undefined}
-              >
-                <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3.5 shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", !s.title && "text-muted-foreground")}>{s.title || "New session"}</span>
-                {/* Imported from the Claude app or Codex: which one, as a small tag. */}
-                {s.origin && (
-                  <span className="shrink-0 rounded-sm border px-1 text-[0.6875rem] leading-4 text-muted-foreground">
-                    {s.origin.startsWith("Codex") ? "Codex" : "Claude"}
+            <SidebarMenuSubButton asChild isActive={selected} className={CARD}>
+              <button type="button" onClick={() => selectSession(s.id)}>
+                <span className="flex h-5 min-w-0 items-center gap-1.5">
+                  <span className={cn("min-w-0 flex-1 truncate", s.title ? "text-sidebar-foreground" : "text-muted-foreground")}>
+                    {s.title || "New session"}
                   </span>
-                )}
-                <SessionDot s={s} done={done} />
-                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>
+                </span>
+                <SessionMeta s={s}>
+                  <SessionStatus s={s} done={done} />
+                </SessionMeta>
               </button>
             </SidebarMenuSubButton>
           </ContextMenuTrigger>
@@ -339,7 +378,8 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
         </SidebarMenuAction>
       </div>
       {/* No gap or top padding of its own: each row carries its 4px, so a folding row takes it along. */}
-      <SidebarMenuSub className="gap-0 pt-0 pl-3">
+      {/* No indent: the cards run as wide as the project row above them. */}
+      <SidebarMenuSub className="gap-0 pt-0">
         <AnimatePresence initial={false}>
           {open && sessions.length === 0 ? (
             <FoldRow key="start">

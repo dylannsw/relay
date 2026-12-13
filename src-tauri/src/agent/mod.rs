@@ -452,7 +452,9 @@ impl Agent {
             if !s.live && info.mid_turn && now_ms() - updated < BUSY_ELSEWHERE_FOR.as_millis() as i64 {
                 s.busy_elsewhere = true;
             }
-            if !s.renamed && !info.title.is_empty() {
+            // The file's own name for it wins; its first message, cut short, only fills in a blank,
+            // so it doesn't undo the name Relay asked Haiku for.
+            if !s.renamed && !info.title.is_empty() && (info.named || s.title.is_empty()) {
                 s.title = info.title;
             }
             s.updated_at = s.updated_at.max(updated);
@@ -942,7 +944,8 @@ impl Agent {
                     s.model = t.model.clone();
                 }
                 s.effort = t.effort.clone();
-                if !s.renamed && !t.title.is_empty() {
+                // As for Claude: a name wins, the first message's opening only fills in a blank.
+                if !s.renamed && !t.title.is_empty() && (t.named || s.title.is_empty()) {
                     s.title = t.title.clone();
                 }
             }
@@ -1176,14 +1179,20 @@ impl Agent {
             created_at: claude::now(),
             body: shown,
         });
-        self.db(|c| {
+        let first = self.db(|c| {
             let mut s = store::session(c, session_id)?;
-            if s.title.is_empty() {
+            let first = s.title.is_empty();
+            if first {
                 s.title = title_from(text);
             }
             s.updated_at = claude::now();
-            store::save_session(c, &s)
+            store::save_session(c, &s)?;
+            Ok(first.then_some(s.title))
         })?;
+        // Your first message's opening line stands in until Haiku names it, as the Claude app does.
+        if let Some(placeholder) = first.filter(|_| !text.is_empty()) {
+            self.name_session(session_id, text, placeholder);
+        }
         live.running.store(true, Ordering::SeqCst);
         // Taken alongside Claude's first answer rather than before it, so sending isn't held up;
         // Claude can't change a file before the model has answered.
@@ -1203,6 +1212,33 @@ impl Agent {
         }
         self.emit_session(session_id);
         Ok(())
+    }
+
+    /// Asks Haiku for a short title for a new session from its first message, in the background,
+    /// and uses it unless the title changed meanwhile (you renamed it, or the Claude app named it).
+    /// Needs Claude Code even for a Codex session; without it the first line stays.
+    fn name_session(self: &Arc<Self>, session_id: &str, message: &str, placeholder: String) {
+        #[cfg(test)]
+        if std::env::var_os("RELAY_LIVE_TITLES").is_none() {
+            return;
+        }
+        let Some(cli) = claude::find_cli() else { return };
+        let (agent, id, message) = (self.clone(), session_id.to_string(), message.to_string());
+        tauri::async_runtime::spawn(async move {
+            let Some(title) = claude::suggest_title(&cli, &message).await else { return };
+            let changed = agent.db(|c| {
+                let mut s = store::session(c, &id)?;
+                if s.renamed || s.title != placeholder {
+                    return Ok(false);
+                }
+                s.title = title;
+                store::save_session(c, &s)?;
+                Ok(true)
+            });
+            if matches!(changed, Ok(true)) {
+                agent.emit_session(&id);
+            }
+        });
     }
 
     /// A turn ended: what changed in the project since you sent, from git, becomes the turn's
