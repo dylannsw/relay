@@ -1,7 +1,7 @@
 // The sidebar in Code mode: projects with their sessions, in place of Relay's pages and accounts.
 // The Code page beside it shows the conversation picked here.
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { IconArchive, IconFolder, IconFolderOpen, IconPencil, IconPlus, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
@@ -31,6 +31,7 @@ import {
   SidebarMenuSubButton,
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RowChevron } from "@/components/sidebar-row";
 import { ease } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -347,16 +348,23 @@ function ProjectItem({ project, sessions, all, selectedId, onDelete }: {
   );
 }
 
+// TEMPORARY: mockup of splitting the list into Relay's sessions and the Claude app's, switched on by
+// `?sources=tabs`. A Claude app session moves to Relay once you send a message in it.
+const sourceTabs = new URLSearchParams(location.search).get("sources") === "tabs";
+type Source = "relay" | "claude";
+
 /** Projects and their sessions, most recent first. */
 export function CodeSidebarItems() {
   const agent = useAgent();
   const [deleting, setDeleting] = useState<Deleting>(null);
   const [busy, setBusy] = useState(false);
-  const byProject = useMemo(() => {
-    const m = new Map<string, AgentSession[]>();
-    for (const s of agent.sessions) m.set(s.projectId, [...(m.get(s.projectId) ?? []), s]);
-    return m;
-  }, [agent.sessions]);
+  const [source, setSource] = useState<Source>("relay");
+  const fromApp = agent.sessions.filter((s) => s.external);
+  const listed = !sourceTabs ? agent.sessions : source === "claude" ? fromApp : agent.sessions.filter((s) => !s.external);
+  const byProject = new Map<string, AgentSession[]>();
+  for (const s of listed) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
+  // The Claude app's tab only lists the projects it has sessions in.
+  const projects = sourceTabs && source === "claude" ? agent.projects.filter((p) => byProject.has(p.id)) : agent.projects;
 
   const confirmDelete = async () => {
     if (!deleting) return;
@@ -374,13 +382,30 @@ export function CodeSidebarItems() {
 
   return (
     <SidebarGroup className="px-1.5">
-      <SidebarGroupLabel>Projects</SidebarGroupLabel>
+      {sourceTabs ? (
+        <Tabs value={source} onValueChange={(v) => setSource(v as Source)} className="mb-1 px-2.5">
+          <TabsList variant="line" className="h-8 gap-3 p-0">
+            <TabsTrigger value="relay" className="flex-none px-0">Relay</TabsTrigger>
+            <TabsTrigger value="claude" className="flex-none px-0">
+              Claude App
+              {fromApp.length > 0 && <span className="text-xs font-normal text-muted-foreground tabular-nums">{fromApp.length}</span>}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      ) : (
+        <SidebarGroupLabel>Projects</SidebarGroupLabel>
+      )}
       <SidebarGroupContent>
+        {sourceTabs && source === "claude" && (
+          <p className="px-2 pb-2 text-xs text-muted-foreground">
+            {fromApp.length > 0 ? "Sessions from the Claude app. Send a message in one to bring it into Relay." : "Nothing from the Claude app that isn't in Relay already."}
+          </p>
+        )}
         {agent.loaded && agent.projects.length === 0 && (
           <p className="px-2 py-2 text-xs text-muted-foreground">Projects show here once you start a session in them in the Claude app.</p>
         )}
         <SidebarMenu>
-          {agent.projects.map((p) => (
+          {projects.map((p) => (
             <ProjectItem
               key={p.id}
               project={p}
