@@ -21,9 +21,13 @@ export interface AgentState {
   selectedId: string | null;
   /** Each session's guess at your next message, shown in its empty box until a new turn starts. */
   suggestions: Record<string, string>;
+  /** The new-session page is open: you pick a folder and write the first message there. */
+  composing: boolean;
+  /** Sessions whose turn ended while you were elsewhere, marked Done until you open them. */
+  done: Record<string, true>;
 }
 
-let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, selectedId: null, suggestions: {} };
+let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, selectedId: null, suggestions: {}, composing: false, done: {} };
 const listeners = new Set<() => void>();
 let started = false;
 
@@ -41,6 +45,8 @@ function upsertSession(s: AgentSession) {
   const rest = state.sessions.filter((x) => x.id !== s.id);
   // Live updates don't carry where a session came from; keep what the list said.
   const sessions = [...rest, { ...s, origin: s.origin ?? old?.origin ?? null }].sort(byRecent);
+  // A turn ended while you were on another session: Done until you open it.
+  if (old?.running && !s.running && s.id !== state.selectedId && !state.done[s.id]) state = { ...state, done: { ...state.done, [s.id]: true } };
   // A new turn makes the last guess stale.
   if (s.running && state.suggestions[s.id]) {
     const { [s.id]: _, ...suggestions } = state.suggestions;
@@ -187,8 +193,16 @@ function dropDraft(id: string | null) {
 
 export function selectSession(id: string | null) {
   const left = state.selectedId;
-  if (left === id) return;
-  set({ selectedId: id });
+  if (left === id && !state.composing) return;
+  const { [id ?? ""]: _, ...done } = state.done;
+  set({ selectedId: id, composing: false, done });
+  dropDraft(left);
+}
+
+/** Opens the new-session page; the session itself starts when you send its first message. */
+export function openNewSession() {
+  const left = state.selectedId;
+  set({ selectedId: null, composing: true });
   dropDraft(left);
 }
 
@@ -202,7 +216,7 @@ export async function newSession(projectId: string, mode: AgentMode, plan: boole
   const provider = lastProvider();
   const s = await api.agent.newSession(projectId, mode, plan && provider === "claude", provider);
   const left = state.selectedId;
-  set({ items: { ...state.items, [s.id]: [] }, selectedId: s.id });
+  set({ items: { ...state.items, [s.id]: [] }, selectedId: s.id, composing: false });
   upsertSession(s);
   dropDraft(left);
   return s;

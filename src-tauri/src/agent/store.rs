@@ -124,6 +124,16 @@ pub fn project_states(conn: &Connection) -> Result<std::collections::HashMap<Str
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
+/// Whether the one-time move to folders you add (dropping those unused for 30 days) has run.
+pub fn pruned_projects(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 1)
+}
+
+pub fn mark_pruned_projects(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA user_version = 1;")?;
+    Ok(())
+}
+
 fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     Ok(Session {
         id: r.get(0)?,

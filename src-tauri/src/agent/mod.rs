@@ -833,59 +833,49 @@ impl Agent {
         out
     }
 
-    /// Relay's list of projects, kept in agent.db. A folder joins it when a session runs there
-    /// (in Relay or found from a source) or when you add it, and stays with no sessions left,
-    /// until you remove it; a removed one comes back only if a session there is newer than that.
+    /// Relay's list of projects, kept in agent.db: folders you added, or started a session in from
+    /// Relay (which picks one you added). Chats from the Claude app or Codex show under the folder
+    /// they ran in, but never add one to the list, as in T3 Code; a removed folder stays removed
+    /// until you add it again.
     fn discover_projects(&self) -> Result<Vec<Project>> {
+        self.prune_stale_projects_once()?;
         let mut projects = self.db(store::projects)?;
-        let by_folder: HashMap<String, String> = projects.iter().map(|p| (folder_key(&p.path), p.id.clone())).collect();
-        // When each project last had a session: Relay's own, then each source's by folder.
-        let mut used: HashMap<String, i64> = HashMap::new();
-        let mut seen = |id: &str, at: i64| {
-            let e = used.entry(id.to_string()).or_insert(at);
-            *e = (*e).max(at);
-        };
-        for s in self.db(store::sessions)?.iter().filter(|s| !s.hidden) {
-            seen(&s.project_id, s.updated_at);
-        }
-        let mut new_folders: HashMap<String, (String, i64)> = HashMap::new();
-        for (cwd, at) in self.session_folders() {
-            let key = folder_key(&cwd);
-            match by_folder.get(&key) {
-                Some(id) => seen(id, at),
-                None => {
-                    let e = new_folders.entry(key).or_insert((cwd, at));
-                    e.1 = e.1.max(at);
-                }
-            }
-        }
-        for (cwd, at) in new_folders.into_values() {
-            if !Path::new(&cwd).is_dir() {
-                continue;
-            }
-            let folder = PathBuf::from(&cwd);
-            let name = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| cwd.clone());
-            let p = Project { id: new_id(), name, path: cwd, created_at: claude::now() };
-            // A concurrent scan may have added it first; the unique path rejects the second.
-            if self.db(|c| store::insert_project(c, &p)).is_ok() {
-                seen(&p.id, at);
-                projects.push(p);
-            }
-        }
-        let mut states = self.db(store::project_states)?;
-        for (id, at) in &used {
-            let (listed, removed) = states.get(id).copied().unwrap_or((false, None));
-            let join = match removed {
-                Some(r) => *at > r,
-                None => !listed,
-            };
-            if join && self.db(|c| store::list_project(c, id)).is_ok() {
-                states.insert(id.clone(), (true, None));
-            }
-        }
+        let states = self.db(store::project_states)?;
         projects.retain(|p| matches!(states.get(&p.id), Some((true, None))));
         projects.sort_by_key(|p| p.name.to_lowercase());
         Ok(projects)
+    }
+
+    /// Once, on moving from the old list (where any Claude app or Codex chat added its folder):
+    /// keeps the folders with a session, here or there, in the last 30 days, and removes the rest.
+    fn prune_stale_projects_once(&self) -> Result<()> {
+        if self.db(store::pruned_projects)? {
+            return Ok(());
+        }
+        let now = claude::now();
+        let cutoff = now - 30 * 24 * 60 * 60 * 1000;
+        let projects = self.db(store::projects)?;
+        let by_folder: HashMap<String, String> = projects.iter().map(|p| (folder_key(&p.path), p.id.clone())).collect();
+        let mut recent: HashSet<String> = HashSet::new();
+        for s in self.db(store::sessions)?.iter().filter(|s| !s.hidden && s.updated_at >= cutoff) {
+            recent.insert(s.project_id.clone());
+        }
+        for (cwd, at) in self.session_folders() {
+            if at >= cutoff {
+                if let Some(id) = by_folder.get(&folder_key(&cwd)) {
+                    recent.insert(id.clone());
+                }
+            }
+        }
+        let states = self.db(store::project_states)?;
+        self.db(|c| {
+            for p in &projects {
+                if matches!(states.get(&p.id), Some((true, None))) && !recent.contains(&p.id) {
+                    store::remove_project(c, &p.id, now)?;
+                }
+            }
+            store::mark_pruned_projects(c)
+        })
     }
 
     /// A saved conversation's title and origin, read again only when the file changed.
@@ -927,8 +917,9 @@ impl Agent {
             .filter(|s| !s.hidden && !(s.from_claude && archived.contains(s.id.as_str())))
             .map(|s| self.view(s))
             .collect();
+        // Only folders on Relay's list: a chat elsewhere never brings back one you removed.
         let projects: HashMap<String, Project> =
-            self.db(store::projects)?.into_iter().map(|p| (folder_key(&p.path), p)).collect();
+            self.discover_projects()?.into_iter().map(|p| (folder_key(&p.path), p)).collect();
         for d in &desktop {
             if d.archived || known.contains(&d.id) {
                 continue;
@@ -1745,6 +1736,36 @@ mod tests {
         }).collect::<Vec<_>>().join("\n")
     }
 
+    /// Moving to folders you add: once, the listed folders with no session in 30 days go; the
+    /// rest stay, and nothing is pruned again after that.
+    #[test]
+    fn prunes_folders_unused_for_30_days_once() {
+        let data = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(Box::new(|_, _| {}), data.path()).unwrap();
+        agent.desktop_dirs = vec![];
+        agent.codex.lock().unwrap().enabled = false;
+        let day = 24 * 60 * 60 * 1000;
+        let listed = |name: &str, used: i64| {
+            let p = Project { id: new_id(), name: name.into(), path: format!("/work/{name}"), created_at: 0 };
+            agent.db(|c| store::insert_project(c, &p).and_then(|_| store::list_project(c, &p.id))).unwrap();
+            let s = Session {
+                id: new_id(), project_id: p.id.clone(), title: "t".into(), mode: Mode::Supervised, plan: false,
+                started: true, model: None, effort: None, created_at: used, updated_at: used, live: false, running: false, waiting: 0, busy_elsewhere: false,
+                from_claude: false, renamed: false, hidden: false, external: false, origin: None, provider: Provider::Claude, thread_id: None,
+            };
+            agent.db(|c| store::save_session(c, &s)).unwrap();
+            p
+        };
+        let fresh = listed("fresh", claude::now() - 2 * day);
+        listed("stale", claude::now() - 40 * day);
+        let names = |a: &Agent| a.discover_projects().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(&agent), ["fresh"]);
+        // Later, an old folder you add yourself stays.
+        listed("added later", claude::now() - 90 * day);
+        assert_eq!(names(&agent), ["added later", "fresh"]);
+        assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == fresh.id));
+    }
+
     /// History comes from Claude Code's file, with Relay's extras on top, and the watcher notices
     /// when the file changes elsewhere. No CLI needed.
     #[test]
@@ -1782,13 +1803,11 @@ mod tests {
         ];
         std::fs::write(&path, lines.join("\n")).unwrap();
 
-        // Only the desktop app's unarchived session's folder becomes a project, plus one you add
-        // yourself; an empty folder found earlier stays out of the list.
-        let stale = Project { id: new_id(), name: "old".into(), path: "/work/old".into(), created_at: 0 };
-        agent.db(|c| store::insert_project(c, &stale)).unwrap();
-        let projects = agent.discover_projects().unwrap();
-        assert_eq!(projects.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), [cwd.as_str()]);
-        let project = projects[0].clone();
+        // A chat in the Claude app adds no folder, and isn't listed until you add its folder.
+        assert!(agent.discover_projects().unwrap().is_empty());
+        assert!(agent.all_sessions().unwrap().is_empty());
+        let project = Project { id: new_id(), name: "work".into(), path: cwd.clone(), created_at: 0 };
+        agent.db(|c| store::insert_project(c, &project).and_then(|_| store::list_project(c, &project.id))).unwrap();
         let mine = tempfile::tempdir().unwrap();
         let added = Project { id: new_id(), name: "mine".into(), path: mine.path().display().to_string(), created_at: 0 };
         agent.db(|c| store::insert_project(c, &added).and_then(|_| store::list_project(c, &added.id))).unwrap();
@@ -1835,18 +1854,17 @@ mod tests {
         }).unwrap();
         assert!(agent.all_sessions().unwrap().iter().any(|s| s.id == id && s.title == "Mine" && !s.external));
 
-        // Archived in the desktop app, it goes from Relay too, but its project stays: Relay's list
-        // keeps a folder once a session has run there.
+        // Archived in the desktop app, it goes from Relay too, but the folder you added stays.
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(desktop.path().join("local_a.json"), record(true, id, &cwd)).unwrap();
         assert!(!agent.all_sessions().unwrap().iter().any(|s| s.id == id));
         assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
-        // Removed by you, it stays off the list though its sessions are still there...
-        agent.db(|c| store::remove_project(c, &project.id, claude::now() + 60_000)).unwrap();
+        // Removed by you, it stays off the list, however recent its chats...
+        agent.db(|c| store::remove_project(c, &project.id, 0)).unwrap();
         std::fs::write(desktop.path().join("local_a.json"), record(false, id, &cwd)).unwrap();
         assert!(!agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
-        // ...until a session there is newer than the removal.
-        agent.db(|c| store::remove_project(c, &project.id, 0)).unwrap();
+        // ...until you add it again.
+        agent.db(|c| store::list_project(c, &project.id)).unwrap();
         assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
 
         agent.db(|c| {

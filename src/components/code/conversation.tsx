@@ -18,6 +18,7 @@ import { api, errorText } from "@/api";
 import { ComposerAttach, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,7 +50,6 @@ import { smooth } from "@/lib/motion";
 import {
   Conversation as AiConversation,
   ConversationContent,
-  ConversationEmptyState,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { GlanceHost, openPicture } from "@/components/chats/glance";
@@ -82,11 +82,17 @@ const drafts = new Map<string, { text: string; pics: string[] }>();
  * Settings > Code to turn that on. Plan keeps the mode underneath (Relay sends plan mode on top of it), so picking
  * another mode leaves plan mode.
  */
-function ModeMenu({ session, onOpenSettings }: { session: AgentSession; onOpenSettings: () => void }) {
+export function ModeMenu({ session, onOpenSettings, onChange }: {
+  session: AgentSession;
+  onOpenSettings: () => void;
+  /** In place of saving it to the session: the new-session page keeps it until the session starts. */
+  onChange?: (mode: AgentMode, plan: boolean) => void;
+}) {
   const [open, setOpen] = useState(false);
   const allowed = useBypassAllowed();
   const change = (mode: AgentMode, plan: boolean) => {
     setOpen(false);
+    if (onChange) return onChange(mode, plan);
     setMode(session.id, mode, plan).catch((e) => toast.error(errorText(e)));
   };
   const bypass = !session.plan && session.mode === "fullAccess";
@@ -221,7 +227,11 @@ function EffortLabel({ level }: { level: number }) {
  * every session (see model-pick.ts). It floats as the right-click menus do: their glass, rows and
  * sliding hover pill, with the models scrolling (no bar) above the effort slider.
  */
-function ModelMenu({ session }: { session: AgentSession }) {
+export function ModelMenu({ session, onProvider }: {
+  session: AgentSession;
+  /** In place of saving it to the session: the new-session page keeps it until the session starts. */
+  onProvider?: (p: AgentSession["provider"]) => void;
+}) {
   usePickVersion();
   const provider = session.provider;
   useEffect(() => {
@@ -251,7 +261,14 @@ function ModelMenu({ session }: { session: AgentSession }) {
       </PopoverTrigger>
       <PopoverContent side="top" align="end" className="w-64 gap-0 p-2">
         {canSwitch && (
-          <Tabs value={provider} onValueChange={(p) => setProvider(session.id, p as AgentSession["provider"]).catch((e) => toast.error(errorText(e)))}>
+          <Tabs
+            value={provider}
+            onValueChange={(v) => {
+              const p = v as AgentSession["provider"];
+              if (onProvider) return onProvider(p);
+              setProvider(session.id, p).catch((e) => toast.error(errorText(e)));
+            }}
+          >
             <TabsList className="mb-2 w-full">
               <TabsTrigger value="claude">
                 <ProviderIcon provider="anthropic" />
@@ -541,11 +558,21 @@ function Composer({
               }
             }}
             rows={1}
-            placeholder={suggestion ? `${suggestion}  (Tab)` : pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}
+            placeholder={suggestion ? "" : pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}
             aria-label="Message to Claude"
             // The chat box's type and padding.
             className="no-scrollbar max-h-50 min-h-[calc(1.4em+16px)] pt-3 pr-4 pb-1 pl-[18px] text-title leading-[1.4] md:text-title"
           />
+          {/* The suggestion as the placeholder, laid over the empty box in its type and padding, with Tab as a key chip (as the command bar's shortcuts) after it. */}
+          {suggestion && (
+            <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 flex pt-3 pr-4 pl-[18px] text-title leading-[1.4] text-muted-foreground">
+              <span className="min-w-0 truncate">{suggestion}</span>
+              {/* Centred on the text's line: a flex row as tall as it. Outline only, no fill. */}
+              <span className="flex h-[1.4em] shrink-0 items-center pl-2.5">
+                <Kbd className="h-6 min-w-6 bg-transparent px-1.5 text-sm">Tab</Kbd>
+              </span>
+            </div>
+          )}
           {session.running && !text.trim() && !pics.length ? (
             <ComposerSubmit ready label="Stop" icon={<IconPlayerStopFilled />} onClick={stop} />
           ) : (
@@ -733,13 +760,8 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
               <Spinner className="text-muted-foreground" />
             </div>
           ) : items.length === 0 ? (
-            <ConversationEmptyState className="py-16">
-              <p className="text-sm text-muted-foreground">
-                {agentName(session)} works in <span className="font-mono text-xs">{project?.path}</span>.
-                <br />
-                Tell it what to do.
-              </p>
-            </ConversationEmptyState>
+            // A new session: just the composer for now, blank above it.
+            null
           ) : (
             <OpenChange.Provider value={openChange}>
             <OpenFileLink.Provider value={openChange}>
