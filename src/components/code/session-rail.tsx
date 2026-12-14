@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { IconDeviceLaptop, IconFileDiff, IconFolder, IconGitBranch } from "@tabler/icons-react";
 import { api } from "@/api";
 import type { AgentProject, AgentSession, ContextUsage } from "@/agent/types";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { cn } from "@/lib/utils";
-import { ContextBar, FREE, lookOf, sortParts, tokens } from "./context-bar";
+import { ContextBar, tokens, viewOf } from "./context-bar";
 import type { useGitDiff } from "./diff-panel";
 
 export const RAIL_W = 320;
@@ -35,24 +35,37 @@ function Row({ icon: Icon, children, end, onClick }: { icon?: ComponentType<{ cl
 }
 
 /**
+ * Reads in progress, by session. The backend answers a second ask during a read with nothing, so a
+ * second ask (StrictMode's double effect, a session event mid-read) waits for the first instead.
+ */
+const inflight = new Map<string, Promise<ContextUsage | null>>();
+function readContext(id: string, force: boolean) {
+  const known = inflight.get(id);
+  if (known) return known;
+  const read = api.agent.context(id, force).finally(() => inflight.delete(id));
+  inflight.set(id, read);
+  return read;
+}
+
+/**
  * The session's context window, read from the session (a running one reports it after each turn)
  * or asked for when the rail opens. Claude splits it by what fills it; Codex gives one total.
  */
 function ContextSection({ session }: { session: AgentSession }) {
   const [read, setRead] = useState<{ id: string; context: ContextUsage } | null>(null);
-  const [reading, setReading] = useState(false);
+  /** The session being read, so switching away mid-read doesn't mark the next one as read. */
+  const [reading, setReading] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
   const context = session.context ?? (read?.id === session.id ? read.context : null);
 
   const load = useCallback(
     (force: boolean) => {
       const id = session.id;
-      setReading(true);
-      api.agent
-        .context(id, force)
+      setReading(id);
+      readContext(id, force)
         .then((c) => c && setRead({ id, context: c }))
         .catch(() => {})
-        .finally(() => setReading(false));
+        .finally(() => setReading((r) => (r === id ? null : r)));
     },
     [session.id],
   );
@@ -61,10 +74,10 @@ function ContextSection({ session }: { session: AgentSession }) {
     if (session.started && !session.running) load(false);
   }, [load, session.started, session.running, session.updatedAt]);
 
-  const parts = sortParts(context?.parts ?? []);
-  const buffer = parts.find((p) => p.buffer);
-  const free = context ? Math.max(0, context.total - context.used - (buffer?.tokens ?? 0)) : 0;
-  const pointed = parts.find((p) => p.id === hover);
+  const view = useMemo(() => (context ? viewOf(context) : null), [context]);
+  // `hover` is a legend row or a bar block; a row the bar groups into Other lights that block.
+  const hoverBar = hover && (view?.rows.find((r) => r.id === hover)?.bar ?? hover);
+  const pointed = hover ? (view?.rows.find((r) => r.id === hover) ?? view?.bars.find((b) => b.id === hover)) : undefined;
 
   // One line, as Claude Code shows it: how full on the left, the counts on the right. Pointing at a
   // part of the bar shows that part instead.
@@ -72,17 +85,19 @@ function ContextSection({ session }: { session: AgentSession }) {
   let left: ReactNode;
   let right: ReactNode = null;
   if (!session.started) left = <span className="text-muted-foreground">Empty until the first message</span>;
-  else if (!context) left = <span className="text-muted-foreground">{reading ? "Reading…" : "Couldn't read the context window"}</span>;
+  else if (!view) left = <span className="text-muted-foreground">{/* A running process answers after its turn, in a session event. */}
+      {reading === session.id || session.live ? "Reading…" : "Couldn't read the context window"}</span>;
   else if (pointed) {
+    const kept = "buffer" in pointed ? pointed.buffer : pointed.id === context?.parts.find((p) => p.buffer)?.id;
     left = (
       <>
-        {pointed.label} <span className="text-muted-foreground">{pointed.buffer ? "kept free" : pct(pointed.tokens)}</span>
+        {pointed.label} <span className="text-muted-foreground">{kept ? "kept free" : pct(pointed.tokens)}</span>
       </>
     );
     right = tokens(pointed.tokens);
   } else {
-    left = `${pct(context.used)} used`;
-    right = `${tokens(context.used)} / ${tokens(context.total)}`;
+    left = `${pct(view.used)} used`;
+    right = `${tokens(view.used)} / ${tokens(view.total)}`;
   }
 
   return (
@@ -93,26 +108,35 @@ function ContextSection({ session }: { session: AgentSession }) {
         <p className="truncate">{left}</p>
         {right && <p className="text-muted-foreground tabular-nums">{right}</p>}
       </div>
-      <ContextBar context={context} hover={hover} onHover={setHover} className="mt-2" />
-      {context && (
+      <ContextBar context={view} hover={hoverBar} onHover={setHover} className="mt-2" />
+      {view && (
         // A row is let go only when the pointer leaves the list (or reaches Free space), so the pill
         // holds across the gaps and slides from row to row instead of fading out and back in.
         <div onMouseLeave={() => setHover(null)} className="relative isolate mt-3 -mx-1.5 flex flex-col gap-1">
           {/* One pill that glides between rows. It follows the row marked selected, which is whichever
               part is pointed at, in the legend or in the bar. */}
           <SidebarHoverPill follow="selected" rows="[data-legend-row]" selected='[aria-selected="true"]' className="rounded-lg bg-muted" />
-          {parts.map((p, i) => (
+          {view.rows.map((r) => (
             <Legend
-              key={p.id}
-              {...lookOf(p, i)}
-              label={p.label}
-              value={tokens(p.tokens)}
-              active={hover === p.id}
-              muted={p.buffer}
-              onHover={(on) => setHover(on ? p.id : null)}
+              key={r.id}
+              color={r.color}
+              icon={r.icon}
+              label={r.label}
+              value={tokens(r.tokens)}
+              active={r.bar !== null && hover === r.id}
+              muted={r.muted}
+              // Free space has no block: pointing at it lets go of the last row.
+              onHover={(on) => setHover(on && r.bar !== null ? r.id : null)}
             />
           ))}
-          <Legend {...FREE} label="Free space" value={tokens(free)} muted onHover={() => setHover(null)} />
+          {/* Deferred tools aren't in the context: the Claude app lists them apart, under the rest. */}
+          {view.deferred.length > 0 && (
+            <div className="mt-2 flex flex-col gap-1">
+              {view.deferred.map((r) => (
+                <Legend key={r.id} color={r.color} icon={r.icon} label={r.label} value={tokens(r.tokens)} muted onHover={() => setHover(null)} />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

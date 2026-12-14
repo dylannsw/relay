@@ -41,13 +41,15 @@ const archived: AgentSession[] = [
 
 /** A session's context window as the backend reads it: Claude's /context breakdown, or Codex's single total. */
 function mockContext(s: AgentSession) {
-  const p = (id: string, label: string, tokens: number, buffer = false) => ({ id, label, tokens, buffer });
+  const p = (id: string, label: string, tokens: number, buffer = false, deferred = false) => ({ id, label, tokens, buffer, deferred });
   if (s.provider === "codex") return { used: 118_400, total: 475_000, at: Date.now(), parts: [p("used", "Used", 118_400)] };
   return { used: 210_852, total: 1_000_000, at: Date.now(), parts: [
     p("system_prompt", "System prompt", 11_261), p("system_tools", "System tools", 26_760), p("mcp_tools", "MCP tools", 11_100),
     p("memory_files", "Memory files", 1_184), p("skills", "Skills", 9_974), p("messages", "Messages", 150_573),
     p("autocompact_buffer", "Autocompact buffer", 33_000, true),
-  ] };
+    p("mcp_tools_deferred", "MCP tools (deferred)", 167_563, false, true), p("system_tools_deferred", "System tools (deferred)", 26_260, false, true),
+    // s2 is mid-turn: a reply since the reading has added to it, shown as Added since update.
+  ], live: s.id === "s2" ? 224_300 : null };
 }
 
 let seq = 0;

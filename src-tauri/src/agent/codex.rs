@@ -124,8 +124,8 @@ pub fn thread_of(v: &Value) -> Option<Thread> {
 pub fn context_of(last: &Value, window: Option<u64>) -> Option<ContextUsage> {
     let total = window.filter(|w| *w > 0)?;
     let used = last["totalTokens"].as_u64().or_else(|| last["total_tokens"].as_u64())?;
-    let parts = if used > 0 { vec![ContextPart { id: "used".into(), label: "Used".into(), tokens: used, buffer: false }] } else { vec![] };
-    Some(ContextUsage { used, total, parts, at: now(), default_for: None })
+    let parts = if used > 0 { vec![ContextPart { id: "used".into(), label: "Used".into(), tokens: used, buffer: false, deferred: false }] } else { vec![] };
+    Some(ContextUsage { used, total, parts, at: now(), default_for: None, live: None })
 }
 
 /// A thread's rollout file, for one `thread/list` hasn't given a path for: Codex saves each in

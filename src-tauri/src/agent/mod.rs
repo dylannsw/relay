@@ -486,14 +486,21 @@ impl Agent {
     /// With nothing set, a chat shows the Claude app's window ("Auto"), not the model's full one
     /// Claude Code reports when asked from outside a run: a chat from the app compacts there, and
     /// one Relay runs is started with the same window (`claude::launch_window`). Only a chat from
-    /// the Claude CLI keeps the model's: it compacts in the CLI.
+    /// the Claude CLI keeps the model's: the CLI compacts there, and so does Relay when it runs one.
     fn as_app_shows(s: &Session, mut c: ContextUsage) -> ContextUsage {
-        if !s.from_claude || s.origin.as_deref() == Some("Claude app") {
+        if Self::compacts_as_app(s) {
             if let Some(window) = c.default_for.as_deref().and_then(claude::app_window) {
                 c.total = window;
             }
         }
         c
+    }
+
+    /// Whether a chat compacts at the Claude app's window: one started in Relay or the app, not one
+    /// from the Claude CLI. `s` is a view, so its origin is known. Starting and showing a chat both
+    /// ask this, so a CLI chat run here doesn't show the model's window while compacting at the app's.
+    fn compacts_as_app(s: &Session) -> bool {
+        !s.from_claude || s.origin.as_deref() == Some("Claude app")
     }
 
     fn send_event(&self, event: &str, payload: &impl Serialize) {
@@ -599,7 +606,11 @@ impl Agent {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         // Compacts where the Claude app would. The window stays as started until Claude Code restarts.
-        let window = model.as_deref().or(session.model.as_deref()).and_then(|m| claude::launch_window(m, Path::new(&project.path)));
+        let window = model
+            .as_deref()
+            .or(session.model.as_deref())
+            .filter(|_| Self::compacts_as_app(&self.view(session.clone())))
+            .and_then(|m| claude::launch_window(m, Path::new(&project.path)));
         if let Some(w) = window {
             cmd.args(["--settings", &serde_json::json!({ "autoCompactWindow": w }).to_string()]);
         }
@@ -767,6 +778,13 @@ impl Agent {
                 Action::Context(usage) => {
                     self.context.lock().unwrap().insert(id.to_string(), usage);
                     self.emit_session(id);
+                }
+                // Mid-turn: shown against the last reading, as "Added since update".
+                Action::LiveTokens(n) => {
+                    let changed = self.context.lock().unwrap().get_mut(id).is_some_and(|c| c.live.replace(n) != Some(n));
+                    if changed {
+                        self.emit_session(id);
+                    }
                 }
             }
         }
@@ -1823,7 +1841,10 @@ pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<b
     // One only seen in Claude Code's files (never used in Relay) is brought in first, so there's a
     // row to remember it as hidden by (the Claude app still lists it).
     agent.adopt(&session_id)?;
-    if forever.unwrap_or(false) {
+    // A chat imported from the Claude app (or the CLI) is theirs: deleting it here only removes it
+    // from Relay, and their saved conversation stays. Codex's thread is never touched by a delete.
+    let imported = agent.db(|c| store::session(c, &session_id)).map(|s| s.from_claude).unwrap_or(false);
+    if forever.unwrap_or(false) && !imported {
         if let Some((_, path)) = agent.find_transcript(&session_id) {
             // Its subagents' conversations sit in a folder of the same name beside it.
             let _ = std::fs::remove_dir_all(path.with_extension(""));

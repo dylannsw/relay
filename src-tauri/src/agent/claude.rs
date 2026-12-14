@@ -231,6 +231,8 @@ pub enum Action {
     Reply(String),
     /// How full the context window is now.
     Context(ContextUsage),
+    /// Tokens in the context as of the reply just in, mid-turn: everything it was sent, and wrote.
+    LiveTokens(u64),
 }
 
 /// One session's reading state. A fresh one per process: everything here lives within a turn.
@@ -510,6 +512,9 @@ impl Adapter {
                 _ => {}
             }
         }
+        if let Some(n) = live_tokens(&msg["usage"]) {
+            out.push(Action::LiveTokens(n));
+        }
         out
     }
 
@@ -627,17 +632,31 @@ pub fn context_of(r: &Value) -> Option<ContextUsage> {
         .filter_map(|c| {
             let kind = c["kind"].as_str().unwrap_or("used");
             let tokens = c["tokens"].as_u64()?;
-            (matches!(kind, "used" | "buffer") && tokens > 0).then(|| ContextPart {
+            // Deferred tools aren't in the context, but the Claude app lists them under the rest.
+            (matches!(kind, "used" | "buffer" | "deferred") && tokens > 0).then(|| ContextPart {
                 id: c["id"].as_str().unwrap_or("").to_string(),
                 label: c["name"].as_str().unwrap_or("").to_string(),
                 tokens,
                 buffer: kind == "buffer",
+                deferred: kind == "deferred",
             })
         })
         .collect();
-    let used = r["totalTokens"].as_u64().unwrap_or_else(|| parts.iter().filter(|p| !p.buffer).map(|p| p.tokens).sum());
+    let used = r["totalTokens"].as_u64().unwrap_or_else(|| parts.iter().filter(|p| !p.buffer && !p.deferred).map(|p| p.tokens).sum());
     let default_for = (r["autocompactSource"] == "model-default").then(|| r["model"].as_str().map(String::from)).flatten();
-    Some(ContextUsage { used, total, parts, at: now(), default_for })
+    Some(ContextUsage { used, total, parts, at: now(), default_for, live: None })
+}
+
+/// Tokens in the context as a reply's usage counts them: what it was sent (fresh, cache written and
+/// cache read) and what it wrote. After an advisor call the totals count the context twice, so the
+/// last real request's own counts are used. None for a reply without usage.
+pub fn live_tokens(usage: &Value) -> Option<u64> {
+    let sample = usage["iterations"].as_array().and_then(|i| i.iter().rev().find(|x| x["type"] == "message")).unwrap_or(usage);
+    let n: u64 = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
+        .iter()
+        .filter_map(|k| sample[k].as_u64())
+        .sum();
+    (n > 0).then_some(n)
 }
 
 /// The window the Claude app gives a model when nothing is set: its "Auto". Anthropic serves it
@@ -1734,8 +1753,22 @@ the error"));
         ], "totalTokens": 4526, "maxTokens": 1000000 });
         let c = context_of(&r).unwrap();
         assert_eq!((c.used, c.total), (4526, 1_000_000));
-        let ids: Vec<(&str, bool)> = c.parts.iter().map(|p| (p.id.as_str(), p.buffer)).collect();
-        assert_eq!(ids, [("system_prompt", false), ("messages", false), ("autocompact_buffer", true)]);
+        let ids: Vec<(&str, bool, bool)> = c.parts.iter().map(|p| (p.id.as_str(), p.buffer, p.deferred)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("system_prompt", false, false),
+                ("system_tools_deferred", false, true),
+                ("messages", false, false),
+                ("autocompact_buffer", true, false)
+            ]
+        );
+        // Each reply mid-turn says how full the context is now: the last real request's counts.
+        let usage = json!({ "input_tokens": 9, "cache_creation_input_tokens": 9, "cache_read_input_tokens": 9, "output_tokens": 9,
+            "iterations": [{ "type": "message", "input_tokens": 2, "cache_creation_input_tokens": 5554, "cache_read_input_tokens": 206837, "output_tokens": 1644 }] });
+        assert_eq!(live_tokens(&usage), Some(214_037));
+        assert_eq!(live_tokens(&json!({ "input_tokens": 3, "output_tokens": 4 })), Some(7));
+        assert_eq!(live_tokens(&Value::Null), None);
         assert!(context_of(&json!({ "categories": [] })).is_none());
         // Asked after every turn, answered as an action.
         let mut a = Adapter::new("s1");

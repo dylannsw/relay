@@ -331,6 +331,10 @@ pub struct ContextUsage {
     /// then shows the app's own window instead: see `claude::app_window`.
     #[serde(skip)]
     pub default_for: Option<String>,
+    /// Tokens in the context as of the latest reply mid-turn, when that's newer than this reading:
+    /// the Claude app shows the difference as "Added since update". None once the turn's reading is in.
+    #[serde(default)]
+    pub live: Option<u64>,
 }
 
 /// One thing in the context window: the system prompt, tools, messages, or the space kept free for
@@ -344,4 +348,7 @@ pub struct ContextPart {
     pub tokens: u64,
     /// The autocompact buffer: reserved, not used.
     pub buffer: bool,
+    /// Tools whose definitions load only when searched for: listed, but not in the context.
+    #[serde(default)]
+    pub deferred: bool,
 }

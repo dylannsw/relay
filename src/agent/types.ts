@@ -72,6 +72,11 @@ export interface ContextUsage {
   parts: ContextPart[];
   /** When it was read (ms). */
   at: number;
+  /**
+   * Tokens in the context as of the latest reply mid-turn, when that's newer than this reading:
+   * the Claude app shows the difference as "Added since update".
+   */
+  live?: number | null;
 }
 
 export interface ContextPart {
@@ -80,6 +85,8 @@ export interface ContextPart {
   label: string;
   tokens: number;
   buffer: boolean;
+  /** Tools whose definitions load only when searched for: listed, but not in the context. */
+  deferred?: boolean;
 }
 
 /** A model Codex offers, from its `model/list`. */
