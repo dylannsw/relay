@@ -6,7 +6,7 @@ import { IconArchive, IconCircleCheck, IconCircleDotted, IconFileImport, IconFol
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { deleteSession, newSession, openNewSession, removeProject, renameSession, restoreSession, selectSession, useAgent } from "@/agent/store";
+import { deleteSession, isImported, newSession, openNewSession, removeProject, renameSession, restoreSession, selectSession, useAgent } from "@/agent/store";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -213,10 +213,12 @@ function SessionItem({ s, selected, done, onDelete }: { s: AgentSession; selecte
               <IconPencil />
               Rename
             </ContextMenuItem>
-            <ContextMenuItem onSelect={() => void archive([s])}>
-              <IconArchive />
-              Archive
-            </ContextMenuItem>
+            {!isImported(s) && (
+              <ContextMenuItem onSelect={() => void archive([s])}>
+                <IconArchive />
+                Archive
+              </ContextMenuItem>
+            )}
             <ContextMenuSeparator />
             <ContextMenuItem variant="destructive" onSelect={onDelete}>
               <IconTrash />
@@ -349,10 +351,12 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
             {sessions.length > 0 && (
               <>
                 <ContextMenuSeparator />
-                <ContextMenuItem onSelect={() => void archive(sessions)}>
-                  <IconArchive />
-                  Archive All Sessions
-                </ContextMenuItem>
+                {sessions.some((s) => !isImported(s)) && (
+                  <ContextMenuItem onSelect={() => void archive(sessions.filter((s) => !isImported(s)))}>
+                    <IconArchive />
+                    Archive All Sessions
+                  </ContextMenuItem>
+                )}
                 <ContextMenuItem variant="destructive" onSelect={() => onDelete({ sessions, project })}>
                   <IconTrash />
                   Delete All Sessions
@@ -435,7 +439,6 @@ export function CodeSidebarItems() {
   };
   const one = deleting?.sessions.length === 1 && !deleting.project;
   // Chats imported from the Claude app or Codex are only removed from Relay; theirs stay.
-  const isImported = (s: AgentSession) => s.fromClaude || s.provider === "codex";
   const allImported = !!deleting?.sessions.length && deleting.sessions.every(isImported);
   const someImported = !!deleting?.sessions.some(isImported);
   const [importing, setImporting] = useState(false);

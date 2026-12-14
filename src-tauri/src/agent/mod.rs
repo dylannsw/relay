@@ -1838,13 +1838,21 @@ pub fn agent_rename_session(agent: Ag<'_>, session_id: String, title: String) ->
 pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<bool>) -> Result<()> {
     agent.stop_session_process(&session_id);
     agent.extras.lock().unwrap().remove(&session_id);
+    // A chat imported from the Claude app, the CLI or Codex is theirs, not Relay's: it can't be
+    // archived, and deleting it only drops it from Relay (it can be imported again). Their saved
+    // conversation and Codex thread are never touched.
+    if let Ok(s) = agent.db(|c| store::session(c, &session_id)) {
+        if s.is_imported() {
+            if !forever.unwrap_or(false) {
+                return Err(msg("An imported chat can't be archived. Delete it to take it out of Relay."));
+            }
+            return agent.db(|c| store::delete_session(c, &session_id));
+        }
+    }
     // One only seen in Claude Code's files (never used in Relay) is brought in first, so there's a
     // row to remember it as hidden by (the Claude app still lists it).
     agent.adopt(&session_id)?;
-    // A chat imported from the Claude app (or the CLI) is theirs: deleting it here only removes it
-    // from Relay, and their saved conversation stays. Codex's thread is never touched by a delete.
-    let imported = agent.db(|c| store::session(c, &session_id)).map(|s| s.from_claude).unwrap_or(false);
-    if forever.unwrap_or(false) && !imported {
+    if forever.unwrap_or(false) {
         if let Some((_, path)) = agent.find_transcript(&session_id) {
             // Its subagents' conversations sit in a folder of the same name beside it.
             let _ = std::fs::remove_dir_all(path.with_extension(""));
@@ -1859,12 +1867,6 @@ pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<b
         s.hidden = true;
         store::save_session(c, &s)
     })?;
-    // An imported Codex chat is archived in Codex too. The Claude app has no way to be told.
-    if !forever.unwrap_or(false) {
-        if let Some(Err(e)) = agent.codex_archive(&session_id, true) {
-            return Err(msg(format!("Archived in Relay, but Codex didn't archive it: {e}")));
-        }
-    }
     Ok(())
 }
 
@@ -1876,7 +1878,7 @@ pub fn agent_archived_sessions(agent: Ag<'_>) -> Result<Vec<Session>> {
     let mut out: Vec<Session> = agent
         .db(store::sessions)?
         .into_iter()
-        .filter(|s| s.hidden && listed.contains(&s.project_id))
+        .filter(|s| s.hidden && !s.is_imported() && listed.contains(&s.project_id))
         .map(|s| agent.view(s))
         // Untitled ones are Claude Code's background and CLI runs an older Relay listed, archived
         // in bulk: nothing you'd bring back. They stay hidden, not deleted.

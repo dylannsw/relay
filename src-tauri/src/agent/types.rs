@@ -352,3 +352,10 @@ pub struct ContextPart {
     #[serde(default)]
     pub deferred: bool,
 }
+
+impl Session {
+    /// Brought in from the Claude app, the CLI or Codex rather than started in Relay.
+    pub fn is_imported(&self) -> bool {
+        self.from_claude || (self.provider == Provider::Codex && self.thread_id.as_deref() == Some(self.id.as_str()))
+    }
+}

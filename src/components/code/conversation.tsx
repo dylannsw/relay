@@ -32,7 +32,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
-import { clearSuggestion, deleteSession, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
+import { clearSuggestion, deleteSession, isImported, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
 import { EFFORTS, effortsFor, loadCodexModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
@@ -646,10 +646,12 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
               Rename
             </DropdownMenuItem>
             {/* Only from Relay's list: Claude Code's file stays, so the Claude app still has it. */}
-            <DropdownMenuItem onSelect={() => deleteSession(session.id).catch((e) => toast.error(errorText(e)))}>
-              <IconArchive />
-              Archive
-            </DropdownMenuItem>
+            {!isImported(session) && (
+              <DropdownMenuItem onSelect={() => deleteSession(session.id).catch((e) => toast.error(errorText(e)))}>
+                <IconArchive />
+                Archive
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </PageHeader>
