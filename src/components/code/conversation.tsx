@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { COMPOSER_MENU_OFFSET } from "@/components/composer-tray";
 import { Slider } from "@/components/ui/slider";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { ProviderIcon } from "@/agent/provider-icon";
@@ -122,6 +123,7 @@ export function ModeMenu({ session, onOpenSettings, onChange }: {
       {/* As wide as its longest line, so every mode's line stays on one row. */}
       <DropdownMenuContent
         align="end"
+        sideOffset={COMPOSER_MENU_OFFSET}
         className="w-max min-w-75"
         onKeyDown={(e) => {
           const n = Number(e.key);
@@ -267,7 +269,7 @@ export function ModelMenu({ session, onProvider }: {
           <IconChevronDown />
         </Button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-64 gap-0 p-2">
+      <PopoverContent side="top" align="end" sideOffset={COMPOSER_MENU_OFFSET} className="w-64 gap-0 p-2">
         {/* Out to the menu's edges (padded back in) so the divider between the two runs rim to rim.
             Opens scrolled to the checked model, which for Codex sits below Claude's. */}
         <div

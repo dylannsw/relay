@@ -11,7 +11,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InputGroupInput, InputGroupTextarea } from "@/components/ui/input-group";
-import { ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
+import { COMPOSER_MENU_OFFSET, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
 import { errorText } from "@/api";
 import { addTask, lastTask } from "@/tasks/store";
 import { sectionKey, type TaskStatus } from "@/tasks/tick";
@@ -199,7 +199,7 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
                   <IconChevronDown />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-80 min-w-52">
+              <DropdownMenuContent align="start" sideOffset={COMPOSER_MENU_OFFSET} className="max-h-80 min-w-52">
                 <DropdownMenuLabel>Add to section</DropdownMenuLabel>
                 {sections.map((s) => (
                   <DropdownMenuItem
@@ -224,7 +224,7 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
                   <IconChevronDown />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="min-w-44">
+              <DropdownMenuContent align="start" sideOffset={COMPOSER_MENU_OFFSET} className="min-w-44">
                 <DropdownMenuLabel>Status</DropdownMenuLabel>
                 {STATUSES.map((st) => {
                   return (

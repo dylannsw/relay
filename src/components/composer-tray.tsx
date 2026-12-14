@@ -78,6 +78,10 @@ export function ComposerAttach({ className, ...props }: Omit<ComponentProps<type
   );
 }
 
+/** The gap between the field and the options row (ComposerOptions' pt-2), in px. A menu from one of the options opens this far from
+ *  its button (sideOffset), so it sits as far from the button as the field does and its edge lines up with the field's. */
+export const COMPOSER_MENU_OFFSET = 8;
+
 /** The row of options under the field. */
 export function ComposerOptions({ className, ...props }: ComponentProps<"div">) {
   return <div className={cn("flex items-center gap-1.5 pt-2 [&>button]:rounded-tray-inner", className)} {...props} />;

@@ -52,13 +52,13 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const current = shown?.some((c) => c.id === highlight) ? highlight : (shown?.[0]?.id ?? "");
 
   return (
-    // The menus' frosted glass. 14px corners: field and rows sit 8px in at rounded-md (6px), concentric.
+    // Dialogs wear the menus' frosted glass by default. 14px corners (CommandDialog forces rounded-xl): field and rows sit 8px in at rounded-md (6px), concentric.
     <CommandDialog
       open={open}
       onOpenChange={onOpenChange}
       title="Import a Chat"
       description="Continue a chat from the Claude app or Codex in Relay."
-      className="menu-glass rounded-[14px]! sm:max-w-xl"
+      className="rounded-[14px]! sm:max-w-xl"
     >
       <Command shouldFilter={false} value={current} onValueChange={setHighlight} className="rounded-none! bg-transparent p-0">
         <div className="p-2 pb-0">

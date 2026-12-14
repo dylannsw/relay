@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { api } from "@/api";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { COMPOSER_MENU_OFFSET } from "@/components/composer-tray";
 import { MenuHoverPill } from "@/components/ui/menu-hover-pill";
 import type { TgMember, TgMembers, TgMention } from "@/telegram/types";
 import { ChatAvatar } from "./chat-avatar";
@@ -166,7 +167,7 @@ export function MentionPicker(props: {
       <PopoverContent
         side="top"
         align="start"
-        sideOffset={6}
+        sideOffset={COMPOSER_MENU_OFFSET}
         className="menu-glass w-72 rounded-[14px] p-2"
         onOpenAutoFocus={(e) => e.preventDefault()}
         onCloseAutoFocus={(e) => e.preventDefault()}

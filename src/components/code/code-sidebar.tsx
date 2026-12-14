@@ -521,11 +521,11 @@ export function CodeSidebarItems() {
             <AlertDialogDescription>
               {one
                 ? allImported
-                  ? `"${deleting?.sessions[0]?.title || "New session"}" is removed from Relay. The chat itself stays in the Claude app or Codex, and you can import it again.`
-                  : `"${deleting?.sessions[0]?.title || "New session"}" and its history are deleted for good, from the Claude app too. Archive it instead to keep it there.`
+                  ? `"${deleting?.sessions[0]?.title || "New session"}" will be removed from Relay. The chat itself stays in the Claude app or Codex, and you can import it again.`
+                  : `"${deleting?.sessions[0]?.title || "New session"}" and its history will be deleted for good. Archive it instead to keep it.`
                 : allImported
-                  ? `Every session in ${deleting?.project?.name} is removed from Relay. The chats stay in the Claude app or Codex, and you can import them again.`
-                  : `Every session in ${deleting?.project?.name} and their history are deleted for good, from the Claude app too${someImported ? ", except chats you imported, which stay in the Claude app or Codex" : ""}. Archive them instead to keep them there.`}
+                  ? `Every session in ${deleting?.project?.name} will be removed from Relay. The chats stay in the Claude app or Codex, and you can import them again.`
+                  : `Every session in ${deleting?.project?.name} and their history will be deleted for good${someImported ? ", except chats you imported, which stay in the Claude app or Codex" : ""}. Archive them instead to keep them.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

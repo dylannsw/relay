@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { api, errorText } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { COMPOSER_MENU_OFFSET } from "@/components/composer-tray";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { TgSticker, TgStickerSet } from "@/telegram/types";
@@ -121,7 +122,7 @@ export function StickerPicker({ onPick, onClosed, disabled }: {
         ref={content}
         side="top"
         align="start"
-        sideOffset={10}
+        sideOffset={COMPOSER_MENU_OFFSET}
         // Focus the panel itself, not its first tab (which would look picked and show its tooltip).
         onOpenAutoFocus={(e) => {
           e.preventDefault();

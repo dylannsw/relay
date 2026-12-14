@@ -946,6 +946,13 @@
   border-top: 1px solid var(--menu-groove);
   border-bottom: 1px solid var(--menu-groove-light);
 }
+/* A dialog footer on glass (dialog.tsx, alert-dialog.tsx): no fill, just the engraved separator above it.
+   The light edge is an inset shadow, so it sits right under the groove without adding height. */
+.menu-footer {
+  background: none;
+  border-top: 1px solid var(--menu-groove);
+  box-shadow: inset 0 1px 0 var(--menu-groove-light);
+}
 /* Glass buttons (variant="glass" on Button and SelectTrigger): a button wearing the menus' frosted surface.
    The surface rule above is unlayered, so it would also pin the colour while hovered; this steps the glass
    toward the foreground instead (8% light, 10% dark), the way the hover pill tints a menu row, and holds
