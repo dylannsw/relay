@@ -80,63 +80,48 @@ impl AppState {
     }
 
     /// Saves the mail settings and shortcuts, preserving settings owned by other commands.
-    pub fn save_config(&self, mut cfg: Config) -> Result<Config> {
-        let mut current = self.config.write().expect("config lock");
-        cfg.tasks = current.tasks.clone();
-        cfg.bookmarks = current.bookmarks.clone();
-        cfg.display_name = current.display_name.clone();
-        cfg.calendar = current.calendar.clone();
-        let cfg = cfg.normalized();
-        cfg.save(&self.config_path)?;
-        *current = cfg.clone();
-        Ok(cfg)
+    pub fn save_config(&self, cfg: Config) -> Result<Config> {
+        self.update_config(|current| {
+            let mut cfg = cfg;
+            cfg.tasks = std::mem::take(&mut current.tasks);
+            cfg.bookmarks = std::mem::take(&mut current.bookmarks);
+            cfg.display_name = std::mem::take(&mut current.display_name);
+            cfg.calendar = std::mem::take(&mut current.calendar);
+            *current = cfg;
+        })
     }
 
     pub fn save_tasks_config(&self, tasks: TasksConfig) -> Result<Config> {
-        let mut current = self.config.write().expect("config lock");
-        let mut cfg = current.clone();
-        cfg.tasks = tasks;
-        cfg.tasks.vault_path.clone_from(&current.tasks.vault_path);
-        let cfg = cfg.normalized();
-        cfg.save(&self.config_path)?;
-        *current = cfg.clone();
-        Ok(cfg)
+        self.update_config(|cfg| {
+            let vault_path = std::mem::take(&mut cfg.tasks.vault_path);
+            cfg.tasks = tasks;
+            cfg.tasks.vault_path = vault_path;
+        })
     }
 
     pub fn save_obsidian_vault(&self, vault_path: String) -> Result<Config> {
         let _guard = self.bookmark_writes.lock().map_err(|_| msg("Bookmark write lock poisoned"))?;
-        let mut current = self.config.write().expect("config lock");
-        let mut cfg = current.clone();
-        cfg.tasks.vault_path = vault_path;
-        let cfg = cfg.normalized();
-        cfg.save(&self.config_path)?;
-        *current = cfg.clone();
-        Ok(cfg)
+        self.update_config(|cfg| cfg.tasks.vault_path = vault_path)
     }
 
     pub fn save_bookmarks_config(&self, patch: BookmarksConfigPatch) -> Result<Config> {
-        let mut current = self.config.write().expect("config lock");
-        let mut cfg = current.clone();
-        patch.apply(&mut cfg.bookmarks);
-        cfg.save(&self.config_path)?;
-        *current = cfg.clone();
-        Ok(cfg)
+        self.update_config(|cfg| patch.apply(&mut cfg.bookmarks))
     }
 
     pub fn save_calendar_config(&self, calendar: CalendarConfig) -> Result<Config> {
-        let mut current = self.config.write().expect("config lock");
-        let mut cfg = current.clone();
-        cfg.calendar = calendar;
-        let cfg = cfg.normalized();
-        cfg.save(&self.config_path)?;
-        *current = cfg.clone();
-        Ok(cfg)
+        self.update_config(|cfg| cfg.calendar = calendar)
     }
 
     pub fn save_display_name(&self, name: String) -> Result<Config> {
+        self.update_config(|cfg| cfg.display_name = name)
+    }
+
+    /// Changes a copy of the settings, tidies it, saves it to disk, then makes it current.
+    /// Nothing changes if saving fails.
+    fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<Config> {
         let mut current = self.config.write().expect("config lock");
         let mut cfg = current.clone();
-        cfg.display_name = name;
+        change(&mut cfg);
         let cfg = cfg.normalized();
         cfg.save(&self.config_path)?;
         *current = cfg.clone();

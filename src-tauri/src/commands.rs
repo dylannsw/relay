@@ -54,25 +54,25 @@ fn guess_label(email: &str) -> String {
 
 // ---------- settings ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_config(state: St<'_>) -> Config {
     state.config()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_config(state: St<'_>, config: Config) -> Result<Config> {
     state.save_config(config)
 }
 
 /// The name Home greets you by ("" = the first account's name).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_display_name(state: St<'_>, name: String) -> Result<Config> {
     state.save_display_name(name)
 }
 
 // ---------- accounts ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_accounts(state: St<'_>) -> Result<Vec<Account>> {
     state.db(db::list_accounts)
 }
@@ -193,7 +193,7 @@ async fn sign_in(app: AppHandle, state: &Arc<AppState>, provider: Provider, logi
     state.db(|c| db::get_account(c, &id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_sign_in(state: St<'_>) {
     if let Ok(mut slot) = state.auth_cancel.lock() {
         if let Some(tx) = slot.take() {
@@ -202,13 +202,13 @@ pub fn cancel_sign_in(state: St<'_>) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_account(state: St<'_>, id: String) -> Result<()> {
     state.invalidate_token(&id);
     state.db(|c| db::delete_account(c, &id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_account(state: St<'_>, id: String, label: String, color: String) -> Result<Account> {
     let label = label.trim();
     let label = if label.is_empty() { "Personal" } else { label };
@@ -600,7 +600,7 @@ fn read_attachments(paths: &[String]) -> Result<Vec<mime::OutAttachment>> {
 }
 
 /// Name and size of each file picked to attach (files that can't be read are left out).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_info(paths: Vec<String>) -> Vec<FileInfo> {
     paths
         .into_iter()
@@ -613,17 +613,17 @@ pub fn file_info(paths: Vec<String>) -> Vec<FileInfo> {
 
 // ---------- drafts ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_drafts(state: St<'_>) -> Result<Vec<SavedDraft>> {
     state.db(db::list_drafts)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_draft(state: St<'_>, draft: SavedDraft) -> Result<SavedDraft> {
     state.db(|c| db::save_draft(c, draft))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_draft(state: St<'_>, id: String) -> Result<()> {
     state.db(|c| db::delete_draft(c, &id))
 }
@@ -639,7 +639,7 @@ pub async fn sync_now(app: AppHandle, state: St<'_>) -> Result<Vec<SyncReport>> 
 
 // ---------- tasks ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_tasks_config(state: St<'_>, tasks: TasksConfig) -> Result<Config> {
     // Removing the banner also deletes Relay's copy of the picture.
     if tasks.banner_image.is_empty() {
@@ -648,7 +648,7 @@ pub fn save_tasks_config(state: St<'_>, tasks: TasksConfig) -> Result<Config> {
     state.save_tasks_config(tasks)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_obsidian_vault(app: AppHandle, state: St<'_>, vault_path: String) -> Result<Config> {
     let cfg = state.save_obsidian_vault(vault_path)?;
     let _ = app.emit(tasks::TASKS_CHANGED, ());
@@ -656,7 +656,7 @@ pub fn save_obsidian_vault(app: AppHandle, state: St<'_>, vault_path: String) ->
     Ok(cfg)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_bookmarks_config(state: St<'_>, patch: BookmarksConfigPatch) -> Result<Config> {
     state.save_bookmarks_config(patch)
 }
@@ -741,7 +741,7 @@ pub async fn bookmarks_recover_note(
     run_bookmark_write(app, Arc::clone(&state), vault_path, move |vault| bookmarks::recover_note(vault, target)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn bookmark_open_note(app: AppHandle, state: St<'_>, path: String) -> Result<()> {
     let vault = state.config().tasks.vault_path;
     bookmarks::resolve_note(&vault, &path)?;
@@ -751,7 +751,7 @@ pub fn bookmark_open_note(app: AppHandle, state: St<'_>, path: String) -> Result
     app.opener().open_url(url.as_str(), None::<&str>).map_err(|e| msg(e.to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn bookmark_reveal_media(app: AppHandle, state: St<'_>, media_path: String) -> Result<()> {
     let path = bookmarks::attachment_path(&state.config().tasks.vault_path, &media_path)?;
     app.opener().reveal_item_in_dir(path).map_err(|e| msg(e.to_string()))
@@ -817,20 +817,20 @@ async fn run_bookmark_write(
 #[tauri::command]
 pub async fn tasks_load(state: St<'_>) -> Result<TasksSnapshot> {
     let vault = state.config().tasks.vault_path;
-    Ok(tauri::async_runtime::spawn_blocking(move || tasks::snapshot(&vault))
+    tauri::async_runtime::spawn_blocking(move || tasks::snapshot(&vault))
         .await
-        .map_err(|e| msg(e.to_string()))?)
+        .map_err(|e| msg(e.to_string()))
 }
 
 /// Saves a note if it's unchanged since it was read (`expected` = its stamp then). Returns the
 /// new stamp; fails with "changed" otherwise, so the caller can re-read and try again.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tasks_write(state: St<'_>, note: Note, content: String, expected: String) -> Result<String> {
     tasks::write(&state.config().tasks.vault_path, note, &content, &expected)
 }
 
 /// Copies a picture into Relay's data folder and makes it the Tasks banner.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_task_banner(state: St<'_>, source: String) -> Result<Config> {
     let image = tasks::store_banner(state.data_dir(), &source)?;
     let mut t = state.config().tasks;
@@ -870,14 +870,14 @@ mod tests {
 
 // ---------- calendar ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_calendars(state: St<'_>) -> Result<Vec<CalendarInfo>> {
     let cfg = state.config().calendar;
     state.db(|c| calendar::list_calendars(c, &cfg))
 }
 
 /// Cached events on visible calendars overlapping [from, to) (ms).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_calendar_events(state: St<'_>, from: i64, to: i64) -> Result<Vec<CalendarEvent>> {
     let cfg = state.config().calendar;
     state.db(|c| calendar::list_events(c, &cfg, from, to))
@@ -885,7 +885,7 @@ pub fn list_calendar_events(state: St<'_>, from: i64, to: i64) -> Result<Vec<Cal
 
 /// Saves which calendars show, their colors and the default; returns the calendars as
 /// they now are (with the new colors worked out).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_calendar_config(app: AppHandle, state: St<'_>, calendar: CalendarConfig) -> Result<Vec<CalendarInfo>> {
     let cfg = state.save_calendar_config(calendar)?.calendar;
     let list = state.db(|c| calendar::list_calendars(c, &cfg))?;

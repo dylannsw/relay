@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn opus_packet_lengths() {
         // CELT 20 ms, one frame.
-        assert_eq!(opus_samples(&[(31 << 3) | 0]), 960);
+        assert_eq!(opus_samples(&[31 << 3]), 960); // frame-count code 0
         // SILK 60 ms, two frames.
         assert_eq!(opus_samples(&[(3 << 3) | 1]), 5760);
         // CELT 20 ms, code 3 with 3 frames.

@@ -112,9 +112,6 @@ pub struct Session {
     /// You deleted it in Relay. Claude Code's file stays, so it's only left out of the list.
     #[serde(skip)]
     pub hidden: bool,
-    /// Not stored: found in Claude Code's files but not used in Relay yet. Sending a message
-    /// brings it in.
-    pub external: bool,
     /// Not stored: "Claude app" or "Claude Code", for one started outside Relay.
     pub origin: Option<String>,
     pub provider: Provider,

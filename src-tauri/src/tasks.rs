@@ -70,7 +70,7 @@ fn settings_path(vault: &Path) -> PathBuf {
 /// A vault-relative path (forward slashes on every OS) as an absolute path inside the vault.
 fn in_vault(vault: &Path, rel: &str) -> Option<PathBuf> {
     let parts: Vec<&str> = rel.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() || parts.iter().any(|p| *p == "..") {
+    if parts.is_empty() || parts.contains(&"..") {
         return None;
     }
     let mut path = vault.to_path_buf();
@@ -209,6 +209,47 @@ pub fn clear_banner(data_dir: &Path) {
     let _ = std::fs::remove_dir_all(data_dir.join("banner"));
 }
 
+/// Watch the vault's task files: when anything in the vault changes, compare their stamps and
+/// tell the window if any changed (an edit in Obsidian or Raycast, or sync bringing one in from
+/// another device).
+pub fn spawn_watcher(app: AppHandle, state: Arc<AppState>) {
+    let st = state.clone();
+    let roots = move || {
+        let vault = st.config().tasks.vault_path;
+        let vault = vault.trim();
+        if vault.is_empty() {
+            vec![]
+        } else {
+            vec![(PathBuf::from(vault), crate::watch::RecursiveMode::Recursive)]
+        }
+    };
+    let mut last = String::new();
+    crate::watch::spawn(roots, Duration::from_secs(30), move || {
+        let vault_path = state.config().tasks.vault_path;
+        let vault = Path::new(vault_path.trim());
+        let mut seen = vault_path.clone();
+        if !vault_path.trim().is_empty() {
+            seen.push('|');
+            seen.push_str(&stamp(&settings_path(vault)).unwrap_or_default());
+            if let Some((_, paths)) = read_paths(vault) {
+                for rel in [&paths.todo_note_path, &paths.completed_note_path] {
+                    seen.push('|');
+                    if let Some(p) = in_vault(vault, rel.trim()) {
+                        seen.push_str(&stamp(&p).unwrap_or_default());
+                    }
+                }
+            }
+        }
+        if seen != last {
+            // The first pass only records where things stand.
+            if !last.is_empty() {
+                let _ = app.emit(TASKS_CHANGED, ());
+            }
+            last = seen;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,37 +321,4 @@ mod tests {
         assert!(in_vault(v, "").is_none());
         assert_eq!(in_vault(v, "a/b.md").unwrap(), v.join("a").join("b.md"));
     }
-}
-
-/// Watch the vault's task files: every second, compare their stamps and tell the window when
-/// any changed (an edit in Obsidian or Raycast, or sync bringing one in from another device).
-pub fn spawn_watcher(app: AppHandle, state: Arc<AppState>) {
-    std::thread::spawn(move || {
-        let mut last = String::new();
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let vault_path = state.config().tasks.vault_path;
-            let vault = Path::new(vault_path.trim());
-            let mut seen = vault_path.clone();
-            if !vault_path.trim().is_empty() {
-                seen.push('|');
-                seen.push_str(&stamp(&settings_path(vault)).unwrap_or_default());
-                if let Some((_, paths)) = read_paths(vault) {
-                    for rel in [&paths.todo_note_path, &paths.completed_note_path] {
-                        seen.push('|');
-                        if let Some(p) = in_vault(vault, rel.trim()) {
-                            seen.push_str(&stamp(&p).unwrap_or_default());
-                        }
-                    }
-                }
-            }
-            if seen != last {
-                // The first pass only records where things stand.
-                if !last.is_empty() {
-                    let _ = app.emit(TASKS_CHANGED, ());
-                }
-                last = seen;
-            }
-        }
-    });
 }

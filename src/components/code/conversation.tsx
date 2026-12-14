@@ -49,7 +49,6 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { GlanceHost } from "@/components/chats/glance";
-import { UsageComposer, UsageHeader, usageMock } from "./usage-meter-mock";
 
 /** The modes as the Claude app names them. Supervised is its Manual, Full access its Bypass permissions. */
 export const MODES: { id: AgentMode; label: string; hint: string }[] = [
@@ -231,7 +230,7 @@ export function ModelMenu({ session, onProvider }: {
   usePickVersion();
   const provider = session.provider;
   // Claude or Codex: chosen before the first message, then kept.
-  const canSwitch = !session.started && !session.external;
+  const canSwitch = !session.started;
   useEffect(() => {
     if (provider === "codex" || canSwitch) void loadCodexModels();
   }, [provider, canSwitch]);
@@ -260,7 +259,7 @@ export function ModelMenu({ session, onProvider }: {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm" className={cn(usageMock !== "composer" && "ml-auto", "text-muted-foreground")} aria-label="Model and effort">
+        <Button type="button" variant="outline" size="sm" className="ml-auto text-muted-foreground" aria-label="Model and effort">
           <ProviderIcon provider={current.provider} />
           {current.label}
           <span className="text-muted-foreground/60">{EFFORTS[level].label}</span>
@@ -412,7 +411,7 @@ function Composer({
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), [session.id]);
   // The agent's guess at your next message: the empty box's placeholder, and Tab takes it.
-  const guess = useAgent().suggestions[session.id];
+  const guess = useAgent((s) => s.suggestions[session.id]);
   const suggestion = !pending && !session.running && !text && !pics.length ? guess : undefined;
 
 
@@ -507,7 +506,6 @@ function Composer({
         onStop={stop}
         options={
           <>
-            {usageMock === "composer" && <UsageComposer />}
             <ModelMenu session={session} />
             <ModeMenu session={session} onOpenSettings={onOpenSettings} />
           </>
@@ -518,8 +516,7 @@ function Composer({
 }
 
 export function Conversation({ session, project, onOpenSettings }: { session: AgentSession; project: AgentProject | undefined; onOpenSettings: () => void }) {
-  const agent = useAgent();
-  const items = agent.items[session.id];
+  const items = useAgent((s) => s.items[session.id]);
   const [renaming, setRenaming] = useState(false);
   // The session rail on the right (environment, context, changes); kept across sessions and restarts.
   const [rail, setRail] = useState(() => localStorage.getItem("sessionRail") === "open");
@@ -625,7 +622,6 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
         ) : (
           <PageTitle>{session.title || "New session"}</PageTitle>
         )}
-        {usageMock === "header" && <UsageHeader />}
         {project && !git.error && (
           <Button variant="ghost" size="icon" title="Changes since the last commit" aria-pressed={!!gitW} className={cn("size-8", gitW && "bg-muted")} onClick={toggleGit}>
             <IconFileDiff />
@@ -697,7 +693,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
         <ConversationScrollButton style={{ bottom: composerH + 12 }} title="Jump to the latest" />
       </AiConversation>
 
-      <Composer key={session.id} session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />
+      <Composer key={`composer-${session.id}`} session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />
 
       </div>
     </div>

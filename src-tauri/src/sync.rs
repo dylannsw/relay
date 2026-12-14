@@ -33,6 +33,26 @@ const GMAIL_FULL: &str = "all:";
 /// How many messages a full Gmail sync fetches between saves.
 const GMAIL_BATCH: usize = 500;
 
+/// What one account's sync did to the cache.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Synced {
+    /// Messages that weren't cached before.
+    pub new: usize,
+    /// Rows added, changed or removed. Zero means the lists the UI shows are still right.
+    pub changed: usize,
+}
+
+impl Synced {
+    fn add(&mut self, other: Synced) {
+        self.new += other.new;
+        self.changed += other.changed;
+    }
+
+    fn from_upsert(u: db::Upserted) -> Self {
+        Self { new: u.new.len(), changed: u.changed }
+    }
+}
+
 /// Microsoft accounts keep their newest messages only; Archive, Trash and Spam fewer than
 /// the inbox.
 fn folder_max(folder: Folder, max: u32) -> u32 {
@@ -43,7 +63,7 @@ fn folder_max(folder: Folder, max: u32) -> u32 {
     }
 }
 
-pub async fn sync_account(state: &AppState, account_id: &str, progress: Progress<'_>) -> Result<usize> {
+pub async fn sync_account(state: &AppState, account_id: &str, progress: Progress<'_>) -> Result<Synced> {
     let account = state.db(|c| db::get_account(c, account_id))?;
     let result = sync_inner(state, &account, progress).await;
     match &result {
@@ -59,7 +79,7 @@ pub async fn sync_account(state: &AppState, account_id: &str, progress: Progress
     result
 }
 
-async fn sync_inner(state: &AppState, account: &Account, progress: Progress<'_>) -> Result<usize> {
+async fn sync_inner(state: &AppState, account: &Account, progress: Progress<'_>) -> Result<Synced> {
     let token = state.access_token(account).await?;
     match account.provider {
         Provider::Google => sync_gmail(state, account, &token, progress).await,
@@ -84,37 +104,48 @@ async fn fetch_gmail_many(
     .await
 }
 
-async fn sync_gmail(state: &AppState, account: &Account, token: &str, progress: Progress<'_>) -> Result<usize> {
+async fn sync_gmail(state: &AppState, account: &Account, token: &str, progress: Progress<'_>) -> Result<Synced> {
     let saved = state.db(|c| db::get_sync_state(c, &account.id))?;
 
     if let Some(start) = saved.as_deref().and_then(|s| s.strip_prefix(GMAIL_FULL)) {
         if let Some(delta) = gmail::history(&state.http, token, start).await? {
+            let mut deleted = Vec::new();
             let mut to_fetch = Vec::new();
-            for (id, change) in delta.changes {
-                match change {
-                    Change::Deleted => state.db(|c| db::delete_by_remote(c, &account.id, &id))?,
-                    Change::Touched(labels) => {
-                        let known = state.db(|c| db::remote_exists(c, &account.id, &id))?;
-                        let mirrored = labels.map(|l| gmail::folder_of(&l).is_some()).unwrap_or(true);
-                        if known || mirrored {
-                            to_fetch.push(id);
+            state.db(|c| {
+                for (id, change) in delta.changes {
+                    match change {
+                        Change::Deleted => deleted.push(id),
+                        Change::Touched(labels) => {
+                            let known = db::remote_exists(c, &account.id, &id)?;
+                            let mirrored = labels.map(|l| gmail::folder_of(&l).is_some()).unwrap_or(true);
+                            if known || mirrored {
+                                to_fetch.push(id);
+                            }
                         }
                     }
                 }
-            }
+                Ok(())
+            })?;
             let fetched = fetch_gmail_many(&state.http, token, to_fetch).await?;
             let mut upserts = Vec::new();
             for (id, m) in fetched {
                 match m {
                     Some(m) if m.folder().is_some() => upserts.push(gmail::to_summary(&account.id, &m)),
                     // Deleted for good, or now only a draft/sent message: drop it.
-                    _ => state.db(|c| db::delete_by_remote(c, &account.id, &id))?,
+                    _ => deleted.push(id),
                 }
             }
-            let new = state.db(|c| db::upsert_messages(c, &upserts))?;
             let next = format!("{GMAIL_FULL}{}", delta.history_id);
-            state.db(|c| db::set_sync_state(c, &account.id, Some(&next)))?;
-            return Ok(new.len());
+            return state.db(|c| {
+                let mut removed = 0;
+                for id in &deleted {
+                    removed += db::delete_by_remote(c, &account.id, id)?;
+                }
+                let mut out = Synced::from_upsert(db::upsert_messages(c, &upserts)?);
+                out.changed += removed;
+                db::set_sync_state(c, &account.id, Some(&next))?;
+                Ok(out)
+            });
         }
         // History expired (account idle for a long time): fall through to a full sync.
     }
@@ -123,7 +154,7 @@ async fn sync_gmail(state: &AppState, account: &Account, token: &str, progress: 
 
 /// Mirrors the whole mailbox. Saves as it goes and only fetches what the cache lacks, so a
 /// sync that stops partway (app closed, network lost) carries on from there next time.
-async fn full_sync_gmail(state: &AppState, account: &Account, token: &str, progress: Progress<'_>) -> Result<usize> {
+async fn full_sync_gmail(state: &AppState, account: &Account, token: &str, progress: Progress<'_>) -> Result<Synced> {
     // Take the history id *before* listing so no change slips between the two.
     let (_, history_id) = gmail::profile(&state.http, token).await?;
 
@@ -156,9 +187,8 @@ async fn full_sync_gmail(state: &AppState, account: &Account, token: &str, progr
             _ => to_fetch.push(id),
         }
     }
-    state.db(|c| db::set_flags(c, &account.id, &flags))?;
+    let mut out = Synced { new: 0, changed: state.db(|c| db::set_flags(c, &account.id, &flags))? };
 
-    let mut new = 0;
     for batch in to_fetch.chunks(GMAIL_BATCH) {
         let fetched = fetch_gmail_many(&state.http, token, batch.to_vec()).await?;
         let upserts: Vec<_> = fetched
@@ -167,21 +197,22 @@ async fn full_sync_gmail(state: &AppState, account: &Account, token: &str, progr
             .filter(|m| m.folder().is_some())
             .map(|m| gmail::to_summary(&account.id, &m))
             .collect();
-        new += state.db(|c| db::upsert_messages(c, &upserts))?.len();
+        out.add(Synced::from_upsert(state.db(|c| db::upsert_messages(c, &upserts))?));
         progress();
     }
 
     let keep: HashSet<String> = listed.into_keys().collect();
     let state_value = format!("{GMAIL_FULL}{history_id}");
-    state.db(|c| {
-        db::retain_messages(c, &account.id, None, &keep)?;
-        db::set_sync_state(c, &account.id, Some(&state_value))
+    out.changed += state.db(|c| {
+        let removed = db::retain_messages(c, &account.id, None, &keep)?;
+        db::set_sync_state(c, &account.id, Some(&state_value))?;
+        Ok(removed)
     })?;
-    Ok(new)
+    Ok(out)
 }
 
-async fn sync_graph(state: &AppState, account: &Account, token: &str, max: u32) -> Result<usize> {
-    let mut new = 0;
+async fn sync_graph(state: &AppState, account: &Account, token: &str, max: u32) -> Result<Synced> {
+    let mut out = Synced::default();
     for folder in Folder::ALL {
         let msgs = match graph::list_folder(&state.http, token, folder, folder_max(folder, max)).await {
             Ok(msgs) => msgs,
@@ -192,38 +223,37 @@ async fn sync_graph(state: &AppState, account: &Account, token: &str, max: u32) 
         };
         let summaries: Vec<_> = msgs.iter().map(|m| graph::to_summary(&account.id, m, folder)).collect();
         let keep: HashSet<String> = summaries.iter().map(|m| m.remote_id.clone()).collect();
-        new += state.db(|c| {
-            let new = db::upsert_messages(c, &summaries)?;
-            db::retain_messages(c, &account.id, Some(folder), &keep)?;
-            Ok(new.len())
-        })?;
+        out.add(state.db(|c| {
+            let mut done = Synced::from_upsert(db::upsert_messages(c, &summaries)?);
+            done.changed += db::retain_messages(c, &account.id, Some(folder), &keep)?;
+            Ok(done)
+        })?);
     }
-    Ok(new)
+    Ok(out)
+}
+
+fn report(account_id: &str, r: Result<Synced>) -> SyncReport {
+    let done = *r.as_ref().unwrap_or(&Synced::default());
+    SyncReport {
+        account_id: account_id.to_string(),
+        new_messages: done.new,
+        // A failed sync may have saved part of its work.
+        changed: done.changed > 0 || r.is_err(),
+        error: r.err().map(|e| e.to_string()),
+    }
 }
 
 /// Syncs every account in parallel. Serialized with other full syncs.
 pub async fn sync_all(state: &AppState, progress: Progress<'_>) -> Vec<SyncReport> {
     let _guard = state.sync_lock.lock().await;
     let accounts = state.db(db::list_accounts).unwrap_or_default();
-    let jobs = accounts.iter().map(|a| async move {
-        let r = sync_account(state, &a.id, progress).await;
-        SyncReport {
-            account_id: a.id.clone(),
-            new_messages: *r.as_ref().unwrap_or(&0),
-            error: r.err().map(|e| e.to_string()),
-        }
-    });
+    let jobs = accounts.iter().map(|a| async move { report(&a.id, sync_account(state, &a.id, progress).await) });
     futures::future::join_all(jobs).await
 }
 
 pub async fn sync_one(state: &AppState, account_id: &str, progress: Progress<'_>) -> SyncReport {
     let _guard = state.sync_lock.lock().await;
-    let r = sync_account(state, account_id, progress).await;
-    SyncReport {
-        account_id: account_id.to_string(),
-        new_messages: *r.as_ref().unwrap_or(&0),
-        error: r.err().map(|e| e.to_string()),
-    }
+    report(account_id, sync_account(state, account_id, progress).await)
 }
 
 /// A `Progress` that tells the UI to reload what it shows (with no reports, so nothing
@@ -243,6 +273,8 @@ pub fn spawn_background(app: AppHandle, state: Arc<AppState>) {
         let mut calendars_synced: Option<i64> = None;
         let progress = progress_emitter(&app);
         loop {
+            // Sent even when nothing changed: each account's "synced" time and error did. The UI
+            // reloads its lists only for reports marked `changed`.
             let reports = sync_all(&state, &progress).await;
             if !reports.is_empty() {
                 let _ = app.emit(MAIL_UPDATED, &reports);

@@ -37,6 +37,11 @@ it's instant and still works offline.
 | ⚡ **Keyboard first** | `j` / `k` to move, `e` archive, `r` reply, a <kbd>Ctrl</kbd> <kbd>K</kbd> command bar, and every shortcut can be changed in Settings. |
 | 🔒 **Private by design** | Your mail goes straight between your PC and Google or Microsoft. Emails open in a locked-down view (no scripts, remote images off until you allow them), and sign-ins are encrypted with Windows' own data protection. |
 | ✉️ **Everything syncs back** | Read, star or flag, archive, delete, reply, reply all, forward and send, all from the right account. |
+| 📅 **Calendar** | Google calendars and subscribed calendar feeds in a scrolling day grid: drag to create or move events, RSVP, and color each calendar. |
+| ✅ **Tasks** | Your to-do notes from the Tick plugin in your Obsidian vault, edited in place and synced by Obsidian. |
+| 📌 **Bookmarks** | A board of saved links, pictures and videos, kept as ordinary notes and attachments in the same vault. |
+| 💬 **Chats** | Telegram, through your own API keys: chats and folders, media, stickers, voice messages and reactions. |
+| 🧑‍💻 **Code** | Claude Code and Codex sessions in your project folders, run by the CLIs installed on your PC with their own logins. |
 | 🎨 **Make it yours** | Light, dark or match Windows, a choice of accent color and font. |
 | 🔄 **Updates itself** | Relay checks for new versions and installs them when you say so (Settings → Updates). |
 
@@ -92,18 +97,27 @@ Installed copies find the new version on their next check.
 
 ```
 src/                     React UI
-  App.tsx                app state, actions and layout
-  components/            sidebar, mail list, reader, compose, settings, command bar
+  App.tsx                app state, mail actions and layout (other pages load on first use)
+  components/            sidebar, mail list, reader, compose, settings, command bar, and a
+                         folder per page: home, calendar, tasks, bookmarks, chats, code
     ui/                  shadcn/ui components
+  agent/ bookmarks/ calendar/ tasks/ telegram/
+                         each page's state and its calls into the backend
   api.ts                 typed calls into the Rust backend
   updater.ts             version check, download and install
-  mock.ts                sample data for `npm run dev`
+  mock.ts                sample data for `npm run dev` (never part of the app's build)
 src-tauri/src/           Rust backend
-  commands.rs            commands the UI calls
+  commands.rs            mail, calendar, tasks and bookmarks commands the UI calls
   oauth.rs               browser sign-in (loopback + PKCE), token refresh
   gmail.rs / graph.rs    Gmail API and Microsoft Graph clients
-  sync.rs                background sync
+  sync.rs                background mail sync
   db.rs                  SQLite cache
+  calendar*.rs gcal.rs feeds.rs ics.rs
+                         Google Calendar, subscribed feeds and editing events
+  tasks.rs bookmarks/    the Obsidian vault's task notes and bookmark collection
+  telegram/              Telegram client (grammers, pure Rust)
+  agent/                 Claude Code and Codex sessions for the Code page
+  watch.rs               change notifications for the vault and the agents' files
   crypt.rs               encryption for saved sign-ins (Windows DPAPI)
   mime.rs                building and parsing messages
 ```
@@ -112,8 +126,9 @@ src-tauri/src/           Rust backend
 
 ## Not there yet
 
-- Sent and Drafts folders, conversation threading and attachments on outgoing mail
-- Search covers the mail Relay has downloaded (the newest 100 per account by default)
+- A Sent folder and conversation threading
+- Search covers the mail Relay has downloaded: all of a Gmail account; for a Microsoft one, the newest
+  100 in the inbox (by default) and 50 in each other folder
 - New mail is checked every couple of minutes rather than pushed instantly
 - No desktop notifications yet
 

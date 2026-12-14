@@ -45,7 +45,7 @@ const standIn = (projectId: string, mode: AgentMode, plan: boolean, provider: Ag
   waiting: 0,
   busyElsewhere: false,
   fromClaude: false,
-  external: false,
+ 
   origin: null,
   provider,
 });
@@ -89,7 +89,7 @@ function FolderMenu({ projects, current, onPick, onOpen }: {
 }
 
 export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const agent = useAgent();
+  const agent = { sessions: useAgent((s) => s.sessions), projects: useAgent((s) => s.projects) };
   const chatWidth = useCodeWidth();
   // Starts on the folder you last worked in (sessions are most recent first).
   const [projectId, setProjectId] = useState(() => agent.sessions[0]?.projectId ?? agent.projects[0]?.id ?? null);

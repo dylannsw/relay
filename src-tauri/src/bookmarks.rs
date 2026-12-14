@@ -790,19 +790,27 @@ fn fingerprint(vault: &str) -> Result<Vec<(PathBuf, Option<SystemTime>, u64)>> {
         .collect())
 }
 
+/// Tells the window when the collection changes on disk (an edit in Obsidian, or sync bringing
+/// one in). The vault is watched as a whole, so the Oriko source inside it counts too.
 pub fn spawn_watcher(app: AppHandle, state: Arc<AppState>) {
-    std::thread::spawn(move || {
-        let mut last = None;
-        loop {
-            let vault = state.config().tasks.vault_path;
-            let files = (!vault.is_empty()).then(|| fingerprint(&vault).map_err(|e| e.to_string()));
-            let seen = (vault, files);
-            if last.as_ref().is_some_and(|last| last != &seen) {
-                let _ = app.emit(CHANGED, ());
-            }
-            last = Some(seen);
-            std::thread::sleep(Duration::from_secs(1));
+    let st = state.clone();
+    let roots = move || {
+        let vault = st.config().tasks.vault_path;
+        if vault.is_empty() {
+            vec![]
+        } else {
+            vec![(PathBuf::from(vault), crate::watch::RecursiveMode::Recursive)]
         }
+    };
+    let mut last = None;
+    crate::watch::spawn(roots, Duration::from_secs(30), move || {
+        let vault = state.config().tasks.vault_path;
+        let files = (!vault.is_empty()).then(|| fingerprint(&vault).map_err(|e| e.to_string()));
+        let seen = (vault, files);
+        if last.as_ref().is_some_and(|last| last != &seen) {
+            let _ = app.emit(CHANGED, ());
+        }
+        last = Some(seen);
     });
 }
 

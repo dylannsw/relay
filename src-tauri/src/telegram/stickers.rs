@@ -318,7 +318,7 @@ pub async fn telegram_send_sticker(app: AppHandle, tg: Tg<'_>, chat_id: String, 
     let client = Telegram::client(&*tg.inner.lock().await)?;
     let (peer_id, peer) = tg.entry(&chat_id)?;
     let send = |doc: tl::types::Document| {
-        let (client, peer) = (client.clone(), peer.clone());
+        let (client, peer) = (client.clone(), peer);
         async move {
             tokio::time::timeout(std::time::Duration::from_secs(30), client.send_message(peer, InputMessage::new().reply_to(reply_to).media(sticker_media(&doc))))
                 .await

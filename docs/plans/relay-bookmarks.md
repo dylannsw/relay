@@ -2,7 +2,7 @@
 
 Build a private Pinterest-style collection in Relay. Store it as ordinary Obsidian notes and attachments so the vault remains the sync layer. Copy the existing Oriko collection once, switch Relay to the new collection, and move the two existing Tick notes under the same Relay vault folder.
 
-Status is ready for implementation. The Oriko and task migrations have yet to run.
+Status: built. The Oriko collection was imported (Relay/Bookmarks) and the Tick notes moved to Relay/Tasks.
 
 ## Scope and decisions
 

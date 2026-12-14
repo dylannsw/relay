@@ -345,8 +345,7 @@ async fn read_source(url: Url) -> std::result::Result<Source, FetchError> {
     let fetched = fetch::get(&url, &Request { accept: "text/html,application/xhtml+xml,image/*,video/*,*/*;q=0.8", ..Request::media(MAX_VIDEO) }).await?;
     if sniff(&fetched.bytes).is_some() {
         let key = page::capture_key(&fetched.url);
-        let mut found = Found::default();
-        found.title = Some(url_stem(&fetched.url)).filter(|t| !t.is_empty());
+        let found = Found { title: Some(url_stem(&fetched.url)).filter(|t| !t.is_empty()), ..Found::default() };
         return Ok(Source { submitted: url, key, found, direct: Some(fetched.bytes), screenshot: false });
     }
     if fetched.content_type.starts_with("image/") || fetched.content_type.starts_with("video/") {

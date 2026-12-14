@@ -489,7 +489,7 @@ pub fn media_of(m: &Message) -> Option<TgMedia> {
         }
         Media::Geo(_) | Media::GeoLive(_) => simple("location", "Location"),
         Media::Venue(v) => simple("location", v.title()),
-        Media::Contact(c) => simple("contact", &format!("Contact: {} {}", c.first_name(), c.last_name()).trim().to_string()),
+        Media::Contact(c) => simple("contact", format!("Contact: {} {}", c.first_name(), c.last_name()).trim()),
         Media::Dice(d) => simple("sticker", d.emoji()),
         // Link previews: the link is in the text already.
         Media::WebPage(_) => return None,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UNDO_DELETE_MS } from "@/lib/undo-delete";
 import { api, errorText, isTauri } from "@/api";
@@ -10,12 +10,9 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { WindowStrip } from "@/components/title-bar";
 import { AppSidebar, isPageView, stepSidebarView, type View } from "@/components/app-sidebar";
 import { HomePage } from "@/components/home/home-page";
-import { TasksPage } from "@/components/tasks/tasks-page";
-import { BookmarksPage } from "@/components/bookmarks/bookmarks-page";
 import { BookmarkDialogs } from "@/components/bookmarks/bookmark-dialogs";
 import { bookmarkUi, openBookmarkDialog, useBookmarkUi } from "@/bookmarks/ui";
 import { useBookmarkHandoffs } from "@/bookmarks/handoff";
-import { CalendarPage } from "@/components/calendar/calendar-page";
 import { Shockwave, type ShockwaveHandle } from "@/components/home/shockwave";
 import { MailList, type Filter } from "@/components/mail-list";
 import type { SendersProps } from "@/components/sender-list";
@@ -23,13 +20,28 @@ import { MailReader } from "@/components/mail-reader";
 import { CommandBar, type CommandBarMode } from "@/components/command-bar";
 import { ComposeDialog, type Draft } from "@/components/compose-dialog";
 import { DraftsList } from "@/components/drafts-list";
-import { SettingsDialog, type SettingsSection } from "@/components/settings-dialog";
+import type { SettingsSection } from "@/components/settings-dialog";
 import { startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
 import { SignInDialog } from "@/components/sign-in-dialog";
-import { ChatsPage } from "@/components/chats/chats-page";
-import { CodePage } from "@/components/code/code-page";
 import { ErrorBoundary } from "@/components/error-boundary";
+
+// The larger pages load on first use (and in the background soon after launch, see `preloadPages`),
+// so starting Relay parses only the mail views.
+const loadTasks = () => import("@/components/tasks/tasks-page");
+const loadCalendar = () => import("@/components/calendar/calendar-page");
+const loadBookmarks = () => import("@/components/bookmarks/bookmarks-page");
+const loadCode = () => import("@/components/code/code-page");
+const loadChats = () => import("@/components/chats/chats-page");
+const loadSettings = () => import("@/components/settings-dialog");
+const TasksPage = lazy(() => loadTasks().then((m) => ({ default: m.TasksPage })));
+const CalendarPage = lazy(() => loadCalendar().then((m) => ({ default: m.CalendarPage })));
+const BookmarksPage = lazy(() => loadBookmarks().then((m) => ({ default: m.BookmarksPage })));
+const CodePage = lazy(() => loadCode().then((m) => ({ default: m.CodePage })));
+const ChatsPage = lazy(() => loadChats().then((m) => ({ default: m.ChatsPage })));
+const SettingsDialog = lazy(() => loadSettings().then((m) => ({ default: m.SettingsDialog })));
+/** Loads every page once the window has settled, so the first visit to one doesn't wait. */
+const preloadPages = () => [loadTasks, loadCalendar, loadBookmarks, loadCode, loadChats, loadSettings].forEach((load) => void load());
 
 const PAGE = 200;
 
@@ -210,6 +222,10 @@ export default function App() {
   };
 
   useEffect(() => void refreshAccounts(), [refreshAccounts]);
+  useEffect(() => {
+    const t = setTimeout(preloadPages, 2000);
+    return () => clearTimeout(t);
+  }, []);
   // The user's rebound keyboard shortcuts live in the app config.
   useEffect(() => {
     api.getConfig().then(
@@ -255,7 +271,11 @@ export default function App() {
     );
   }, []);
   useEffect(() => {
-    const unlisten = api.onMailUpdated(() => refreshAll.current());
+    // No reports: a long sync saved a batch. Otherwise the lists reload only if the cache changed;
+    // the accounts always do, for each one's "synced" time and error.
+    const unlisten = api.onMailUpdated((reports) =>
+      reports.length === 0 || reports.some((r) => r.changed) ? refreshAll.current() : void refreshAccounts(),
+    );
     return () => void unlisten.then((f) => f());
   }, []);
 
@@ -606,7 +626,8 @@ export default function App() {
           description: "Hover the red icon next to the account in the sidebar for details.",
         });
       }
-      refreshAll.current();
+      // In Relay the backend's mail-updated event reloads what changed; the browser preview has none.
+      if (!isTauri) refreshAll.current();
     } catch (e) {
       toast.error(errorText(e));
     } finally {
@@ -863,6 +884,7 @@ export default function App() {
           />
           {/* The view takes what the strip leaves; views size themselves h-full against this box. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
+          <Suspense fallback={null}>
           {view.kind === "home" ? (
             <HomePage
               accounts={accounts}
@@ -931,6 +953,7 @@ export default function App() {
             senders={senders}
           />
           )}
+          </Suspense>
           </div>
         </SidebarInset>
       </div>
@@ -983,6 +1006,7 @@ export default function App() {
         />
       )}
       {settingsOpen && (
+        <Suspense fallback={null}>
         <SettingsDialog
           accounts={accounts}
           initialSection={settingsSection}
@@ -997,8 +1021,9 @@ export default function App() {
             void addAccount(p);
           }}
         />
+        </Suspense>
       )}
-      {signingIn && <SignInDialog provider={signingIn} onCancel={() => void api.cancelSignIn()} />}
+      {signingIn &&<SignInDialog provider={signingIn} onCancel={() => void api.cancelSignIn()} />}
 
       {/* The window-wide shockwave: over the whole app (title bar, sidebar, page) and under toasts. It
           frames itself against this box, takes the window's corners for its edge line, and lights the

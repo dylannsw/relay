@@ -1,9 +1,10 @@
 # Plan: Claude Code inside Relay
 
-Status: phase 1 built, history read from Claude Code's files, Code mode in the sidebar, sessions
-listed as the Claude app lists them, the conversation drawn with AI Elements. **Phase 2 has
+Status: phase 1 built, history read from Claude Code's files, Code mode in the sidebar, Relay
+listing only its own sessions and imported chats (since 2026-12-13), the conversation drawn with AI Elements. **Phase 2 has
 started**: the model and effort menu shipped in v2.3.0, and a first pass of the AI Elements
-restyle is in. Next: tidy the restyle, then the usage meter.
+restyle is in. Next: tidy the restyle, then the usage meter (the throwaway placement mockups were
+removed on 2026-12-14; they are in git history before that).
 
 ## Progress log
 

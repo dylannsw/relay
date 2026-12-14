@@ -9,6 +9,9 @@ import type {
 import { formatDate } from "./tasks/tick/date";
 import { mockTelegram } from "./telegram/mock";
 import { mockAgent } from "./agent/mock";
+// api.ts loads the preview's stand-ins from this one module.
+export { mockTelegramEvents } from "./telegram/mock";
+export { mockAgentEvents } from "./agent/mock";
 import {
   DEFAULT_BOOKMARKS_CONFIG, type Bookmark, type BookmarkBoard, type BookmarkNoteChange,
   type BookmarksConfig, type BookmarksSnapshot, type BookmarkWriteOutcome, type OrikoPreview, type OrikoResult,
@@ -723,7 +726,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "download_attachment":
       return delay("C:\\Users\\you\\Downloads\\invoice-1042.pdf") as Promise<T>;
     case "sync_now":
-      return delay(accounts.map((a) => ({ accountId: a.id, newMessages: 0, error: null })), 600) as Promise<T>;
+      return delay(accounts.map((a) => ({ accountId: a.id, newMessages: 0, changed: false, error: null })), 600) as Promise<T>;
     case "list_calendars":
       return delay(mockCalendars()) as Promise<T>;
     case "list_calendar_events": {
@@ -889,3 +892,25 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return Promise.reject(`mock: unknown command ${cmd}`);
   }
 }
+
+/** In the browser preview: words "heard" one at a time, as the real recogniser would send them. */
+export const mockDictation = (() => {
+  const words = "Hey, just landed. I'll grab a coffee and head over, should be there in about twenty minutes".split(" ");
+  const subs = new Set<(session: number, text: string) => void>();
+  let timer = 0;
+  return {
+    start: async (session: number) => {
+      clearInterval(timer);
+      let n = 0;
+      timer = window.setInterval(() => {
+        n = Math.min(words.length, n + 1);
+        subs.forEach((cb) => cb(session, words.slice(0, n).join(" ")));
+      }, 280);
+    },
+    stop: async () => clearInterval(timer),
+    listen: (cb: (session: number, text: string) => void) => {
+      subs.add(cb);
+      return () => void subs.delete(cb);
+    },
+  };
+})();

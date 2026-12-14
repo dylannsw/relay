@@ -16,7 +16,7 @@ const projects: AgentProject[] = [
 const session = (id: string, projectId: string, title: string, ago: number, extra: Partial<AgentSession> = {}): AgentSession => ({
   id, projectId, title, mode: "supervised", plan: false, started: true, model: "claude-opus-5-5", effort: "high",
   createdAt: now - ago - 10 * min, updatedAt: now - ago, live: false, running: false, waiting: 0, busyElsewhere: false,
-  fromClaude: false, external: false, origin: null, provider: "claude", ...extra,
+  fromClaude: false, origin: null, provider: "claude", ...extra,
 });
 
 const sessions: AgentSession[] = [
@@ -444,7 +444,6 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       const images = (args.images as string[] | null) ?? null;
       push(sid, { kind: "user", text, images });
       const s = find(sid);
-      if (s.external) patch(sid, { external: false });
       if (!s.title) patch(sid, { title: text.split("\n")[0].slice(0, 60) });
       replyWithThinking(sid, "This is the browser preview, so no Claude is running here. In the desktop app (`npm run app`) this message goes to Claude Code on your PC, and its reply streams in **just like this**.");
       return delay(undefined) as Promise<T>;

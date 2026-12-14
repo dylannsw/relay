@@ -188,6 +188,8 @@ export interface SavedDraft {
 export interface SyncReport {
   accountId: string;
   newMessages: number;
+  /** The cache changed, so the lists shown need reading again. */
+  changed: boolean;
   error: string | null;
 }
 

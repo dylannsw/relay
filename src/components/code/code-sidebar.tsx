@@ -54,13 +54,13 @@ type Deleting = { sessions: AgentSession[]; project?: AgentProject } | null;
  * it under its folder, with its history, and opens it.
  */
 export function ArchivedMenu() {
-  const agent = useAgent();
+  const projects = useAgent((s) => s.projects);
   const [list, setList] = useState<AgentSession[] | null>(null);
   const load = () => {
     setList(null);
     api.agent.archivedSessions().then(setList).catch((e) => toast.error(errorText(e)));
   };
-  const folder = (id: string) => agent.projects.find((p) => p.id === id)?.name ?? "";
+  const folder = (id: string) => projects.find((p) => p.id === id)?.name ?? "";
   return (
     <DropdownMenu onOpenChange={(o) => o && load()}>
       <DropdownMenuTrigger asChild>
@@ -403,12 +403,18 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
 }
 
 /**
- * Projects and their sessions, most recent first: Relay's own and the Claude app's in one list,
- * as T3 Code lists every provider's threads together. Each row shows its provider, and a Claude app
- * session is marked until you continue it here.
+ * Projects and their sessions, most recent first: Relay's Claude and Codex sessions (imported chats
+ * included) in one list, as T3 Code lists every provider's threads together. Each row shows its provider.
  */
 export function CodeSidebarItems() {
-  const agent = useAgent();
+  const agent = {
+    sessions: useAgent((s) => s.sessions),
+    projects: useAgent((s) => s.projects),
+    loaded: useAgent((s) => s.loaded),
+    composing: useAgent((s) => s.composing),
+    selectedId: useAgent((s) => s.selectedId),
+    done: useAgent((s) => s.done),
+  };
   const [deleting, setDeleting] = useState<Deleting>(null);
   const [busy, setBusy] = useState(false);
   // The folder waiting for you to confirm removing it, with its sessions.

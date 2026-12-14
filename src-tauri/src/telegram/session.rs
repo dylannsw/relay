@@ -50,8 +50,7 @@ impl FileSession {
             .and_then(|enc| crypt::unprotect_str(&enc).ok())
             .and_then(|json| serde_json::from_str::<Saved>(&json).ok())
             .map(|s| {
-                let mut d = SessionData::default();
-                d.home_dc = s.home_dc;
+                let mut d = SessionData { home_dc: s.home_dc, ..SessionData::default() };
                 for o in s.dc_options {
                     d.dc_options.insert(o.id, o);
                 }

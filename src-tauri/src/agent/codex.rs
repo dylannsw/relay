@@ -646,7 +646,7 @@ impl Adapter {
             "serverRequest/resolved" => {
                 // Answered without you (Codex's reviewer, or the turn ended).
                 let rid = p["requestId"].to_string();
-                let key = self.pending.keys().find(|k| **k == rid || json!(k).to_string() == rid).cloned();
+                let key = self.pending.keys().find(|k| **k == rid || json!(k) == rid).cloned();
                 match key.and_then(|k| self.pending.remove(&k).map(|x| (k, x))) {
                     Some((k, x)) => {
                         let mut out = vec![Action::Cancelled { request_id: k }];

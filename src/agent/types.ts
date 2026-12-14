@@ -50,8 +50,6 @@ export interface AgentSession {
   busyElsewhere: boolean;
   /** Started outside Relay (the Claude app or the CLI); its history is read from Claude Code's saved file. */
   fromClaude: boolean;
-  /** Found in Claude Code's files but not used in Relay yet. Sending a message brings it in. */
-  external: boolean;
   /** "Claude app", "Claude Code" or "Codex app", for one started outside Relay. */
   origin: string | null;
   provider: AgentProvider;

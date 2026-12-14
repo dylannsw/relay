@@ -2,13 +2,10 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { mockInvoke, mockVaultEvents } from "./mock";
 import type {
   BookmarkBoard, BookmarkMedia, BookmarkNoteChange, BookmarksConfig, BookmarksSnapshot, BookmarkWriteOutcome, OrikoPreview, OrikoResult,
   BookmarkTarget, NewBookmark, BookmarkHandoff, CaptureOutcome, CaptureRequest, CaptureStage,
 } from "./bookmarks/types";
-import { mockTelegramEvents } from "./telegram/mock";
-import { mockAgentEvents } from "./agent/mock";
 import type { AgentAnswer, AgentCliStatus, AgentConnection, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel, ContextUsage } from "./agent/types";
 import type { TgChatList, TgEvent, TgFormat, TgMembers, TgMention, TgMessage, TgProgress, TgReactor, TgStatus, TgStickerSet, TgTopic } from "./telegram/types";
 import type {
@@ -40,8 +37,15 @@ import type {
 /** True inside the Tauri window; false when the UI runs in a plain browser (`npm run dev`). */
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
+/**
+ * The browser preview's stand-in for the backend (mock.ts and its sample data), loaded only there.
+ * `import.meta.env.DEV` is false in a release build, so the mocks aren't part of Relay's bundle.
+ */
+const preview = import.meta.env.DEV && !isTauri;
+const mocks = () => import("./mock");
+
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  return isTauri ? invoke<T>(cmd, args) : mockInvoke<T>(cmd, args);
+  return preview ? mocks().then((m) => m.mockInvoke<T>(cmd, args)) : invoke<T>(cmd, args);
 }
 
 export const api = {
@@ -118,12 +122,12 @@ export const api = {
     isTauri ? listen("calendar-updated", () => cb()) : Promise.resolve(() => {}),
 
   /** Live speech-to-text (Windows' recogniser): what's been heard arrives through `onDictation`. */
-  dictationStart: (session: number) => (isTauri ? invoke<void>("dictation_start", { session }) : mockDictation.start(session)),
-  dictationStop: () => (isTauri ? invoke<void>("dictation_stop") : mockDictation.stop()),
+  dictationStart: (session: number) => (preview ? mocks().then((m) => m.mockDictation.start(session)) : invoke<void>("dictation_start", { session })),
+  dictationStop: () => (preview ? mocks().then((m) => m.mockDictation.stop()) : invoke<void>("dictation_stop")),
   onDictation: (cb: (session: number, text: string) => void): Promise<() => void> =>
-    isTauri
+    !preview
       ? listen<{ session: number; text: string }>("dictation-heard", (e) => cb(e.payload.session, e.payload.text))
-      : Promise.resolve(mockDictation.listen(cb)),
+      : mocks().then((m) => m.mockDictation.listen(cb)),
 
   saveTasksConfig: (tasks: TasksConfig) => call<Config>("save_tasks_config", { tasks }),
   saveObsidianVault: (vaultPath: string) => call<Config>("save_obsidian_vault", { vaultPath }),
@@ -152,7 +156,7 @@ export const api = {
   },
 
   onTasksChanged: (cb: () => void): Promise<() => void> =>
-    isTauri ? listen("tasks-changed", () => cb()) : mockVaultEvents("tasks-changed", cb),
+    preview ? mocks().then((m) => m.mockVaultEvents("tasks-changed", cb)) : listen("tasks-changed", () => cb()),
 
   bookmarksLoad: () => call<BookmarksSnapshot>("bookmarks_load"),
   takeBookmarkHandoffs: () => isTauri ? invoke<BookmarkHandoff[]>("take_bookmark_handoffs") : Promise.resolve([]),
@@ -196,7 +200,7 @@ export const api = {
     return isTauri ? `${convertFileSrc(mediaPath, "bookmark-media")}?v=${encodeURIComponent(revision ?? "")}${tile ? "&tile" : ""}` : mediaPath;
   },
   onBookmarksChanged: (cb: () => void): Promise<() => void> =>
-    isTauri ? listen("bookmarks-changed", () => cb()) : mockVaultEvents("bookmarks-changed", cb),
+    preview ? mocks().then((m) => m.mockVaultEvents("bookmarks-changed", cb)) : listen("bookmarks-changed", () => cb()),
 
   openExternal: (url: string) =>
     isTauri ? openUrl(url) : Promise.resolve(void window.open(url, "_blank", "noopener")),
@@ -294,7 +298,7 @@ export const api = {
     onProgress: (cb: (p: TgProgress) => void): Promise<() => void> =>
       isTauri ? listen<TgProgress>("telegram-download-progress", (e) => cb(e.payload)) : Promise.resolve(() => {}),
     onUpdated: (cb: (e: TgEvent) => void): Promise<() => void> =>
-      isTauri ? listen<TgEvent>("telegram-updated", (e) => cb(e.payload)) : mockTelegramEvents(cb),
+      preview ? mocks().then((m) => m.mockTelegramEvents(cb)) : listen<TgEvent>("telegram-updated", (e) => cb(e.payload)),
   },
   /** The Code page: Claude Code sessions run by the CLI installed on this PC. */
   agent: {
@@ -344,7 +348,7 @@ export const api = {
     readFile: (cwd: string, path: string) => call<string>("agent_read_file", { cwd, path }),
     /** Session changes, new or changed items, streamed text, and saved conversations changing. */
     onEvent: (cb: (e: AgentEvent) => void): Promise<() => void> => {
-      if (!isTauri) return Promise.resolve(mockAgentEvents(cb));
+      if (preview) return mocks().then((m) => m.mockAgentEvents(cb));
       const subs = [
         listen<AgentSession>("agent-session", (e) => cb({ type: "session", session: e.payload })),
         listen<{ sessionId: string; item: AgentItem }>("agent-item", (e) => cb({ type: "item", ...e.payload })),
@@ -381,25 +385,3 @@ export function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
   return JSON.stringify(e);
 }
-
-/** In the browser preview: words "heard" one at a time, as the real recogniser would send them. */
-const mockDictation = (() => {
-  const words = "Hey, just landed. I'll grab a coffee and head over, should be there in about twenty minutes".split(" ");
-  const subs = new Set<(session: number, text: string) => void>();
-  let timer = 0;
-  return {
-    start: async (session: number) => {
-      clearInterval(timer);
-      let n = 0;
-      timer = window.setInterval(() => {
-        n = Math.min(words.length, n + 1);
-        subs.forEach((cb) => cb(session, words.slice(0, n).join(" ")));
-      }, 280);
-    },
-    stop: async () => clearInterval(timer),
-    listen: (cb: (session: number, text: string) => void) => {
-      subs.add(cb);
-      return () => void subs.delete(cb);
-    },
-  };
-})();

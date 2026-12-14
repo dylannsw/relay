@@ -56,8 +56,6 @@ CREATE TABLE IF NOT EXISTS messages (
     folder          TEXT NOT NULL DEFAULT 'inbox'
 );
 
-CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_account ON messages(account_id, date DESC);
 
 CREATE TABLE IF NOT EXISTS calendars (
     id           TEXT PRIMARY KEY,
@@ -159,16 +157,20 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     migrate_folders(conn)?;
     // Accounts still on a color from the original default palette move to the nearest
-    // color in the current one. Colors picked by hand in Settings are left alone.
-    conn.execute_batch(
-        "UPDATE accounts SET color = CASE lower(color)
-            WHEN '#2563eb' THEN '#008dff' WHEN '#0891b2' THEN '#008dff'
-            WHEN '#16a34a' THEN '#33c759' WHEN '#7c3aed' THEN '#6a42e1'
-            WHEN '#ea580c' THEN '#df9147' WHEN '#ca8a04' THEN '#cf9943'
-            WHEN '#db2777' THEN '#ee665a' WHEN '#dc2626' THEN '#ee665a'
-         END
-         WHERE lower(color) IN ('#2563eb','#0891b2','#16a34a','#7c3aed','#ea580c','#ca8a04','#db2777','#dc2626');",
-    )?;
+    // color in the current one. Colors picked by hand in Settings are left alone. Runs once.
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < 1 {
+        conn.execute_batch(
+            "UPDATE accounts SET color = CASE lower(color)
+                WHEN '#2563eb' THEN '#008dff' WHEN '#0891b2' THEN '#008dff'
+                WHEN '#16a34a' THEN '#33c759' WHEN '#7c3aed' THEN '#6a42e1'
+                WHEN '#ea580c' THEN '#df9147' WHEN '#ca8a04' THEN '#cf9943'
+                WHEN '#db2777' THEN '#ee665a' WHEN '#dc2626' THEN '#ee665a'
+             END
+             WHERE lower(color) IN ('#2563eb','#0891b2','#16a34a','#7c3aed','#ea580c','#ca8a04','#db2777','#dc2626');
+             PRAGMA user_version = 1;",
+        )?;
+    }
     Ok(())
 }
 
@@ -189,7 +191,12 @@ fn migrate_folders(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS idx_messages_folder ON messages(account_id, folder, date DESC);
          -- All Inboxes and every other cross-account list: one folder, newest first, without
          -- walking the whole mailbox by date to find that folder's messages.
-         CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder, date DESC);",
+         CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder, date DESC);
+         -- Sync finds, flags and prunes messages by the provider's id.
+         CREATE INDEX IF NOT EXISTS idx_messages_remote ON messages(account_id, remote_id);
+         -- Every list filters by folder, which the indexes above cover; these only slowed writes.
+         DROP INDEX IF EXISTS idx_messages_date;
+         DROP INDEX IF EXISTS idx_messages_account;",
     )?;
     Ok(())
 }
@@ -391,9 +398,18 @@ fn row_to_summary(r: &Row) -> rusqlite::Result<MessageSummary> {
     })
 }
 
-/// Inserts or refreshes message metadata (bodies are kept). Returns ids that were new.
-pub fn upsert_messages(c: &Connection, msgs: &[MessageSummary]) -> Result<Vec<String>> {
-    let mut new_ids = Vec::new();
+/// What `upsert_messages` did.
+#[derive(Debug, Default)]
+pub struct Upserted {
+    /// Ids that weren't cached before.
+    pub new: Vec<String>,
+    /// Rows inserted or actually changed (an unchanged message isn't rewritten).
+    pub changed: usize,
+}
+
+/// Inserts or refreshes message metadata (bodies are kept).
+pub fn upsert_messages(c: &Connection, msgs: &[MessageSummary]) -> Result<Upserted> {
+    let mut out = Upserted::default();
     let tx = c.unchecked_transaction()?;
     {
         let mut exists = tx.prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?;
@@ -410,13 +426,19 @@ pub fn upsert_messages(c: &Connection, msgs: &[MessageSummary]) -> Result<Vec<St
                  is_read = excluded.is_read, is_starred = excluded.is_starred,
                  has_attachments = excluded.has_attachments,
                  message_id_hdr = excluded.message_id_hdr, references_hdr = excluded.references_hdr,
-                 folder = excluded.folder",
+                 folder = excluded.folder
+             WHERE (thread_id, from_name, from_email, to_list, cc_list, reply_to, subject, snippet, date,
+                    is_read, is_starred, has_attachments, message_id_hdr, references_hdr, folder)
+                IS NOT (excluded.thread_id, excluded.from_name, excluded.from_email, excluded.to_list,
+                    excluded.cc_list, excluded.reply_to, excluded.subject, excluded.snippet, excluded.date,
+                    excluded.is_read, excluded.is_starred, excluded.has_attachments,
+                    excluded.message_id_hdr, excluded.references_hdr, excluded.folder)",
         )?;
         for m in msgs {
             if !exists.exists([&m.id])? {
-                new_ids.push(m.id.clone());
+                out.new.push(m.id.clone());
             }
-            upsert.execute(params![
+            out.changed += upsert.execute(params![
                 m.id,
                 m.account_id,
                 m.remote_id,
@@ -439,7 +461,7 @@ pub fn upsert_messages(c: &Connection, msgs: &[MessageSummary]) -> Result<Vec<St
         }
     }
     tx.commit()?;
-    Ok(new_ids)
+    Ok(out)
 }
 
 /// Removes cached messages of an account (optionally only those in one folder) whose
@@ -480,19 +502,20 @@ pub fn message_index(c: &Connection, account_id: &str) -> Result<HashMap<String,
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Sets read and starred state by remote id: (remote id, read, starred).
-pub fn set_flags(c: &Connection, account_id: &str, flags: &[(String, bool, bool)]) -> Result<()> {
+/// Sets read and starred state by remote id: (remote id, read, starred). Returns rows changed.
+pub fn set_flags(c: &Connection, account_id: &str, flags: &[(String, bool, bool)]) -> Result<usize> {
     let tx = c.unchecked_transaction()?;
+    let mut changed = 0;
     {
         let mut upd = tx.prepare_cached(
             "UPDATE messages SET is_read = ?3, is_starred = ?4 WHERE account_id = ?1 AND remote_id = ?2",
         )?;
         for (rid, read, starred) in flags {
-            upd.execute(params![account_id, rid, read, starred])?;
+            changed += upd.execute(params![account_id, rid, read, starred])?;
         }
     }
     tx.commit()?;
-    Ok(())
+    Ok(changed)
 }
 
 pub fn remote_exists(c: &Connection, account_id: &str, remote_id: &str) -> Result<bool> {
@@ -501,12 +524,12 @@ pub fn remote_exists(c: &Connection, account_id: &str, remote_id: &str) -> Resul
     Ok(stmt.exists(params![account_id, remote_id])?)
 }
 
-pub fn delete_by_remote(c: &Connection, account_id: &str, remote_id: &str) -> Result<()> {
-    c.execute(
+/// Returns how many rows went (0 or 1).
+pub fn delete_by_remote(c: &Connection, account_id: &str, remote_id: &str) -> Result<usize> {
+    Ok(c.execute(
         "DELETE FROM messages WHERE account_id = ?1 AND remote_id = ?2",
         params![account_id, remote_id],
-    )?;
-    Ok(())
+    )?)
 }
 
 /// Records a move to another folder. Outlook assigns a new remote id on move; the row
@@ -793,11 +816,16 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(new.len(), 3);
+        assert_eq!(new.new.len(), 3);
+        assert_eq!(new.changed, 3);
 
         // Re-upserting reports nothing new and keeps a single row.
         let again = upsert_messages(&c, &[msg("a1", "m1", 100, true, "Lunch?")]).unwrap();
-        assert!(again.is_empty());
+        assert!(again.new.is_empty());
+        assert_eq!(again.changed, 1, "read state changed");
+        // The same message again leaves the row alone.
+        let same = upsert_messages(&c, &[msg("a1", "m1", 100, true, "Lunch?")]).unwrap();
+        assert_eq!(same.changed, 0);
 
         let all = list_messages(&c, &ListQuery::default()).unwrap();
         assert_eq!(

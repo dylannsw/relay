@@ -86,15 +86,14 @@ const loading = new Map<string, AgentEvent[]>();
 
 let listTimer: ReturnType<typeof setTimeout> | undefined;
 /**
- * Reads the project and session lists again, once for a burst of changes: a session started or
- * archived in the Claude app can add or empty a project.
+ * Reads the session list again, once for a burst of changes: a session used, renamed or archived
+ * in the Claude app or Codex. Projects are Relay's own list, so they don't change that way.
  */
 function refreshSessionsSoon() {
   clearTimeout(listTimer);
   listTimer = setTimeout(async () => {
     try {
-      const projects = await api.agent.projects();
-      set({ projects, sessions: (await api.agent.sessions()).sort(byRecent) });
+      set({ sessions: (await api.agent.sessions()).sort(byRecent) });
     } catch {
       // The next change tries again.
     }
@@ -130,10 +129,7 @@ export function startAgent() {
 
 export async function refresh() {
   try {
-    // Projects first: listing them adds the folders of the Claude app's sessions, which the
-    // session list then places in them.
-    const [cli, projects] = await Promise.all([api.agent.cliStatus(), api.agent.projects()]);
-    const sessions = await api.agent.sessions();
+    const [cli, projects, sessions] = await Promise.all([api.agent.cliStatus(), api.agent.projects(), api.agent.sessions()]);
     set({ cli, projects, sessions: sessions.sort(byRecent), loaded: true, error: null });
     // Drafts left from before (Relay closed while one was open), except the one you're on.
     for (const s of sessions) if (s.id !== state.selectedId) dropDraft(s.id);
@@ -271,12 +267,16 @@ export async function importSession(id: string) {
 /** Sessions with a request waiting for you, for the sidebar badge. */
 export const waitingSessions = (s: AgentState) => s.sessions.filter((x) => x.waiting > 0).length;
 
-export function useAgent(): AgentState {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => void listeners.delete(l);
-    },
-    () => state,
-  );
+function subscribe(l: () => void) {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+}
+
+/**
+ * One piece of the Code page's state. The component re-renders only when that piece changes, not
+ * on every streamed word of every conversation. `pick` must return something already in the state
+ * (a list, a value) or a primitive, never a new object.
+ */
+export function useAgent<T>(pick: (s: AgentState) => T): T {
+  return useSyncExternalStore(subscribe, () => pick(state));
 }

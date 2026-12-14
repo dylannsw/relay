@@ -667,7 +667,7 @@ mod tests {
         ];
         store_calendars(&c, "a", &cals).unwrap();
         let ev = to_event("a", "a:me@gmail.com", true, &event(true, None)).unwrap();
-        store_events(&c, "a:me@gmail.com", &[ev.clone()]).unwrap();
+        store_events(&c, "a:me@gmail.com", std::slice::from_ref(&ev)).unwrap();
 
         let mut cfg = CalendarConfig::default();
         let list = list_calendars(&c, &cfg).unwrap();

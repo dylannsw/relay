@@ -30,6 +30,7 @@ mod sync;
 mod taskbar;
 mod tasks;
 mod telegram;
+mod watch;
 
 use std::sync::Arc;
 

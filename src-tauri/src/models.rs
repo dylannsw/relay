@@ -227,6 +227,8 @@ pub struct FileInfo {
 pub struct SyncReport {
     pub account_id: String,
     pub new_messages: usize,
+    /// The cache changed, so the lists shown need reading again.
+    pub changed: bool,
     pub error: Option<String>,
 }
 

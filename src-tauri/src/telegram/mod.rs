@@ -808,7 +808,7 @@ impl Telegram {
     fn peer_ref(&self, id: PeerId) -> Option<PeerRef> {
         let chats = self.chats.read().expect("chats lock");
         let e = chats.list.get(&id)?;
-        Some(e.peer.to_ref_cached()?)
+        e.peer.to_ref_cached()
     }
 
     fn entry(&self, chat: &str) -> Result<(PeerId, PeerRef)> {
@@ -1018,7 +1018,7 @@ pub struct TgChatList {
 }
 
 /// Your folders and every chat (the UI filters by folder).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn telegram_chats(tg: Tg<'_>) -> Result<TgChatList> {
     let chats = tg.chats.read().expect("chats lock");
     let mut list: Vec<TgChat> = chats.list.values().map(|e| Telegram::with_folders(&chats, e)).collect();

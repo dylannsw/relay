@@ -22,7 +22,6 @@ import {
 } from "@tabler/icons-react";
 import { CalendarIcon, DraftIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
-import { UsageSidebar, usageMock } from "@/components/code/usage-meter-mock";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -458,7 +457,7 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
   const coding = view.kind === "code";
   const lastRelay = useRef<View>(coding ? { kind: "home" } : view);
   if (!coding) lastRelay.current = view;
-  const waiting = waitingSessions(useAgent());
+  const waiting = useAgent(waitingSessions);
   useEffect(startAgent, []);
   const modes = [
     { id: "hub", label: "Hub" },
@@ -608,7 +607,6 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
       </SidebarContent>
 
       <SidebarFooter className={GUTTER}>
-        {view.kind === "code" && usageMock === "sidebar" && <UsageSidebar />}
         {/* The menus' engraved divider, edge to edge across the sidebar (out past the footer's 6px and the
             sidebar's 8px). The footer's own gap puts Settings as far below it as the footer's padding below. */}
         <div

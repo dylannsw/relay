@@ -35,8 +35,16 @@ function Setup({ error }: { error: string | null }) {
 }
 
 export function CodePage({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const agent = useAgent();
-  // The list again each time the page opens: new conversations may have started in the Claude app.
+  const agent = {
+    sessions: useAgent((s) => s.sessions),
+    projects: useAgent((s) => s.projects),
+    selectedId: useAgent((s) => s.selectedId),
+    composing: useAgent((s) => s.composing),
+    loaded: useAgent((s) => s.loaded),
+    error: useAgent((s) => s.error),
+    cli: useAgent((s) => s.cli),
+  };
+  // The list again each time the page opens: sessions may have been used in the Claude app or Codex since.
   useEffect(() => {
     startAgent();
     void refresh();
@@ -76,7 +84,7 @@ export function CodePage({ onOpenSettings }: { onOpenSettings: () => void }) {
             <Conversation key={selected.id} session={selected} project={project} onOpenSettings={onOpenSettings} />
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-              {agent.projects.length ? "Pick a session in the sidebar, or start one with +." : "Start a session in the Claude app and its project shows in the sidebar."}
+              {agent.projects.length ? "Pick a session in the sidebar, or start one with +." : "Start a session with + and pick the project folder it works in."}
             </div>
           )}
         </section>

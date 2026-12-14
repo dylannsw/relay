@@ -34,7 +34,7 @@ mod windows {
 
         // Windows wants BGRA.
         let mut bgra = Vec::with_capacity(image.rgba().len());
-        for px in image.rgba().chunks_exact(4) {
+        for px in image.rgba().as_chunks::<4>().0 {
             bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
         // The AND mask is ignored for 32-bit icons with alpha; it only has to be big enough.

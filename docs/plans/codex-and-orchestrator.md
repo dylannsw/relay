@@ -1,6 +1,6 @@
 # Codex in Relay, and one chat that runs the others
 
-Sketch, 2026-12-13. Not started.
+Sketch, 2026-12-13. Status (2026-12-14): Codex shipped (section 1); outside chats come in through an Import dialog rather than a tab of their own (section 2); the orchestrator (section 3) was dropped and removed on 2026-12-13.
 
 ## What we want
 
