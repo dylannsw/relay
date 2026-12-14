@@ -21,9 +21,9 @@ import type { ContextPart, ContextUsage } from "@/agent/types";
 import { cn } from "@/lib/utils";
 
 /** Distance between dot centres, the dot's side, and the matrix's height in dots. */
-const PITCH = 6;
-const DOT = 3.5;
-const ROWS = 12;
+const PITCH = 5;
+const DOT = 3;
+const ROWS = 14;
 export const BAR_H = ROWS * PITCH;
 const RADIUS = 8;
 /** The display behind the dots, the same in light and dark: it's a screen. */
@@ -31,25 +31,41 @@ const PANEL = "#161618";
 const FILL_MS = 900;
 const TWINKLE_MS = 110;
 
+const GREY = "#a1a1a6";
+
 /** Each part's colour and icon, by Claude Code's id. Codex's single part is "used". */
 const LOOK: Record<string, { color: string; icon: Icon }> = {
-  messages: { color: "#4a8dff", icon: IconMessages },
-  used: { color: "#4a8dff", icon: IconMessages },
-  system_tools: { color: "#4ade80", icon: IconTool },
-  mcp_tools: { color: "#ff4fa0", icon: IconPlug },
-  system_prompt: { color: "#9b5cff", icon: IconFileText },
-  skills: { color: "#38d6f0", icon: IconSparkles },
-  memory_files: { color: "#f5c518", icon: IconBrain },
-  custom_agents: { color: "#ff8a1f", icon: IconRobot },
+  messages: { color: "#5b8def", icon: IconMessages },
+  used: { color: "#5b8def", icon: IconMessages },
+  mcp_tools: { color: "#d9733a", icon: IconPlug },
+  system_tools: { color: "#4aa88a", icon: IconTool },
+  system_prompt: { color: GREY, icon: IconFileText },
+  skills: { color: GREY, icon: IconSparkles },
+  memory_files: { color: GREY, icon: IconBrain },
+  custom_agents: { color: GREY, icon: IconRobot },
 };
-/** For parts Claude Code adds later: red, grey, orange, teal. */
-const SPARE = ["#ff4d4d", "#c8c8cc", "#ff8a1f", "#2dd4bf"];
-const BUFFER = { color: "#8e8e93", icon: IconArrowsMinimize };
+/** Claude's /context colours: blue messages, orange MCP, green tools, grey for the rest. */
+const ADDED = { color: "#9d8be8", icon: IconSparkles };
+const BUFFER = { color: "#6b6b70", icon: IconArrowsMinimize };
 export const FREE = { color: "#3a3a3e", icon: IconSquareDashed };
 
-export function lookOf(part: ContextPart, i: number) {
+export function lookOf(part: ContextPart, _i: number) {
   if (part.buffer) return BUFFER;
-  return LOOK[part.id] ?? { color: SPARE[i % SPARE.length], icon: IconSparkles };
+  if (/added since/i.test(part.label)) return ADDED;
+  return LOOK[part.id] ?? { color: GREY, icon: IconSparkles };
+}
+
+/** The order Claude's own /context lists them in; parts it adds later follow, the buffer last. */
+const ORDER = ["messages", "used", "mcp_tools", "system_tools", "system_prompt", "skills", "memory_files"];
+
+export function sortParts(parts: ContextPart[]): ContextPart[] {
+  const rank = (p: ContextPart) => {
+    if (p.buffer) return 1000;
+    if (/instructions/i.test(p.label)) return 5.5;
+    if (/added since/i.test(p.label)) return 50;
+    return ORDER.includes(p.id) ? ORDER.indexOf(p.id) : 40;
+  };
+  return [...parts].sort((a, b) => rank(a) - rank(b));
 }
 
 /** 210852 → "210.9K", 1000000 → "1M". */
@@ -73,7 +89,7 @@ const MIN_COLS = 2;
  */
 function layout(c: ContextUsage, cols: number): Seg[] {
   const width = (t: number) => Math.max(MIN_COLS, Math.round((t / c.total) * cols));
-  const used = c.parts.filter((p) => !p.buffer);
+  const used = sortParts(c.parts).filter((p) => !p.buffer);
   const buffer = c.parts.find((p) => p.buffer);
   const bufferW = buffer ? width(buffer.tokens) : 0;
   const room = Math.max(used.length, cols - bufferW);
@@ -90,7 +106,8 @@ function layout(c: ContextUsage, cols: number): Seg[] {
     segs.push({ part: p, color: lookOf(p, i).color, from: at, to: at + widths[i] });
     at += widths[i];
   });
-  if (buffer && bufferW) segs.push({ part: buffer, color: BUFFER.color, from: cols - bufferW, to: cols });
+  // The buffer sits right after the used blocks, as in Claude's bar, with free space beyond it.
+  if (buffer && bufferW) segs.push({ part: buffer, color: BUFFER.color, from: at, to: Math.min(cols, at + bufferW) });
   return segs;
 }
 

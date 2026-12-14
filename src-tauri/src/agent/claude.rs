@@ -920,13 +920,36 @@ pub async fn read_context(cli: &Path, cwd: &Path, session_id: &str, model: Optio
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
-    stdin.write_all((initialize("init") + &context_request()).as_bytes()).await.ok()?;
+    // MCP servers connect a moment after start, and the connectors after that: asked straight away,
+    // the answer has no MCP tools or instructions in it. So ask how the connections are going first,
+    // and read the context once none is pending.
+    const MCP_STATUS: &str = "relay-mcp-status";
+    let status = || control_request(MCP_STATUS, json!({ "subtype": "mcp_status" }));
+    stdin.write_all((initialize("init") + &status()).as_bytes()).await.ok()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let mut waited = 0;
     let read = async {
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-            if v["type"] == "control_response" && v["response"]["request_id"] == CONTEXT_REQUEST {
-                return context_of(&v["response"]["response"]);
+            if v["type"] != "control_response" {
+                continue;
+            }
+            match v["response"]["request_id"].as_str() {
+                Some(CONTEXT_REQUEST) => return context_of(&v["response"]["response"]),
+                Some(MCP_STATUS) => {
+                    let r = &v["response"]["response"];
+                    let pending = r["connectorsPending"] == true || r["mcpServers"].as_array().is_some_and(|s| s.iter().any(|m| m["status"] == "pending"));
+                    // A server that never answers doesn't hold the reading up for more than ~8 seconds.
+                    waited += 1;
+                    let next = if pending && waited < 16 {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        status()
+                    } else {
+                        context_request()
+                    };
+                    stdin.write_all(next.as_bytes()).await.ok()?;
+                }
+                _ => {}
             }
         }
         None

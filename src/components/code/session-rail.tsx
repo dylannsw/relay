@@ -4,8 +4,9 @@ import { api } from "@/api";
 import type { AgentProject, AgentSession, ContextUsage } from "@/agent/types";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { cn } from "@/lib/utils";
-import { ContextBar, FREE, lookOf, tokens } from "./context-bar";
+import { ContextBar, FREE, lookOf, sortParts, tokens } from "./context-bar";
 import type { useGitDiff } from "./diff-panel";
 
 export const RAIL_W = 320;
@@ -32,8 +33,6 @@ function Row({ icon: Icon, children, end, onClick }: { icon?: ComponentType<{ cl
     <div className={cls}>{body}</div>
   );
 }
-
-const share = (n: number, total: number) => `${((n / total) * 100).toFixed(1)}%`;
 
 /**
  * The session's context window, read from the session (a running one reports it after each turn)
@@ -62,7 +61,7 @@ function ContextSection({ session }: { session: AgentSession }) {
     if (session.started && !session.running) load(false);
   }, [load, session.started, session.running, session.updatedAt]);
 
-  const parts = context?.parts ?? [];
+  const parts = sortParts(context?.parts ?? []);
   const buffer = parts.find((p) => p.buffer);
   const free = context ? Math.max(0, context.total - context.used - (buffer?.tokens ?? 0)) : 0;
   const pointed = parts.find((p) => p.id === hover);
@@ -96,20 +95,24 @@ function ContextSection({ session }: { session: AgentSession }) {
       </div>
       <ContextBar context={context} hover={hover} onHover={setHover} className="mt-2" />
       {context && (
-        <div className="mt-3 -mx-1.5 flex flex-col gap-1">
+        // A row is let go only when the pointer leaves the list (or reaches Free space), so the pill
+        // holds across the gaps and slides from row to row instead of fading out and back in.
+        <div onMouseLeave={() => setHover(null)} className="relative isolate mt-3 -mx-1.5 flex flex-col gap-1">
+          {/* One pill that glides between rows. It follows the row marked selected, which is whichever
+              part is pointed at, in the legend or in the bar. */}
+          <SidebarHoverPill follow="selected" rows="[data-legend-row]" selected='[aria-selected="true"]' className="rounded-lg bg-muted" />
           {parts.map((p, i) => (
             <Legend
               key={p.id}
               {...lookOf(p, i)}
               label={p.label}
               value={tokens(p.tokens)}
-              share={share(p.tokens, context.total)}
               active={hover === p.id}
               muted={p.buffer}
               onHover={(on) => setHover(on ? p.id : null)}
             />
           ))}
-          <Legend {...FREE} label="Free space" value={tokens(free)} share={share(free, context.total)} muted />
+          <Legend {...FREE} label="Free space" value={tokens(free)} muted onHover={() => setHover(null)} />
         </div>
       )}
     </div>
@@ -122,7 +125,6 @@ function Legend({
   icon: Icon,
   label,
   value,
-  share,
   active,
   muted,
   onHover,
@@ -131,21 +133,20 @@ function Legend({
   icon: ComponentType<{ className?: string; style?: React.CSSProperties }>;
   label: string;
   value: string;
-  share: string;
   active?: boolean;
   muted?: boolean;
   onHover?: (on: boolean) => void;
 }) {
   return (
     <div
+      data-legend-row={onHover ? "" : undefined}
+      aria-selected={onHover ? !!active : undefined}
       onMouseEnter={onHover && (() => onHover(true))}
-      onMouseLeave={onHover && (() => onHover(false))}
-      className={cn("flex h-7 min-w-0 items-center gap-2.5 rounded-lg px-1.5 text-sm", active && "bg-muted", muted && "text-muted-foreground")}
+      className={cn("flex h-7 min-w-0 items-center gap-2.5 rounded-lg px-1.5 text-sm", muted && "text-muted-foreground")}
     >
       <Icon className="size-4 shrink-0" style={{ color }} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{value}</span>
-      <span className="w-11 shrink-0 text-right text-xs tabular-nums">{share}</span>
+      <span className="shrink-0 text-muted-foreground tabular-nums">{value}</span>
     </div>
   );
 }
@@ -171,7 +172,7 @@ export function SessionRail({
 
   return (
     <ScrollArea className="h-full">
-      <div className="px-2 pb-4" aria-label={`Session ${session.title || "New session"}`}>
+      <div className="px-2 pb-4 select-none" aria-label={`Session ${session.title || "New session"}`}>
         <Heading>Environment</Heading>
         {/* MOCK: the PC's name isn't read yet. */}
         <Row icon={IconDeviceLaptop}>This PC</Row>
