@@ -15,6 +15,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import { CodeComposer } from "./code-composer";
+import { withFiles } from "./attach";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -67,7 +68,7 @@ export const modeLabel = (s: Pick<AgentSession, "mode" | "plan">) =>
  * What you'd half-written in each session's box, kept while you look at other chats. In memory
  * only: it lasts as long as Relay is open.
  */
-const drafts = new Map<string, { text: string; pics: string[] }>();
+const drafts = new Map<string, { text: string; pics: string[]; files: string[] }>();
 
 /**
  * The mode button and its menu, under the composer, laid out as the Claude app's Mode menu: Auto,
@@ -402,17 +403,19 @@ function Composer({
   const [text, setText] = useState(() => drafts.get(session.id)?.text ?? "");
   // Pictures waiting to go with the message, as data URLs.
   const [pics, setPics] = useState<string[]>(() => drafts.get(session.id)?.pics ?? []);
+  // Other files waiting, as paths; they go into the message as @paths when it's sent.
+  const [files, setFiles] = useState<string[]>(() => drafts.get(session.id)?.files ?? []);
   useEffect(() => {
-    if (text || pics.length) drafts.set(session.id, { text, pics });
+    if (text || pics.length || files.length) drafts.set(session.id, { text, pics, files });
     else drafts.delete(session.id);
-  }, [session.id, text, pics]);
+  }, [session.id, text, pics, files]);
   const [sending, setSending] = useState(false);
   const queued = useQueue(session.id);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), [session.id]);
   // The agent's guess at your next message: the empty box's placeholder, and Tab takes it.
   const guess = useAgent((s) => s.suggestions[session.id]);
-  const suggestion = !pending && !session.running && !text && !pics.length ? guess : undefined;
+  const suggestion = !pending && !session.running && !text && !pics.length && !files.length ? guess : undefined;
 
 
   // Behind the tray's lower half the page shows, so nothing peeks out below it; with a request
@@ -436,21 +439,24 @@ function Composer({
       setText("");
       return;
     }
-    if ((!t && !pics.length) || sending) return;
+    if ((!t && !pics.length && !files.length) || sending) return;
+    const body = withFiles(t, files);
     // While Claude works (here or in the Claude app), or behind messages already waiting, it queues.
     if (session.running || session.busyElsewhere || queued.length) {
-      const id = queueMessage(session.id, t, pics);
+      const id = queueMessage(session.id, body, pics);
       setText("");
       setPics([]);
+      setFiles([]);
       if (now && session.running) sendNow(session.id, id);
       return;
     }
     setSending(true);
     try {
       const { model, effort } = pickFor(session);
-      await api.agent.send(session.id, t, model, effort, pics);
+      await api.agent.send(session.id, body, model, effort, pics);
       setText("");
       setPics([]);
+      setFiles([]);
     } catch (e) {
       toast.error(errorText(e));
     } finally {
@@ -491,6 +497,8 @@ function Composer({
         setText={setText}
         pics={pics}
         setPics={setPics}
+        files={files}
+        setFiles={setFiles}
         boxRef={box}
         label="Message to Claude"
         placeholder={pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}

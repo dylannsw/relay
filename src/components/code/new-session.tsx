@@ -6,6 +6,7 @@ import { IconCheck, IconChevronDown, IconDeviceLaptop, IconFolder, IconFolderPlu
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import { CodeComposer } from "./code-composer";
+import { withFiles } from "./attach";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -100,6 +101,8 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
   const [text, setText] = useState("");
   // Pictures to go with the first message, as data URLs.
   const [pics, setPics] = useState<string[]>([]);
+  // Other files to go with it, as paths; they join the message as @paths when it's sent.
+  const [files, setFiles] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   // Starts in your last session's mode, with the agent you picked last.
   const [mode, setMode] = useState<AgentMode>(() => agent.sessions[0]?.mode ?? "supervised");
@@ -122,13 +125,13 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
 
   const send = async () => {
     const t = text.trim();
-    if ((!t && !pics.length) || !project || sending) return;
+    if ((!t && !pics.length && !files.length) || !project || sending) return;
     setSending(true);
     try {
       // Creating it opens it, so this page gives way to it.
       const s = await newSession(project.id, mode, plan);
       const { model, effort } = pickFor(s);
-      await api.agent.send(s.id, t, model, effort, pics);
+      await api.agent.send(s.id, withFiles(t, files), model, effort, pics);
     } catch (e) {
       toast.error(errorText(e));
       setSending(false);
@@ -187,6 +190,8 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
             setText={setText}
             pics={pics}
             setPics={setPics}
+            files={files}
+            setFiles={setFiles}
             boxRef={box}
             label="First message"
             placeholder={project ? `What should it do in ${project.name}?` : "Choose a folder first"}

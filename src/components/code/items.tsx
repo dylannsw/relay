@@ -31,6 +31,8 @@ import {
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import { openPicture } from "@/components/chats/glance";
+import { splitFileRefs } from "./attach";
+import { FileTile } from "./file-tile";
 import { setMode } from "@/agent/store";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
@@ -1116,23 +1118,29 @@ function Thinking({ item }: { item: Extract<AgentItem, { kind: "thinking" }> }) 
 /** One entry of the conversation. `running`: the session's turn is still going. */
 export function ItemView({ item, running }: { item: AgentItem; running: boolean }) {
   switch (item.kind) {
-    case "user":
+    case "user": {
+      // Files sent as @"path" show as tiles, not as the path.
+      const { text, files } = splitFileRefs(item.text ?? "");
       return (
         // As wide as a Telegram bubble may be, with room above and below so it stands apart from Claude's replies.
         <Message from="user" className="my-4 max-w-[min(78%,40rem)] first:mt-0">
-          {/* Attached pictures: one height, each as wide as its shape, wrapping onto more lines. */}
-          {!!item.images?.length && (
+          {/* Attached pictures: one height, each as wide as its shape, wrapping onto more lines. Other files as squares of that height. */}
+          {(!!item.images?.length || files.length > 0) && (
             <div className="flex flex-wrap justify-end gap-1.5">
-              {item.images.map((src, i) => (
+              {item.images?.map((src, i) => (
                 <button key={i} type="button" className="block cursor-zoom-in rounded-[10px] outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
                   <img src={src} alt="Attached picture" className="h-28 max-w-56 rounded-[10px] border object-cover" />
                 </button>
               ))}
+              {files.map((path, i) => (
+                <FileTile key={path + i} path={path} className="size-28 rounded-[10px]" />
+              ))}
             </div>
           )}
-          {item.text && <MessageContent className="bubble-in whitespace-pre-wrap">{item.text}</MessageContent>}
+          {text && <MessageContent className="bubble-in whitespace-pre-wrap">{text}</MessageContent>}
         </Message>
       );
+    }
     case "text":
       return item.text ? (
         <Message from="assistant" className="max-w-full">

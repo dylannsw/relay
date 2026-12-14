@@ -4,21 +4,25 @@
 // the placeholder and what Send does, comes in as props. Telegram chats have their own composer.
 
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
-import { IconPlayerStopFilled, IconX } from "@tabler/icons-react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
+import { IconPaperclip, IconPlayerStopFilled, IconX } from "@tabler/icons-react";
 import { toast } from "sonner";
-import { api, isTauri } from "@/api";
+import { api, errorText, isTauri } from "@/api";
 import { ComposerAttach, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
 import { openPicture } from "@/components/chats/glance";
 import { InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
-import { cn } from "@/lib/utils";
-import { sortPaths, withRefs } from "./attach";
+import { fileParts, sortPaths } from "./attach";
+import { FileTile } from "./file-tile";
 
 export function CodeComposer({
   text,
   setText,
   pics,
   setPics,
+  files,
+  setFiles,
   boxRef,
   label,
   placeholder,
@@ -36,6 +40,9 @@ export function CodeComposer({
   /** Pictures waiting to go with the message, as data URLs. */
   pics: string[];
   setPics: Dispatch<SetStateAction<string[]>>;
+  /** Other files waiting to go with the message, as paths. The page adds them to the message as @paths when it sends. */
+  files: string[];
+  setFiles: Dispatch<SetStateAction<string[]>>;
   /** The text box, which the page focuses when something else changes (a folder, a mode). */
   boxRef: RefObject<HTMLTextAreaElement | null>;
   label: string;
@@ -55,7 +62,8 @@ export function CodeComposer({
   options: ReactNode;
 }) {
   const picker = useRef<HTMLInputElement>(null);
-  const [dragging, setDragging] = useState(false);
+  // Files being dragged over the window: how many (0 when none).
+  const [dragging, setDragging] = useState(0);
 
   // Typing anywhere on the page goes into the box, as on Home; "/" just jumps there. Skipped while
   // you're typing somewhere else, a dialog or menu is open, or the page is hidden behind another.
@@ -90,7 +98,7 @@ export function CodeComposer({
   const addPaths = async (paths: string[]) => {
     const { pics: got, refs } = await sortPaths(paths);
     if (got.length) setPics((list) => [...list, ...got.filter((s) => !list.includes(s))]);
-    if (refs.length) setText((t) => withRefs(t, refs));
+    if (refs.length) setFiles((list) => [...list, ...refs.filter((p) => !list.includes(p))]);
     boxRef.current?.focus();
   };
   // Dropped files reach the webview as paths, not File objects. A ref keeps the listener current.
@@ -103,8 +111,9 @@ export function CodeComposer({
     void import("@tauri-apps/api/webview")
       .then(({ getCurrentWebview }) =>
         getCurrentWebview().onDragDropEvent(({ payload }) => {
-          if (payload.type === "enter" || payload.type === "over") return setDragging(true);
-          setDragging(false);
+          if (payload.type === "enter") return setDragging(payload.paths.length || 1);
+          if (payload.type === "over") return setDragging((n) => n || 1);
+          setDragging(0);
           if (payload.type !== "drop" || !boxRef.current?.offsetParent || document.querySelector("[role=dialog], [role=alertdialog]")) return;
           void add.current(payload.paths);
         }),
@@ -116,56 +125,112 @@ export function CodeComposer({
     };
   }, [boxRef]);
 
-  // Pictures on the clipboard are attached; text still pastes as text.
-  const paste = (e: React.ClipboardEvent) => {
-    const files = Array.from(e.clipboardData.files);
-    if (!files.some((f) => f.type.startsWith("image/")) || e.clipboardData.types.includes("text/plain")) return;
-    e.preventDefault();
-    addImages(files);
+  // Pictures and files on the clipboard are attached; text still pastes as text. Pictures alone are
+  // read here; any other file (a video copied in Explorer, say) is attached by its path, read in
+  // Rust, so it goes from where it is however big it is.
+  const paste = (e: { clipboardData: DataTransfer | null; preventDefault: () => void }) => {
+    const files = Array.from(e.clipboardData?.files ?? []);
+    if (!files.length || e.clipboardData?.types.includes("text/plain")) return;
+    if (files.every((f) => f.type.startsWith("image/"))) {
+      e.preventDefault();
+      addImages(files);
+    } else if (isTauri) {
+      e.preventDefault();
+      api.telegram.pastedFiles(files).then(addPaths, (err) => toast.error(errorText(err)));
+    }
   };
 
-  const ready = (!!text.trim() || pics.length > 0) && canSend;
+  // Files pasted while the box isn't focused attach too (as long as you're not pasting into some
+  // other field, a dialog is closed and this page is the one showing). In the box itself, onPaste does it.
+  const pasteAnywhere = useRef(paste);
+  pasteAnywhere.current = paste;
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
+      if (document.querySelector("[role=dialog], [role=alertdialog]")) return;
+      const el = boxRef.current;
+      if (!el || el.disabled || !el.offsetParent) return;
+      pasteAnywhere.current(e);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [boxRef]);
+
+  const attached = pics.length + files.length;
+  const ready = (!!text.trim() || attached > 0) && canSend;
+  const removeButton = (onClick: () => void, what: string) => (
+    <button
+      type="button"
+      onClick={onClick}
+      className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-md corner-smooth border bg-background text-muted-foreground opacity-0 shadow-xs outline-hidden transition-opacity group-hover/pic:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <IconX className="size-4" />
+      <span className="sr-only">Remove {what}</span>
+    </button>
+  );
   return (
+    <>
+    {/* Files dragged in: the whole window becomes a drop zone (as the task page's Done and Delete zones, but frosted, in the accent colour). */}
+    {createPortal(<AnimatePresence>{dragging > 0 && boxRef.current?.offsetParent && <FileDropZone key="drop" count={dragging} />}</AnimatePresence>, document.body)}
     <ComposerTray
       // Outside the app the browser's own drag events carry the files.
       onDragOver={(e) => {
         if (isTauri || !e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
-        setDragging(true);
+        setDragging(1);
       }}
       onDragLeave={(e) => {
-        if (!isTauri && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        if (!isTauri && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(0);
       }}
       onDrop={(e) => {
         if (isTauri) return;
-        setDragging(false);
+        setDragging(0);
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
         addImages(Array.from(e.dataTransfer.files));
       }}
-      className={cn(dragging && "ring-2 ring-primary/50")}
     >
       <ComposerField>
-        {pics.length > 0 && (
-          // Every picture the same height, as wide as its shape; 8px in from the field's 14px corners, so 6px.
-          <div className="order-first flex w-full flex-wrap gap-2 p-2 pb-0">
-            {pics.map((src, i) => (
-              <div key={src.slice(-64) + i} className="group/pic relative h-16">
-                <button type="button" className="block h-full cursor-zoom-in rounded-md outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
-                  <img src={src} alt="Attached picture" className="h-full w-auto rounded-md corner-smooth border object-cover" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPics((list) => list.filter((_, j) => j !== i))}
-                  className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-xs outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <IconX className="size-3" />
-                  <span className="sr-only">Remove picture</span>
-                </button>
+        {/* Attachments: 128px rounded squares, 8px in from the field's 14px corners. As in the Claude app the
+            row grows open for the first one and closes after the last; a tile shrinks away and the others slide
+            into its place. Each tile carries its own 8px gap, so nothing jumps when one is gone. */}
+        <AnimatePresence initial={false}>
+          {attached > 0 && (
+            <motion.div
+              key="row"
+              className="order-first w-full overflow-hidden"
+              initial={{ height: 0 }}
+              animate={{ height: "auto" }}
+              exit={{ height: 0 }}
+              transition={attachMotion}
+            >
+              <div className="flex flex-wrap gap-y-2 p-2 pb-0">
+                <AnimatePresence initial>
+                  {pics.map((src, i) => (
+                    <Tile key={src}>
+                      <div className="group/pic relative size-32">
+                        <button type="button" className="block size-full cursor-zoom-in rounded-xl outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
+                          {/* The whole picture, not cropped: it fits inside the square. */}
+                          <img src={src} alt="Attached picture" className="size-full rounded-xl corner-smooth border border-foreground/15 bg-muted object-contain dark:bg-background" />
+                        </button>
+                        {removeButton(() => setPics((list) => list.filter((_, j) => j !== i)), "picture")}
+                      </div>
+                    </Tile>
+                  ))}
+                  {files.map((path) => (
+                    <Tile key={path}>
+                      <FileTile path={path} className="group/pic size-32 rounded-xl border-foreground/15">
+                        {removeButton(() => setFiles((list) => list.filter((p) => p !== path)), fileParts(path).name)}
+                      </FileTile>
+                    </Tile>
+                  ))}
+                </AnimatePresence>
               </div>
-            ))}
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
         <InputGroupTextarea
           ref={boxRef}
           onPaste={paste}
@@ -200,7 +265,7 @@ export function CodeComposer({
             </span>
           </div>
         )}
-        {running && !text.trim() && !pics.length ? (
+        {running && !text.trim() && !attached ? (
           <ComposerSubmit ready label="Stop" icon={<IconPlayerStopFilled />} onClick={() => onStop?.()} />
         ) : (
           <ComposerSubmit ready={ready} busy={busy} label="Send" onClick={() => onSend(false)} />
@@ -223,6 +288,55 @@ export function CodeComposer({
         {options}
       </ComposerOptions>
     </ComposerTray>
+    </>
   );
 }
 
+
+/**
+ * Over the whole window while files are dragged in: the task page's drop zone (a dashed line inside
+ * a frosted pane, a label in the middle), in the accent colour. Letting go anywhere attaches them.
+ */
+function FileDropZone({ count }: { count: number }) {
+  return (
+    <motion.div
+      data-kind="files"
+      className="drop-zone menu-glass pointer-events-none fixed inset-0 z-[100]"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18, ease: "easeOut" }}
+    >
+      <div className="drop-zone-line">
+        <span className="flex items-center gap-2">
+          <IconPaperclip className="size-5" />
+          <span className="drop-zone-label">{count > 1 ? `Attach ${count} files` : "Drop to attach"}</span>
+        </span>
+      </div>
+    </motion.div>
+  );
+}
+
+/** How the attachment row and its tiles open and close: quick, easing out. */
+const attachMotion = { duration: 0.14, ease: [0.2, 0, 0, 1] as const };
+
+const fadeOut = { duration: 0.15, ease: "easeOut" as const };
+
+/**
+ * One attachment's slot: grows from nothing to 128px wide (plus its 8px gap) as it fades in, and
+ * shrinks back out when removed, so the tiles after it slide up to close the space.
+ */
+function Tile({ children }: { children: ReactNode }) {
+  return (
+    <motion.div
+      className="shrink-0 overflow-x-clip pr-2"
+      initial={{ width: 0, opacity: 0, scale: 0.85 }}
+      animate={{ width: 136, opacity: 1, scale: 1 }}
+      // Removing: the tile fades and blurs out where it is, then the space closes and the others slide over.
+      exit={{ opacity: 0, filter: "blur(4px)", width: 0, transition: { opacity: fadeOut, filter: fadeOut, width: { ...attachMotion, delay: fadeOut.duration } } }}
+      transition={attachMotion}
+    >
+      {children}
+    </motion.div>
+  );
+}

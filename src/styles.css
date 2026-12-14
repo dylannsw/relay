@@ -1776,3 +1776,15 @@
 [data-sliding] .chat-items > * {
   content-visibility: auto;
 }
+/* The Code composer's window-wide zone for dragged files: the same frosted pane and dashed line, but
+   the line and label stay in the accent colour, and the pane runs to the window's edges. */
+.drop-zone[data-kind="files"] {
+  border-radius: 0;
+  color: var(--primary);
+  --zone-shine: color-mix(in srgb, var(--primary) 55%, #fff);
+}
+.drop-zone[data-kind="files"] .drop-zone-line {
+  inset: 14px;
+  border-radius: 16px;
+  border-color: color-mix(in srgb, var(--primary) 90%, transparent);
+}

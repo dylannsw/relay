@@ -5,10 +5,14 @@ const picture = /\.(png|jpe?g|gif|webp)$/i;
 /** One path as the Claude app writes it into the message box. */
 export const pathRef = (p: string) => `@"${p}"`;
 
-/** Adds refs to the end of what's typed, with a space after so typing carries on. */
-export const withRefs = (text: string, paths: string[]) => {
-  const refs = paths.map(pathRef).join(" ");
-  return text && !/\s$/.test(text) ? `${text} ${refs} ` : `${text}${refs} `;
+/** What goes to the agent: the typed text, then each attached file as an @path. */
+export const withFiles = (text: string, paths: string[]) => [text, ...paths.map(pathRef)].filter(Boolean).join(" ");
+
+/** The file's name and its extension in capitals, for its tile. */
+export const fileParts = (p: string) => {
+  const name = p.split(/[\\/]/).pop() || p;
+  const dot = name.lastIndexOf(".");
+  return { name, ext: dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : "" };
 };
 
 const dataUrl = (b: Blob) =>
@@ -39,4 +43,17 @@ export async function sortPaths(paths: string[]): Promise<{ pics: string[]; refs
     refs.push(p);
   }
   return { pics, refs };
+}
+
+/**
+ * A sent message split into its text and the files it carries as @"path" (as the composer writes
+ * them, and the Claude app does), so they can show as tiles instead of as paths.
+ */
+export function splitFileRefs(text: string): { text: string; files: string[] } {
+  const files: string[] = [];
+  const rest = text.replace(/@"((?:[a-zA-Z]:[\\/]|[\\/])[^"\r\n]+)"/g, (_, p: string) => {
+    files.push(p);
+    return " ";
+  });
+  return files.length ? { text: rest.replace(/[ \t]+\n/g, "\n").replace(/ {2,}/g, " ").trim(), files } : { text, files };
 }

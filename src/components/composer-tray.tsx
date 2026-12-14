@@ -13,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
  * Corners are concentric: each frame's radius is the radius inside it plus the gap between.
  * The send button (8px) sits 6px inside the input (14px, rounded-xl), which sits 6px inside the tray
  * (20px); the buttons under the input sit 6px from the tray's left and bottom edges, the same as the input from its top and sides, so their corners (14px) are concentric with the tray's.
+ * The options row sits 8px below the input, in every composer.
  */
 
 export function ComposerTray({ ref, className, ...props }: ComponentProps<"div">) {
@@ -79,5 +80,5 @@ export function ComposerAttach({ className, ...props }: Omit<ComponentProps<type
 
 /** The row of options under the field. */
 export function ComposerOptions({ className, ...props }: ComponentProps<"div">) {
-  return <div className={cn("flex items-center gap-1 pt-1.5 [&>button]:rounded-tray-inner", className)} {...props} />;
+  return <div className={cn("flex items-center gap-1.5 pt-2 [&>button]:rounded-tray-inner", className)} {...props} />;
 }
