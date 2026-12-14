@@ -434,6 +434,10 @@ export function CodeSidebarItems() {
     }
   };
   const one = deleting?.sessions.length === 1 && !deleting.project;
+  // Chats imported from the Claude app or Codex are only removed from Relay; theirs stay.
+  const isImported = (s: AgentSession) => s.fromClaude || s.provider === "codex";
+  const allImported = !!deleting?.sessions.length && deleting.sessions.every(isImported);
+  const someImported = !!deleting?.sessions.some(isImported);
   const [importing, setImporting] = useState(false);
 
   return (
@@ -510,8 +514,12 @@ export function CodeSidebarItems() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {one
-                ? `"${deleting?.sessions[0]?.title || "New session"}" and its history are deleted for good, from the Claude app too. Archive it instead to keep it there.`
-                : `Every session in ${deleting?.project?.name} and their history are deleted for good, from the Claude app too. Archive them instead to keep them there.`}
+                ? allImported
+                  ? `"${deleting?.sessions[0]?.title || "New session"}" is removed from Relay. The chat itself stays in the Claude app or Codex, and you can import it again.`
+                  : `"${deleting?.sessions[0]?.title || "New session"}" and its history are deleted for good, from the Claude app too. Archive it instead to keep it there.`
+                : allImported
+                  ? `Every session in ${deleting?.project?.name} is removed from Relay. The chats stay in the Claude app or Codex, and you can import them again.`
+                  : `Every session in ${deleting?.project?.name} and their history are deleted for good, from the Claude app too${someImported ? ", except chats you imported, which stay in the Claude app or Codex" : ""}. Archive them instead to keep them there.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
