@@ -1893,7 +1893,9 @@ pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<b
     }
     agent.db(|c| {
         let mut s = store::session(c, &session_id)?;
-        if !s.started {
+        // Deleted for good, or never run: the row goes, so it isn't in Archived. A chat imported
+        // from the Claude app or Codex is still theirs, and shows in Import Chat again.
+        if forever.unwrap_or(false) || !s.started {
             return store::delete_session(c, &session_id);
         }
         s.hidden = true;
