@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ChatsPage } from "@/components/chats/chats-page";
 import { CodePage } from "@/components/code/code-page";
+import { ErrorBoundary } from "@/components/error-boundary";
 
 const PAGE = 200;
 
@@ -881,7 +882,9 @@ export default function App() {
           ) : view.kind === "bookmarks" ? (
             <BookmarksPage onOpenSettings={() => openSettings("bookmarks")} />
           ) : view.kind === "code" ? (
-            <CodePage onOpenSettings={() => openSettings("code")} />
+            <ErrorBoundary label="Code">
+              <CodePage onOpenSettings={() => openSettings("code")} />
+            </ErrorBoundary>
           ) : view.kind === "chats" ? (
             <ChatsPage folder={view.folder} />
           ) : view.kind === "drafts" ? (

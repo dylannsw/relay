@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+﻿import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   IconCheck,
   IconChevronDown,
@@ -7,7 +7,6 @@ import {
   IconLayoutSidebarRight,
   IconListCheck,
   IconPencil,
-  IconPlayerStopFilled,
   IconShieldCheck,
   IconArchive,
   IconX,
@@ -15,10 +14,9 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { ComposerAttach, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
+import { CodeComposer } from "./code-composer";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,7 +24,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { InputGroupTextarea } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Slider } from "@/components/ui/slider";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
@@ -51,7 +48,7 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { GlanceHost, openPicture } from "@/components/chats/glance";
+import { GlanceHost } from "@/components/chats/glance";
 import { UsageComposer, UsageHeader, usageMock } from "./usage-meter-mock";
 
 /** The modes as the Claude app names them. Supervised is its Manual, Full access its Bypass permissions. */
@@ -241,10 +238,11 @@ export function ModelMenu({ session, onProvider }: {
   const { model, effort } = pickFor(session);
   const current = modelFor(model, provider);
   // One list: Claude's models, then Codex's under a divider (only the session's own once it has started).
-  // A model the saved file names that isn't in its list still shows, checked, after Default.
+  // A model the saved file names that isn't in its list still shows, checked, at the top; also while
+  // Codex's list is empty (not loaded yet, or Codex unavailable).
   const section = (p: AgentSession["provider"]) => {
     const list = modelsFor(p);
-    return p !== provider || list.some((m) => m.id === model) ? list : [list[0], current, ...list.slice(1)];
+    return p !== provider || !model || list.some((m) => m.id === model) ? list : [current, ...list];
   };
   const sections = (canSwitch ? (["claude", "codex"] as const) : [provider]).map((p) => ({ p, models: section(p) }));
   // The model's own steps (Codex models differ); the slider moves along them.
@@ -409,51 +407,14 @@ function Composer({
     if (text || pics.length) drafts.set(session.id, { text, pics });
     else drafts.delete(session.id);
   }, [session.id, text, pics]);
-  const [dragging, setDragging] = useState(false);
-  const picker = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
   const queued = useQueue(session.id);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), [session.id]);
-  // Typing anywhere on the page goes into the box, as on Home; "/" just jumps there. Skipped while
-  // you're typing somewhere else, a dialog or menu is open, or the page is hidden behind another.
-  // It listens first (capture) so a plain letter types rather than firing an app shortcut.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key.length !== 1 || e.key === " ") return;
-      const t = e.target as HTMLElement | null;
-      if (t?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true'], [role=menu], [role=listbox]")) return;
-      if (document.querySelector("[role=dialog], [role=alertdialog], [role=menu], [role=listbox]")) return;
-      const el = box.current;
-      if (!el || el.disabled || !el.offsetParent) return;
-      if (e.key === "/") e.preventDefault();
-      el.focus();
-      e.stopPropagation();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
   // The agent's guess at your next message: the empty box's placeholder, and Tab takes it.
   const guess = useAgent().suggestions[session.id];
   const suggestion = !pending && !session.running && !text && !pics.length ? guess : undefined;
 
-  const addImages = (files: File[]) => {
-    const images = files.filter((f) => f.type.startsWith("image/"));
-    for (const f of images) {
-      const r = new FileReader();
-      r.onload = () => setPics((list) => (list.includes(String(r.result)) ? list : [...list, String(r.result)]));
-      r.onerror = () => toast.error(`Couldn't read ${f.name}`);
-      r.readAsDataURL(f);
-    }
-  };
-  // Pictures on the clipboard are attached; text still pastes as text.
-  const paste = (e: React.ClipboardEvent) => {
-    const files = Array.from(e.clipboardData.files);
-    if (!files.some((f) => f.type.startsWith("image/")) || e.clipboardData.types.includes("text/plain")) return;
-    e.preventDefault();
-    addImages(files);
-  };
 
   // Behind the tray's lower half the page shows, so nothing peeks out below it; with a request
   // docked above, from the dock's middle down, so nothing peeks through the gap between them.
@@ -526,104 +487,32 @@ function Composer({
           {pending && <PendingDock key={pending.id} item={pending} projectPath={projectPath} onOpenPlan={onOpenPlan} />}
         </div>
       )}
-      <ComposerTray
-        onDragOver={(e) => {
-          if (!e.dataTransfer.types.includes("Files")) return;
-          e.preventDefault();
-          setDragging(true);
+      <CodeComposer
+        text={text}
+        setText={setText}
+        pics={pics}
+        setPics={setPics}
+        boxRef={box}
+        label="Message to Claude"
+        placeholder={pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}
+        suggestion={suggestion}
+        onAcceptSuggestion={() => {
+          if (!suggestion) return;
+          setText(suggestion);
+          clearSuggestion(session.id);
         }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-        }}
-        onDrop={(e) => {
-          setDragging(false);
-          if (!e.dataTransfer.files.length) return;
-          e.preventDefault();
-          addImages(Array.from(e.dataTransfer.files));
-        }}
-        className={cn(dragging && "ring-2 ring-primary/50")}
-      >
-        <ComposerField>
-          {pics.length > 0 && (
-            // Every picture the same height, as wide as its shape; 8px in from the field's 14px corners, so 6px.
-            <div className="order-first flex w-full flex-wrap gap-2 p-2 pb-0">
-              {pics.map((src, i) => (
-                <div key={src.slice(-64) + i} className="group/pic relative h-16">
-                  <button type="button" className="block h-full cursor-zoom-in rounded-md outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
-                    <img src={src} alt="Attached picture" className="h-full w-auto rounded-md corner-smooth border object-cover" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPics((list) => list.filter((_, j) => j !== i))}
-                    className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-xs outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                  >
-                    <IconX className="size-3" />
-                    <span className="sr-only">Remove picture</span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <InputGroupTextarea
-            ref={box}
-            onPaste={paste}
-            // The caret glides as fast as in a Telegram chat's box (src/lib/caret-glide.ts).
-            data-fast-caret-glide=""
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Tab" && suggestion && !e.shiftKey) {
-                e.preventDefault();
-                setText(suggestion);
-                clearSuggestion(session.id);
-                return;
-              }
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send(e.ctrlKey || e.metaKey);
-              }
-            }}
-            rows={1}
-            placeholder={suggestion ? "" : pending ? "Or reply directly…" : session.title ? `Reply to ${agentName(session)}` : `What should ${agentName(session)} do?`}
-            aria-label="Message to Claude"
-            // The chat box's type and padding.
-            className="no-scrollbar max-h-50 min-h-[calc(1.4em+16px)] pt-3 pr-4 pb-1 pl-[18px] text-title leading-[1.4] md:text-title"
-          />
-          {/* The suggestion as the placeholder, laid over the empty box in its type and padding, with Tab as a key chip (as the command bar's shortcuts) after it. */}
-          {suggestion && (
-            <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 flex pt-3 pr-4 pl-[18px] text-title leading-[1.4] text-muted-foreground">
-              <span className="min-w-0 truncate">{suggestion}</span>
-              {/* Centred on the text's line: a flex row as tall as it. Outline only, no fill. */}
-              <span className="flex h-[1.4em] shrink-0 items-center pl-2.5">
-                <Kbd className="h-6 min-w-6 bg-transparent px-1.5 text-sm">Tab</Kbd>
-              </span>
-            </div>
-          )}
-          {session.running && !text.trim() && !pics.length ? (
-            <ComposerSubmit ready label="Stop" icon={<IconPlayerStopFilled />} onClick={stop} />
-          ) : (
-            <ComposerSubmit ready={!!text.trim() || pics.length > 0} busy={sending} label="Send" onClick={() => void send()} />
-          )}
-        </ComposerField>
-        <ComposerOptions>
-          <input
-            ref={picker}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            multiple
-            hidden
-            onChange={(e) => {
-              addImages(Array.from(e.target.files ?? []));
-              e.target.value = "";
-              box.current?.focus();
-            }}
-          />
-          <ComposerAttach onClick={() => picker.current?.click()} />
-          {usageMock === "composer" && <UsageComposer />}
-          <ModelMenu session={session} />
-          <ModeMenu session={session} onOpenSettings={onOpenSettings} />
-        </ComposerOptions>
-      </ComposerTray>
+        busy={sending}
+        running={session.running}
+        onSend={(now) => void send(now)}
+        onStop={stop}
+        options={
+          <>
+            {usageMock === "composer" && <UsageComposer />}
+            <ModelMenu session={session} />
+            <ModeMenu session={session} onOpenSettings={onOpenSettings} />
+          </>
+        }
+      />
     </div>
   );
 }
@@ -880,3 +769,4 @@ function SlideAside({ label, width, children }: { label: string; width: number; 
     </motion.aside>
   );
 }
+

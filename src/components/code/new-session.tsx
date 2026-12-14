@@ -1,13 +1,12 @@
-// The new-session page, as the Claude app's: pick the folder to work in, then write the first
+﻿// The new-session page, as the Claude app's: pick the folder to work in, then write the first
 // message. The session only starts when that message goes, so nothing is made until you send.
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { IconCheck, IconChevronDown, IconDeviceLaptop, IconFolder, IconFolderPlus, IconX } from "@tabler/icons-react";
+import { IconCheck, IconChevronDown, IconDeviceLaptop, IconFolder, IconFolderPlus } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { ComposerAttach, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
+import { CodeComposer } from "./code-composer";
 import { PageHeader, PageTitle } from "@/components/page-header";
-import { InputGroupTextarea } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -101,15 +100,6 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
   const [text, setText] = useState("");
   // Pictures to go with the first message, as data URLs.
   const [pics, setPics] = useState<string[]>([]);
-  const picker = useRef<HTMLInputElement>(null);
-  const addImages = (files: File[]) => {
-    for (const f of files.filter((f) => f.type.startsWith("image/"))) {
-      const r = new FileReader();
-      r.onload = () => setPics((list) => (list.includes(String(r.result)) ? list : [...list, String(r.result)]));
-      r.onerror = () => toast.error(`Couldn't read ${f.name}`);
-      r.readAsDataURL(f);
-    }
-  };
   const [sending, setSending] = useState(false);
   // Starts in your last session's mode, with the agent you picked last.
   const [mode, setMode] = useState<AgentMode>(() => agent.sessions[0]?.mode ?? "supervised");
@@ -192,97 +182,47 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
 
         {/* The composer where a conversation's sits, so the first message stays put as the session opens. */}
         <div className="absolute inset-x-0 bottom-0 px-2 pb-3 @3xl/chat:px-[max(92px,calc((100cqw_-_var(--chat-max))/2_-_8px))]">
-          <ComposerTray
-            onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
-            onDrop={(e) => {
-              if (!e.dataTransfer.files.length) return;
-              e.preventDefault();
-              addImages(Array.from(e.dataTransfer.files));
-            }}
-          >
-            <ComposerField>
-              {pics.length > 0 && (
-                <div className="order-first flex w-full flex-wrap gap-2 p-2 pb-0">
-                  {pics.map((src, i) => (
-                    <div key={src.slice(-64) + i} className="relative h-16">
-                      <img src={src} alt="Attached picture" className="h-full w-auto rounded-md corner-smooth border object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => setPics((list) => list.filter((_, j) => j !== i))}
-                        className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-xs outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                      >
-                        <IconX className="size-3" />
-                        <span className="sr-only">Remove picture</span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <InputGroupTextarea
-                onPaste={(e) => {
-                  const files = Array.from(e.clipboardData.files);
-                  if (!files.some((f) => f.type.startsWith("image/")) || e.clipboardData.types.includes("text/plain")) return;
-                  e.preventDefault();
-                  addImages(files);
-                }}
-                ref={box}
-                data-fast-caret-glide=""
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-                rows={1}
-                placeholder={project ? `What should it do in ${project.name}?` : "Choose a folder first"}
-                aria-label="First message"
-                className="no-scrollbar max-h-50 min-h-[calc(1.4em+16px)] pt-3 pr-4 pb-1 pl-[18px] text-title leading-[1.4] md:text-title"
-              />
-              <ComposerSubmit ready={(!!text.trim() || pics.length > 0) && !!project} busy={sending} label="Send" onClick={() => void send()} />
-            </ComposerField>
-            <ComposerOptions>
-              <input
-                ref={picker}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                multiple
-                hidden
-                onChange={(e) => {
-                  addImages(Array.from(e.target.files ?? []));
-                  e.target.value = "";
-                  box.current?.focus();
-                }}
-              />
-              <ComposerAttach onClick={() => picker.current?.click()} />
-              <FolderMenu
-                projects={recent}
-                current={project}
-                onPick={(id) => {
-                  setProjectId(id);
-                  box.current?.focus();
-                }}
-                onOpen={() => void addFolder()}
-              />
-              <ModelMenu
-                session={draft}
-                onProvider={(p) => {
-                  rememberProvider(p);
-                  setProvider(p);
-                }}
-              />
-              <ModeMenu
-                session={draft}
-                onOpenSettings={onOpenSettings}
-                onChange={(m, p) => {
-                  setMode(m);
-                  setPlan(p);
-                  box.current?.focus();
-                }}
-              />
-            </ComposerOptions>
-          </ComposerTray>
+          <CodeComposer
+            text={text}
+            setText={setText}
+            pics={pics}
+            setPics={setPics}
+            boxRef={box}
+            label="First message"
+            placeholder={project ? `What should it do in ${project.name}?` : "Choose a folder first"}
+            canSend={!!project}
+            busy={sending}
+            onSend={() => void send()}
+            options={
+              <>
+                <FolderMenu
+                  projects={recent}
+                  current={project}
+                  onPick={(id) => {
+                    setProjectId(id);
+                    box.current?.focus();
+                  }}
+                  onOpen={() => void addFolder()}
+                />
+                <ModelMenu
+                  session={draft}
+                  onProvider={(p) => {
+                    rememberProvider(p);
+                    setProvider(p);
+                  }}
+                />
+                <ModeMenu
+                  session={draft}
+                  onOpenSettings={onOpenSettings}
+                  onChange={(m, p) => {
+                    setMode(m);
+                    setPlan(p);
+                    box.current?.focus();
+                  }}
+                />
+              </>
+            }
+          />
         </div>
       </div>
     </div>
