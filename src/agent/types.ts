@@ -142,7 +142,7 @@ export type AgentItem = ItemBase &
   );
 
 /** A file a turn changed: its full path and lines added and removed (null for a binary file). */
-export type ChangedFile = { path: string; added: number | null; removed: number | null };
+export type ChangedFile = { path: string; added: number | null; removed: number | null; created?: boolean };
 
 export type AgentToolItem = Extract<AgentItem, { kind: "tool" }>;
 

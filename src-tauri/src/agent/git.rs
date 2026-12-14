@@ -114,6 +114,9 @@ pub struct FileChange {
     pub path: String,
     pub added: Option<u64>,
     pub removed: Option<u64>,
+    /// The turn created this file (absent in turns saved before this was recorded).
+    #[serde(default)]
+    pub created: bool,
 }
 
 /// The working tree as it is now, new files included and ignored ones left out, saved as a git
@@ -142,7 +145,21 @@ pub async fn snapshot(cwd: &Path) -> Option<(PathBuf, String)> {
 /// The files that differ between two snapshots of `root`, with full paths.
 pub async fn changes(root: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
     let out = git(root, &["diff", "--numstat", "--no-renames", "-z", from, to]).await?;
-    Ok(parse_numstat(root, &out))
+    // `A` records of the name-status listing are the files that weren't in the first snapshot.
+    let status = git(root, &["diff", "--name-status", "--no-renames", "-z", from, to]).await.unwrap_or_default();
+    let mut parts = status.split('\0');
+    let mut created = std::collections::HashSet::new();
+    while let (Some(code), Some(rel)) = (parts.next(), parts.next()) {
+        if code == "A" {
+            created.insert(rel.to_string());
+        }
+    }
+    let mut files = parse_numstat(root, &out);
+    for f in &mut files {
+        let rel = Path::new(&f.path).strip_prefix(root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        f.created = created.contains(&rel);
+    }
+    Ok(files)
 }
 
 fn parse_numstat(root: &Path, out: &str) -> Vec<FileChange> {
@@ -154,7 +171,7 @@ fn parse_numstat(root: &Path, out: &str) -> Vec<FileChange> {
                 return None;
             }
             let path = root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-            Some(FileChange { path: path.to_string_lossy().into_owned(), added: added.parse().ok(), removed: removed.parse().ok() })
+            Some(FileChange { path: path.to_string_lossy().into_owned(), added: added.parse().ok(), removed: removed.parse().ok(), created: false })
         })
         .collect()
 }
@@ -213,6 +230,7 @@ mod tests {
         let got: Vec<(String, Option<u64>, Option<u64>)> = files.iter().map(|f| (name(f), f.added, f.removed)).collect();
         assert_eq!(got, [("a.txt".into(), Some(1), Some(0)), ("new.txt".into(), Some(1), Some(0))]);
         assert!(Path::new(&files[0].path).is_absolute());
+        assert_eq!(files.iter().map(|f| f.created).collect::<Vec<_>>(), [false, true]);
         // Nothing was staged in the real index.
         let staged = std::process::Command::new("git").arg("-C").arg(&dir).args(["diff", "--cached", "--name-only"]).output().unwrap();
         assert!(staged.stdout.is_empty());

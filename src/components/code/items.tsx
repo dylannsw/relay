@@ -127,7 +127,7 @@ type Entry =
   | { kind: "work"; id: string; entries: Entry[]; ms: number | null };
 
 /** A row of the changed-files card. `stat` is null for a binary file. */
-type TurnFile = { path: string; stat: { added: number; removed: number } | null };
+type TurnFile = { path: string; stat: { added: number; removed: number } | null; created?: boolean };
 
 /**
  * A turn's changed files. A turn run in Relay inside a git repository has them from git, counting
@@ -135,13 +135,14 @@ type TurnFile = { path: string; stat: { added: number; removed: number } | null 
  * tool calls.
  */
 function turnFiles(fromGit: ChangedFile[] | null, edits: AgentToolItem[]): TurnFile[] {
-  if (fromGit) return fromGit.map((f) => ({ path: f.path, stat: f.added === null || f.removed === null ? null : { added: f.added, removed: f.removed } }));
+  if (fromGit) return fromGit.map((f) => ({ path: f.path, stat: f.added === null || f.removed === null ? null : { added: f.added, removed: f.removed }, created: f.created }));
   const by = new Map<string, AgentToolItem[]>();
   for (const e of edits) {
     const path = str(e.input?.file_path ?? e.input?.notebook_path);
     by.set(path, [...(by.get(path) ?? []), e]);
   }
-  return [...by].map(([path, tools]) => ({ path, stat: sumStats(tools) }));
+  // Claude's Write answers "File created successfully" for a file that wasn't there.
+  return [...by].map(([path, tools]) => ({ path, stat: sumStats(tools), created: tools.some((t) => t.name === "Write" && /created successfully/i.test(t.output ?? "")) }));
 }
 
 /**
@@ -577,10 +578,11 @@ function ChangedFiles({ files }: { files: TurnFile[] }) {
         {shown.map((f) => (
           <button key={f.path} type="button" className={row} title={shorten(f.path)} onClick={() => openChange?.(f.path)}>
             <FileIcon path={f.path} />
-            <span className="min-w-0 truncate">{f.path.split(/[\\/]/).pop()}</span>
-            {f.stat && (
-              <span className="ml-auto shrink-0 pl-2 tabular-nums">
-                <DiffStat {...f.stat} />
+            <span className={cn("min-w-0 truncate", f.created && "text-success")}>{f.path.split(/[\\/]/).pop()}</span>
+            {(f.stat || f.created) && (
+              <span className="ml-auto flex shrink-0 gap-2 pl-2 tabular-nums">
+                {f.created && <span className="text-success" title="New file">A</span>}
+                {f.stat && <DiffStat {...f.stat} />}
               </span>
             )}
           </button>
