@@ -159,6 +159,8 @@ export function CodeComposer({
   }, [boxRef]);
 
   const attached = pics.length + files.length;
+  // The page the composer is in, which the drop zone covers (not the sidebar beside it).
+  const pane = boxRef.current?.closest<HTMLElement>("[data-slot=sidebar-inset]") ?? null;
   const ready = (!!text.trim() || attached > 0) && canSend;
   const removeButton = (onClick: () => void, what: string) => (
     <button
@@ -172,8 +174,8 @@ export function CodeComposer({
   );
   return (
     <>
-    {/* Files dragged in: the whole window becomes a drop zone (as the task page's Done and Delete zones, but frosted, in the accent colour). */}
-    {createPortal(<AnimatePresence>{dragging > 0 && boxRef.current?.offsetParent && <FileDropZone key="drop" count={dragging} />}</AnimatePresence>, document.body)}
+    {/* Files dragged in: the page (not the sidebar) becomes a drop zone (as the task page's Done and Delete zones, but frosted, in the accent colour). */}
+    {pane && createPortal(<AnimatePresence>{dragging > 0 && boxRef.current?.offsetParent && <FileDropZone key="drop" count={dragging} />}</AnimatePresence>, pane)}
     <ComposerTray
       // Outside the app the browser's own drag events carry the files.
       onDragOver={(e) => {
@@ -260,7 +262,7 @@ export function CodeComposer({
           <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 flex pt-3 pr-4 pl-[18px] text-title leading-[1.4] text-muted-foreground">
             <span className="min-w-0 truncate">{suggestion}</span>
             {/* Centred on the text's line: a flex row as tall as it. Outline only, no fill. */}
-            <span className="flex h-[1.4em] shrink-0 items-center pl-2.5">
+            <span className="flex h-[1.4em] shrink-0 -translate-y-px items-center pl-1.5">
               <Kbd className="h-6 min-w-6 bg-transparent px-1.5 text-sm">Tab</Kbd>
             </span>
           </div>
@@ -294,14 +296,14 @@ export function CodeComposer({
 
 
 /**
- * Over the whole window while files are dragged in: the task page's drop zone (a dashed line inside
+ * Over the page while files are dragged in: the task page's drop zone (a dashed line inside
  * a frosted pane, a label in the middle), in the accent colour. Letting go anywhere attaches them.
  */
 function FileDropZone({ count }: { count: number }) {
   return (
     <motion.div
       data-kind="files"
-      className="drop-zone menu-glass pointer-events-none fixed inset-0 z-[100]"
+      className="drop-zone menu-glass pointer-events-none absolute inset-0 z-50"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}

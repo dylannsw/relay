@@ -1777,7 +1777,7 @@
   content-visibility: auto;
 }
 /* The Code composer's window-wide zone for dragged files: the same frosted pane and dashed line, but
-   the line and label stay in the accent colour, and the pane runs to the window's edges. */
+   the line and label stay in the accent colour, and the pane fills the page it covers. */
 .drop-zone[data-kind="files"] {
   border-radius: 0;
   color: var(--primary);

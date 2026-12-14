@@ -100,9 +100,23 @@ function refreshSessionsSoon() {
   }, 300);
 }
 
+/** Commands that start a suggestion like `git push`: they stay as typed. */
+const commands = new Set(["git", "gh", "npm", "npx", "pnpm", "yarn", "bun", "node", "deno", "cargo", "rustc", "go", "python", "pip", "uv", "make", "docker", "cd", "ls", "cat", "rm", "mv", "cp", "mkdir", "curl", "ssh", "sudo", "tsc", "vite", "tauri"]);
+
+/**
+ * A suggestion starts with a capital, as a sentence does. The models write it the way you'd type a
+ * quick reply, all lower case ("commit this"), but one that opens with a command, a path or a name
+ * (`git push`, `src/app.ts`, `useState`) is left alone.
+ */
+function capitalised(text: string): string {
+  const first = text.split(/\s/, 1)[0];
+  if (!/^[a-z][a-z']*$/.test(first) || commands.has(first)) return text;
+  return text[0].toUpperCase() + text.slice(1);
+}
+
 function onEvent(e: AgentEvent) {
   if (e.type === "session") return upsertSession(e.session);
-  if (e.type === "suggestion") return set({ suggestions: { ...state.suggestions, [e.sessionId]: e.text } });
+  if (e.type === "suggestion") return set({ suggestions: { ...state.suggestions, [e.sessionId]: capitalised(e.text) } });
   if (e.type === "transcript") {
     // Used in the Claude app or the CLI: its title and place in the list may have changed, and an
     // open conversation shows what was said there.
