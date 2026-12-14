@@ -198,6 +198,7 @@ fn main() {
             agent::agent_set_provider,
             agent::agent_codex_models,
             agent::agent_connections,
+            agent::agent_session_context,
             agent::agent_items,
             agent::agent_send,
             agent::agent_stop,

@@ -1,35 +1,14 @@
-import { useMemo, type ComponentType, type ReactNode } from "react";
-import { IconChevronDown, IconDeviceLaptop, IconFileDiff, IconFolder, IconGitBranch } from "@tabler/icons-react";
-import type { AgentProject, AgentSession } from "@/agent/types";
+import { useCallback, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { IconDeviceLaptop, IconFileDiff, IconFolder, IconGitBranch } from "@tabler/icons-react";
+import { api } from "@/api";
+import type { AgentProject, AgentSession, ContextUsage } from "@/agent/types";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { ContextBar, FREE, lookOf, tokens } from "./context-bar";
 import type { useGitDiff } from "./diff-panel";
 
 export const RAIL_W = 320;
-
-/**
- * MOCK: the backend doesn't report token usage yet (nothing in AgentSession or the stream events),
- * so the Context section shows this sample, scaled to a 400K window. Replace with the CLI's
- * per-turn `usage` and the /context breakdown once the backend sends them.
- */
-const CONTEXT = {
-  total: 400_000,
-  autoCompact: "Auto (400K)",
-  buffer: 33_000,
-  parts: [
-    { id: "messages", label: "Messages", tokens: 123_700, dot: "bg-primary" },
-    { id: "tools", label: "System tools", tokens: 18_800, dot: "bg-orange-500" },
-    { id: "mcp", label: "MCP tools", tokens: 16_700, dot: "bg-teal-500" },
-    { id: "prompt", label: "System prompt", tokens: 11_000, dot: "bg-star" },
-    { id: "skills", label: "Skills", tokens: 10_000, dot: "bg-muted-foreground/60" },
-    { id: "memory", label: "Memory files", tokens: 1_100, dot: "bg-muted-foreground/40" },
-  ],
-  compacted: "24 minutes ago",
-};
-
-const k = (n: number) => (n >= 100_000 ? `${(n / 1000).toFixed(0)}K` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K` : String(n));
-const pct = (n: number) => `${((n / CONTEXT.total) * 100).toFixed(1)}%`;
 
 function Heading({ children }: { children: ReactNode }) {
   return <h3 className="px-2 pt-4 pb-1 text-sm font-medium">{children}</h3>;
@@ -54,13 +33,119 @@ function Row({ icon: Icon, children, end, onClick }: { icon?: ComponentType<{ cl
   );
 }
 
-function Legend({ dot, label, value, share, muted }: { dot: string; label: string; value: string; share?: string; muted?: boolean }) {
+const share = (n: number, total: number) => `${((n / total) * 100).toFixed(1)}%`;
+
+/**
+ * The session's context window, read from the session (a running one reports it after each turn)
+ * or asked for when the rail opens. Claude splits it by what fills it; Codex gives one total.
+ */
+function ContextSection({ session }: { session: AgentSession }) {
+  const [read, setRead] = useState<{ id: string; context: ContextUsage } | null>(null);
+  const [reading, setReading] = useState(false);
+  const [hover, setHover] = useState<string | null>(null);
+  const context = session.context ?? (read?.id === session.id ? read.context : null);
+
+  const load = useCallback(
+    (force: boolean) => {
+      const id = session.id;
+      setReading(true);
+      api.agent
+        .context(id, force)
+        .then((c) => c && setRead({ id, context: c }))
+        .catch(() => {})
+        .finally(() => setReading(false));
+    },
+    [session.id],
+  );
+  // Read when it opens and after each turn: between turns the answer is current.
+  useEffect(() => {
+    if (session.started && !session.running) load(false);
+  }, [load, session.started, session.running, session.updatedAt]);
+
+  const parts = context?.parts ?? [];
+  const buffer = parts.find((p) => p.buffer);
+  const free = context ? Math.max(0, context.total - context.used - (buffer?.tokens ?? 0)) : 0;
+  const pointed = parts.find((p) => p.id === hover);
+
+  // One line, as Claude Code shows it: how full on the left, the counts on the right. Pointing at a
+  // part of the bar shows that part instead.
+  const pct = (n: number) => `${Math.round((n / (context?.total || 1)) * 100)}%`;
+  let left: ReactNode;
+  let right: ReactNode = null;
+  if (!session.started) left = <span className="text-muted-foreground">Empty until the first message</span>;
+  else if (!context) left = <span className="text-muted-foreground">{reading ? "Reading…" : "Couldn't read the context window"}</span>;
+  else if (pointed) {
+    left = (
+      <>
+        {pointed.label} <span className="text-muted-foreground">{pointed.buffer ? "kept free" : pct(pointed.tokens)}</span>
+      </>
+    );
+    right = tokens(pointed.tokens);
+  } else {
+    left = `${pct(context.used)} used`;
+    right = `${tokens(context.used)} / ${tokens(context.total)}`;
+  }
+
   return (
-    <div className={cn("flex min-h-7 items-center gap-2.5 px-2 text-sm", muted && "text-muted-foreground")}>
-      <span className={cn("size-2.5 shrink-0 rounded-[3px]", dot)} />
+    <div className="px-2">
+      {/* A grid, not a flex row: the scroll area lays out as a table, where a truncated line's full
+          width would otherwise widen the rail. */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2 text-sm">
+        <p className="truncate">{left}</p>
+        {right && <p className="text-muted-foreground tabular-nums">{right}</p>}
+      </div>
+      <ContextBar context={context} hover={hover} onHover={setHover} className="mt-2" />
+      {context && (
+        <div className="mt-3 -mx-1.5 flex flex-col gap-1">
+          {parts.map((p, i) => (
+            <Legend
+              key={p.id}
+              {...lookOf(p, i)}
+              label={p.label}
+              value={tokens(p.tokens)}
+              share={share(p.tokens, context.total)}
+              active={hover === p.id}
+              muted={p.buffer}
+              onHover={(on) => setHover(on ? p.id : null)}
+            />
+          ))}
+          <Legend {...FREE} label="Free space" value={tokens(free)} share={share(free, context.total)} muted />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A legend entry: pointing at it lights its block up in the bar. */
+function Legend({
+  color,
+  icon: Icon,
+  label,
+  value,
+  share,
+  active,
+  muted,
+  onHover,
+}: {
+  color: string;
+  icon: ComponentType<{ className?: string; style?: React.CSSProperties }>;
+  label: string;
+  value: string;
+  share: string;
+  active?: boolean;
+  muted?: boolean;
+  onHover?: (on: boolean) => void;
+}) {
+  return (
+    <div
+      onMouseEnter={onHover && (() => onHover(true))}
+      onMouseLeave={onHover && (() => onHover(false))}
+      className={cn("flex h-7 min-w-0 items-center gap-2.5 rounded-lg px-1.5 text-sm", active && "bg-muted", muted && "text-muted-foreground")}
+    >
+      <Icon className="size-4 shrink-0" style={{ color }} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="tabular-nums text-muted-foreground">{value}</span>
-      <span className="w-12 text-right tabular-nums">{share ?? "—"}</span>
+      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{value}</span>
+      <span className="w-11 shrink-0 text-right text-xs tabular-nums">{share}</span>
     </div>
   );
 }
@@ -80,8 +165,6 @@ export function SessionRail({
   const added = files.reduce((n, f) => n + f.added, 0);
   const removed = files.reduce((n, f) => n + f.removed, 0);
 
-  const used = useMemo(() => CONTEXT.parts.reduce((n, p) => n + p.tokens, 0), []);
-  const free = CONTEXT.total - used - CONTEXT.buffer;
   // The folder's name, then its path cut in the middle so both ends show.
   const path = project?.path ?? "";
   const shortPath = path.length > 26 ? `${path.slice(0, 14)}…${path.slice(-8)}` : path;
@@ -101,34 +184,7 @@ export function SessionRail({
 
         <div className="mx-2 mt-3 border-t" />
         <Heading>Context</Heading>
-        <div className="px-2">
-          <div className="mb-2 flex items-baseline justify-between text-sm">
-            <span>{Math.round((used / CONTEXT.total) * 100)}% used</span>
-            <span className="tabular-nums text-muted-foreground">
-              {k(used)} / {k(CONTEXT.total)}
-            </span>
-          </div>
-          <div className="flex h-1.5 gap-px overflow-hidden rounded-full bg-foreground/10">
-            {CONTEXT.parts.map((p) => (
-              <span key={p.id} className={p.dot} style={{ width: `${(p.tokens / CONTEXT.total) * 100}%` }} />
-            ))}
-          </div>
-          <div className="mt-3 flex items-center justify-between text-sm">
-            <span>Auto-compact at</span>
-            <span className="flex items-center gap-1 text-muted-foreground">
-              {CONTEXT.autoCompact}
-              <IconChevronDown className="size-4" />
-            </span>
-          </div>
-          <p className="mt-1 mb-2 text-xs text-muted-foreground">Lower uses less of your limit. Claude summarizes older messages sooner.</p>
-        </div>
-        {CONTEXT.parts.map((p) => (
-          <Legend key={p.id} dot={p.dot} label={p.label} value={k(p.tokens)} share={pct(p.tokens)} />
-        ))}
-        <div className="h-2" />
-        <Legend muted dot="bg-muted-foreground/30" label="Autocompact buffer" value={k(CONTEXT.buffer)} share={pct(CONTEXT.buffer)} />
-        <Legend muted dot="bg-foreground/10" label="Free space" value={k(free)} share={pct(free)} />
-        <p className="mt-2 px-2 text-xs text-muted-foreground">Compacted {CONTEXT.compacted}</p>
+        <ContextSection session={session} />
 
         <div className="mx-2 mt-3 border-t" />
         <Heading>Changes</Heading>

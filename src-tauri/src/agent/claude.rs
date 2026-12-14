@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::types::{plan_name, Approval, ApprovalState, Item, ItemBody, Mode, Outcome, UsageWindow};
+use super::types::{plan_name, Approval, ApprovalState, ContextPart, ContextUsage, Item, ItemBody, Mode, Outcome, UsageWindow};
 
 // ---------------------------------------------------------------------------------------------
 // Finding the CLI
@@ -229,6 +229,8 @@ pub enum Action {
     Suggestion(String),
     /// Write this to Claude's stdin.
     Reply(String),
+    /// How full the context window is now.
+    Context(ContextUsage),
 }
 
 /// One session's reading state. A fresh one per process: everything here lives within a turn.
@@ -425,6 +427,9 @@ impl Adapter {
                 }
             }
             "result" => self.result(v),
+            "control_response" if v["response"]["request_id"] == CONTEXT_REQUEST => {
+                context_of(&v["response"]["response"]).map(Action::Context).into_iter().collect()
+            }
             "prompt_suggestion" => match v["suggestion"].as_str().map(str::trim) {
                 Some(s) if !s.is_empty() => vec![Action::Suggestion(s.into())],
                 _ => vec![],
@@ -597,8 +602,87 @@ impl Adapter {
             },
         )));
         out.push(Action::TurnEnded { outcome });
+        // How full the context is now that the turn's messages are in it (/context, as a summary).
+        out.push(Action::Reply(context_request()));
         out
     }
+}
+
+/// The request id of `context_request`, to know its answer.
+pub const CONTEXT_REQUEST: &str = "relay-context";
+
+/// Asks Claude Code what fills its context window, as /context shows it. Nothing is sent to the
+/// model, so nothing is billed.
+pub fn context_request() -> String {
+    control_request(CONTEXT_REQUEST, json!({ "subtype": "get_context_usage", "detail": "summary" }))
+}
+
+/// The answer to `context_request`: each category that's used, and the autocompact buffer. Deferred
+/// tools aren't loaded and free space is what's left, so both are left out. None without a window.
+pub fn context_of(r: &Value) -> Option<ContextUsage> {
+    let total = r["maxTokens"].as_u64().filter(|t| *t > 0)?;
+    let parts: Vec<ContextPart> = r["categories"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| {
+            let kind = c["kind"].as_str().unwrap_or("used");
+            let tokens = c["tokens"].as_u64()?;
+            (matches!(kind, "used" | "buffer") && tokens > 0).then(|| ContextPart {
+                id: c["id"].as_str().unwrap_or("").to_string(),
+                label: c["name"].as_str().unwrap_or("").to_string(),
+                tokens,
+                buffer: kind == "buffer",
+            })
+        })
+        .collect();
+    let used = r["totalTokens"].as_u64().unwrap_or_else(|| parts.iter().filter(|p| !p.buffer).map(|p| p.tokens).sum());
+    let default_for = (r["autocompactSource"] == "model-default").then(|| r["model"].as_str().map(String::from)).flatten();
+    Some(ContextUsage { used, total, parts, at: now(), default_for })
+}
+
+/// The window the Claude app gives a model when nothing is set: its "Auto". Anthropic serves it
+/// per model, and Claude Code caches it in `~/.claude.json` (`tengu_glimmering_blanket`), but only
+/// the app uses it, so Claude Code run by Relay reports the model's full window instead. Re-read
+/// only when the file changes.
+pub fn app_window(model: &str) -> Option<u64> {
+    static CACHE: std::sync::Mutex<Option<(std::time::SystemTime, Value)>> = std::sync::Mutex::new(None);
+    let path = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) => PathBuf::from(dir).join(".claude.json"),
+        None => PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?).join(".claude.json"),
+    };
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    let mut cache = CACHE.lock().unwrap();
+    if cache.as_ref().map(|c| c.0) != Some(modified) {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+        *cache = Some((modified, v["cachedGrowthBookFeatures"]["tengu_glimmering_blanket"]["windows"].clone()));
+    }
+    // "claude-opus-5-5[1m]" is listed as "claude-opus-5-5".
+    let model = model.split('[').next().unwrap_or(model);
+    cache.as_ref()?.1[model].as_u64().filter(|w| *w > 0)
+}
+
+/// The window to start Claude Code with, so a chat Relay runs compacts where the Claude app's do:
+/// the app's for `model`. None when you've set one yourself (/autocompact, the app's menu, a
+/// settings file or the env var), since a window given at launch would override yours.
+pub fn launch_window(model: &str, project: &Path) -> Option<u64> {
+    if std::env::var_os("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_some() {
+        return None;
+    }
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?).join(".claude"),
+    };
+    let base = model.split('[').next().unwrap_or(model);
+    let files = [config.join("settings.json"), project.join(".claude/settings.json"), project.join(".claude/settings.local.json")];
+    let set = files.iter().filter_map(|f| serde_json::from_str::<Value>(&std::fs::read_to_string(f).ok()?).ok()).any(|v| {
+        [&v["autoCompactWindow"], &v["modelSettings"][model]["autoCompactWindow"], &v["modelSettings"][base]["autoCompactWindow"]]
+            .iter()
+            .any(|w| !w.is_null())
+    });
+    if set {
+        return None;
+    }
+    app_window(model)
 }
 
 fn error_detail(v: &Value) -> String {
@@ -812,6 +896,45 @@ pub async fn suggest_title(cli: &Path, message: &str) -> Option<String> {
         return None;
     }
     clean_title(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// What fills a saved conversation's context window, for one that isn't running: a short-lived
+/// Claude Code resumes it in its folder (so the same CLAUDE.md, skills and MCP servers count) and
+/// answers `context_request`. No message is sent and nothing is saved, so the file is left as it is
+/// and nothing is billed. None if it doesn't answer.
+pub async fn read_context(cli: &Path, cwd: &Path, session_id: &str, model: Option<&str>) -> Option<ContextUsage> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut cmd = tokio::process::Command::new(cli);
+    cmd.args(["-p", "--resume", session_id, "--no-session-persistence"])
+        .args(["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    // The window is the model's, so it's asked with the one the conversation runs on.
+    if let Some(m) = model {
+        cmd.args(["--model", m]);
+    }
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    stdin.write_all((initialize("init") + &context_request()).as_bytes()).await.ok()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let read = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v["type"] == "control_response" && v["response"]["request_id"] == CONTEXT_REQUEST {
+                return context_of(&v["response"]["response"]);
+            }
+        }
+        None
+    };
+    let out = tokio::time::timeout(std::time::Duration::from_secs(45), read).await.ok().flatten();
+    drop(stdin);
+    let _ = child.kill().await;
+    out
 }
 
 /// The model's reply as a title: its first line, without quotes or a closing full stop. None if
@@ -1577,11 +1700,51 @@ the error"));
     }
 
     #[test]
+    fn context_from_get_context_usage() {
+        let r = json!({ "categories": [
+            { "id": "system_prompt", "name": "System prompt", "tokens": 2977, "kind": "used" },
+            { "id": "system_tools_deferred", "name": "System tools (deferred)", "tokens": 25038, "kind": "deferred" },
+            { "id": "messages", "name": "Messages", "tokens": 1549, "kind": "used" },
+            { "id": "memory_files", "name": "Memory files", "tokens": 0, "kind": "used" },
+            { "id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "kind": "buffer" },
+            { "id": "free_space", "name": "Free space", "tokens": 962474, "kind": "free" }
+        ], "totalTokens": 4526, "maxTokens": 1000000 });
+        let c = context_of(&r).unwrap();
+        assert_eq!((c.used, c.total), (4526, 1_000_000));
+        let ids: Vec<(&str, bool)> = c.parts.iter().map(|p| (p.id.as_str(), p.buffer)).collect();
+        assert_eq!(ids, [("system_prompt", false), ("messages", false), ("autocompact_buffer", true)]);
+        assert!(context_of(&json!({ "categories": [] })).is_none());
+        // Asked after every turn, answered as an action.
+        let mut a = Adapter::new("s1");
+        let out = a.handle(&json!({ "type": "result", "subtype": "success" }));
+        assert!(out.iter().any(|x| matches!(x, Action::Reply(l) if l.contains("get_context_usage"))));
+        let out = a.handle(&json!({ "type": "control_response", "response": { "request_id": CONTEXT_REQUEST, "subtype": "success", "response": r } }));
+        assert!(matches!(&out[..], [Action::Context(c)] if c.used == 4526));
+    }
+
+    #[test]
     fn titles_are_cleaned_up() {
         assert_eq!(clean_title("\n  \"Dark mode toggle.\"  \nextra").as_deref(), Some("Dark mode toggle"));
         assert_eq!(clean_title("**Sidebar rows**").as_deref(), Some("Sidebar rows"));
         assert_eq!(clean_title("  \n"), None);
         assert_eq!(clean_title(&"word ".repeat(30)), None);
+    }
+
+    /// Reads the context window of the newest saved conversation in `RELAY_CONTEXT_DIR`'s folder
+    /// with the real CLI. Not run by default:
+    /// `RELAY_CONTEXT_DIR=C:/path cargo test live_context -- --ignored --nocapture`.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore]
+    async fn live_context() {
+        let dir = std::env::var("RELAY_CONTEXT_DIR").expect("RELAY_CONTEXT_DIR");
+        let saved = projects_dir().unwrap().join(project_slug(&dir));
+        let newest = std::fs::read_dir(&saved).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).max_by_key(|p| p.metadata().unwrap().modified().unwrap()).unwrap();
+        let id = newest.file_stem().unwrap().to_string_lossy().to_string();
+        let before = newest.metadata().unwrap().len();
+        let c = read_context(&find_cli().unwrap(), Path::new(&dir), &id, None).await.expect("context");
+        println!("{c:#?}");
+        assert!(c.used > 0 && c.total >= c.used && !c.parts.is_empty());
+        assert_eq!(newest.metadata().unwrap().len(), before, "the conversation's file is left as it was");
     }
 
     /// Asks the real CLI for a title. Not run by default:

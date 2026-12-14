@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{msg, Result};
 use claude::{Action, Adapter, DesktopSession, TranscriptInfo};
-use types::{AgentConnection, Answer, Approval, CliStatus, Item, ItemBody, Mode, Project, Provider, Session, Usage};
+use types::{AgentConnection, Answer, Approval, CliStatus, ContextUsage, Item, ItemBody, Mode, Project, Provider, Session, Usage};
 
 pub const SESSION_EVENT: &str = "agent-session";
 pub const ITEM_EVENT: &str = "agent-item";
@@ -102,6 +102,10 @@ pub struct Agent {
     /// Claude's usage limits as its last reply in Relay reported them, kept in `usage_file`.
     claude_usage: Mutex<Option<Usage>>,
     usage_file: PathBuf,
+    /// How full each session's context window is, as last read, for as long as Relay runs.
+    context: Mutex<HashMap<String, ContextUsage>>,
+    /// Sessions whose context is being read for the first time, so opening one twice asks once.
+    reading_context: Mutex<HashSet<String>>,
 }
 
 /// What Relay knows of Codex outside the sessions it runs: your threads, listed again only when
@@ -256,6 +260,8 @@ impl Agent {
             codex: Mutex::new(CodexState { enabled: cfg!(not(test)), ..Default::default() }),
             claude_usage: Mutex::new(std::fs::read(data_dir.join("claude-usage.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())),
             usage_file: data_dir.join("claude-usage.json"),
+            context: Mutex::new(HashMap::new()),
+            reading_context: Mutex::new(HashSet::new()),
         })
     }
 
@@ -441,6 +447,7 @@ impl Agent {
             s.running = live.running.load(Ordering::SeqCst);
             s.waiting = live.adapter.lock().unwrap().pending_count();
         }
+        s.context = self.context.lock().unwrap().get(&s.id).cloned();
         let path = self
             .db(|c| store::project(c, &s.project_id))
             .ok()
@@ -472,7 +479,21 @@ impl Agent {
         if s.provider == Provider::Codex && s.thread_id.as_deref() == Some(s.id.as_str()) {
             s.origin = Some("Codex app".into());
         }
+        s.context = s.context.take().map(|c| Self::as_app_shows(&s, c));
         s
+    }
+
+    /// With nothing set, a chat shows the Claude app's window ("Auto"), not the model's full one
+    /// Claude Code reports when asked from outside a run: a chat from the app compacts there, and
+    /// one Relay runs is started with the same window (`claude::launch_window`). Only a chat from
+    /// the Claude CLI keeps the model's: it compacts in the CLI.
+    fn as_app_shows(s: &Session, mut c: ContextUsage) -> ContextUsage {
+        if !s.from_claude || s.origin.as_deref() == Some("Claude app") {
+            if let Some(window) = c.default_for.as_deref().and_then(claude::app_window) {
+                c.total = window;
+            }
+        }
+        c
     }
 
     fn send_event(&self, event: &str, payload: &impl Serialize) {
@@ -577,6 +598,11 @@ impl Agent {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Compacts where the Claude app would. The window stays as started until Claude Code restarts.
+        let window = model.as_deref().or(session.model.as_deref()).and_then(|m| claude::launch_window(m, Path::new(&project.path)));
+        if let Some(w) = window {
+            cmd.args(["--settings", &serde_json::json!({ "autoCompactWindow": w }).to_string()]);
+        }
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         // The live tests use the cheapest model.
@@ -738,6 +764,10 @@ impl Agent {
                     let _ = self.write(live, line);
                 }
                 Action::Suggestion(text) => self.send_event(SUGGESTION_EVENT, &SuggestionEvent { session_id: id, text: &text }),
+                Action::Context(usage) => {
+                    self.context.lock().unwrap().insert(id.to_string(), usage);
+                    self.emit_session(id);
+                }
             }
         }
     }
@@ -1031,6 +1061,52 @@ impl Agent {
         }
     }
 
+    /// How full a session's context window is. A live process reports it after each turn; for one
+    /// that isn't running it's read now, and again once the conversation has moved on (a turn in the
+    /// Claude app, say): Claude Code resumes it without sending anything, Codex's rollout file has
+    /// its last token counts. Sends the session again when it has been read. None if it can't be
+    /// (nothing said in it yet, or the CLI missing). `force` reads it again even if it's known.
+    pub async fn read_context(self: &Arc<Self>, session_id: &str, force: bool) -> Result<Option<ContextUsage>> {
+        let s = self.view(self.db(|c| store::session(c, session_id))?);
+        let live = self.live_for(session_id);
+        if let Some(known) = s.context.as_ref().filter(|c| !force && (live.is_some() || c.at >= s.updated_at)) {
+            return Ok(Some(known.clone()));
+        }
+        if !self.reading_context.lock().unwrap().insert(session_id.to_string()) {
+            return Ok(None);
+        }
+        let read = self.read_context_now(&s, live).await;
+        self.reading_context.lock().unwrap().remove(session_id);
+        let Some(usage) = read else { return Ok(s.context) };
+        self.context.lock().unwrap().insert(session_id.to_string(), usage.clone());
+        self.emit_session(session_id);
+        Ok(Some(Self::as_app_shows(&s, usage)))
+    }
+
+    async fn read_context_now(self: &Arc<Self>, s: &Session, live: Option<Arc<Live>>) -> Option<ContextUsage> {
+        if s.provider == Provider::Codex {
+            let thread = s.thread_id.clone().or_else(|| s.started.then(|| s.id.clone()))?;
+            let listed = self.codex.lock().unwrap().threads.iter().find(|t| t.id == thread).and_then(|t| t.path.clone());
+            return tauri::async_runtime::spawn_blocking(move || {
+                let path = listed.map(PathBuf::from).or_else(|| codex::find_rollout(&thread))?;
+                codex::context_from_rollout(&path)
+            })
+            .await
+            .ok()
+            .flatten();
+        }
+        // Running here: it answers between turns, and the answer comes back as an action.
+        if let Some(live) = live {
+            if !live.running.load(Ordering::SeqCst) {
+                let _ = self.write(&live, claude::context_request());
+            }
+            return None;
+        }
+        let (project, _) = self.find_transcript(&s.id)?;
+        let cli = claude::find_cli()?;
+        claude::read_context(&cli, Path::new(&project.path), &s.id, s.model.as_deref()).await
+    }
+
     /// A conversation's items: the live output while Claude runs here, otherwise Claude Code's
     /// saved file, which has anything said in it in the Claude app or the CLI too.
     pub fn items(&self, session_id: &str) -> Result<Vec<Item>> {
@@ -1112,7 +1188,7 @@ impl Agent {
                 live: false,
                 running: false,
                 waiting: 0,
-                busy_elsewhere: false,
+                busy_elsewhere: false, context: None,
                 external: false,
                 origin: Some("Codex app".into()),
                 provider: Provider::Codex,
@@ -1139,7 +1215,7 @@ impl Agent {
             hidden: false,
             live: false,
             running: false,
-            waiting: 0, busy_elsewhere: false,
+            waiting: 0, busy_elsewhere: false, context: None,
             external: false,
             origin: Some(info.origin),
             provider: Provider::Claude,
@@ -1523,7 +1599,7 @@ pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bo
         updated_at: now,
         live: false,
         running: false,
-        waiting: 0, busy_elsewhere: false,
+        waiting: 0, busy_elsewhere: false, context: None,
         from_claude: false,
         renamed: false,
         hidden: false,
@@ -1700,6 +1776,12 @@ pub fn agent_set_mode(agent: Ag<'_>, session_id: String, mode: Mode, plan: bool)
     Ok(agent.view(s))
 }
 
+/// How full a session's context window is, for the session rail. See `Agent::read_context`.
+#[tauri::command]
+pub async fn agent_session_context(agent: Ag<'_>, session_id: String, force: Option<bool>) -> Result<Option<ContextUsage>> {
+    agent.inner().clone().read_context(&session_id, force.unwrap_or(false)).await
+}
+
 /// The Claude app's "Allow bypass permissions mode": Bypass permissions is offered only while it's on.
 #[tauri::command]
 pub fn agent_bypass_allowed() -> bool {
@@ -1854,7 +1936,7 @@ mod tests {
             agent.db(|c| store::insert_project(c, &p).and_then(|_| store::list_project(c, &p.id))).unwrap();
             let s = Session {
                 id: new_id(), project_id: p.id.clone(), title: "t".into(), mode: Mode::Supervised, plan: false,
-                started: true, model: None, effort: None, created_at: used, updated_at: used, live: false, running: false, waiting: 0, busy_elsewhere: false,
+                started: true, model: None, effort: None, created_at: used, updated_at: used, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
                 from_claude: false, renamed: false, hidden: false, external: false, origin: None, provider: Provider::Claude, thread_id: None,
             };
             agent.db(|c| store::save_session(c, &s)).unwrap();
@@ -2005,7 +2087,7 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project)).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
             from_claude: false, renamed: false, hidden: false, external: false, origin: None, provider: Provider::Codex, thread_id: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();
@@ -2075,7 +2157,7 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project)).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
             from_claude: false, renamed: false, hidden: false, external: false, origin: None, provider: Provider::Claude, thread_id: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();

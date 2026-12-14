@@ -123,6 +123,9 @@ pub struct Session {
     /// the session id itself.
     #[serde(skip)]
     pub thread_id: Option<String>,
+    /// Not stored: how full its context window is, as last read (a live process reports it after
+    /// each turn; one that isn't running is read once when you open it).
+    pub context: Option<ContextUsage>,
 }
 
 /// An entry in a conversation, in order of `seq`. Not stored: read from Claude Code's file, or from
@@ -310,4 +313,35 @@ pub fn plan_name(plan: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// How full a session's context window is, the same for Claude and Codex. Claude Code splits it by
+/// what fills it (/context); Codex only reports a total, so its `parts` is one "Used" part.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsage {
+    /// Tokens in the context now: the sum of `parts` that aren't the buffer.
+    pub used: u64,
+    /// The model's context window.
+    pub total: u64,
+    pub parts: Vec<ContextPart>,
+    /// When it was read (ms).
+    pub at: i64,
+    /// The model, when `total` is only its default window (nothing set). A chat from the Claude app
+    /// then shows the app's own window instead: see `claude::app_window`.
+    #[serde(skip)]
+    pub default_for: Option<String>,
+}
+
+/// One thing in the context window: the system prompt, tools, messages, or the space kept free for
+/// compacting (`buffer`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextPart {
+    /// Claude Code's own id ("messages", "system_tools", "mcp_tools"...), or "used" for Codex.
+    pub id: String,
+    pub label: String,
+    pub tokens: u64,
+    /// The autocompact buffer: reserved, not used.
+    pub buffer: bool,
 }

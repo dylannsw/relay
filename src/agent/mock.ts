@@ -25,6 +25,7 @@ const sessions: AgentSession[] = [
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
   session("s3", "p2", "Pick an accent colour for the sidebar", 50 * min, { live: true, waiting: 1, mode: "acceptEdits" }),
   session("s4", "p1", "Plan worktree support", 3 * 60 * min, { live: true, waiting: 1, plan: true }),
+  session("s9", "p1", "Speed up the Telegram sticker grid", 5 * 60 * min, { provider: "codex", model: "gpt-6.2-sol", effort: "medium" }),
 ];
 /** Chats in the Claude app and Codex, offered by Import Chat. */
 const importable: AgentImportable[] = [
@@ -37,6 +38,17 @@ const archived: AgentSession[] = [
   session("s7", "p1", "Try a denser inbox layout", 3 * 24 * 60 * min),
   session("s8", "p2", "Port the theme to Shopify 2.0", 9 * 24 * 60 * min, { fromClaude: true, origin: "Claude app" }),
 ];
+
+/** A session's context window as the backend reads it: Claude's /context breakdown, or Codex's single total. */
+function mockContext(s: AgentSession) {
+  const p = (id: string, label: string, tokens: number, buffer = false) => ({ id, label, tokens, buffer });
+  if (s.provider === "codex") return { used: 118_400, total: 475_000, at: Date.now(), parts: [p("used", "Used", 118_400)] };
+  return { used: 210_852, total: 1_000_000, at: Date.now(), parts: [
+    p("system_prompt", "System prompt", 11_261), p("system_tools", "System tools", 26_760), p("mcp_tools", "MCP tools", 11_100),
+    p("memory_files", "Memory files", 1_184), p("skills", "Skills", 9_974), p("messages", "Messages", 150_573),
+    p("autocompact_buffer", "Autocompact buffer", 33_000, true),
+  ] };
+}
 
 let seq = 0;
 const item = (sessionId: string, body: Record<string, unknown>, id = `i${++seq}`): AgentItem =>
@@ -393,6 +405,14 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       s.provider = args.provider === "codex" ? "codex" : "claude";
       if (s.provider === "codex") s.plan = false;
       return delay({ ...s }) as Promise<T>;
+    }
+    case "agent_session_context": {
+      // A Claude session's /context breakdown, or Codex's single total; read after a moment, as the backend does.
+      const s = sessions.find((x) => x.id === sid);
+      if (!s || !s.started) return delay(null) as Promise<T>;
+      const context = mockContext(s);
+      s.context = context;
+      return delay(context, 900) as Promise<T>;
     }
     case "agent_connections": {
       const at = Date.now();

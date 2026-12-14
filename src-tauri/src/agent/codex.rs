@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::claude::{now, summarize, Action};
-use super::types::{plan_name, Approval, ApprovalState, Item, ItemBody, Mode, Outcome, UsageWindow};
+use super::types::{plan_name, Approval, ApprovalState, ContextPart, ContextUsage, Item, ItemBody, Mode, Outcome, UsageWindow};
 use crate::error::{msg, Result};
 
 #[cfg(windows)]
@@ -94,6 +94,8 @@ pub struct Thread {
     pub updated_at: i64,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Codex's saved history of it (its rollout file), where its token counts are.
+    pub path: Option<String>,
 }
 
 pub fn thread_of(v: &Value) -> Option<Thread> {
@@ -112,7 +114,55 @@ pub fn thread_of(v: &Value) -> Option<Thread> {
         updated_at: v["updatedAt"].as_i64().unwrap_or(0) * 1000,
         model: v["model"].as_str().map(String::from),
         effort: v["reasoningEffort"].as_str().map(String::from),
+        path: v["path"].as_str().filter(|p| !p.is_empty()).map(String::from),
     })
+}
+
+/// How full a thread's context window is, from the token counts of its latest model call (`last`,
+/// in the protocol's camelCase or the rollout file's snake_case) and the model's window. Codex
+/// doesn't say what fills it, so it's one "Used" part. None without a window.
+pub fn context_of(last: &Value, window: Option<u64>) -> Option<ContextUsage> {
+    let total = window.filter(|w| *w > 0)?;
+    let used = last["totalTokens"].as_u64().or_else(|| last["total_tokens"].as_u64())?;
+    let parts = if used > 0 { vec![ContextPart { id: "used".into(), label: "Used".into(), tokens: used, buffer: false }] } else { vec![] };
+    Some(ContextUsage { used, total, parts, at: now(), default_for: None })
+}
+
+/// A thread's rollout file, for one `thread/list` hasn't given a path for: Codex saves each in
+/// `sessions/<year>/<month>/<day>/` under its home, named after the thread's id.
+pub fn find_rollout(thread_id: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| {
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join(".codex"))
+    })?;
+    let suffix = format!("{thread_id}.jsonl");
+    let mut dirs = vec![home.join("sessions")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// How full a thread's context window was when it last ran, from its rollout file: the last
+/// `token_count` event Codex saved. None if it has none (no reply yet).
+pub fn context_from_rollout(path: &Path) -> Option<ContextUsage> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut last = None;
+    for line in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+        // Only token counts matter; most lines are skipped without parsing.
+        if line.contains("\"token_count\"") {
+            last = Some(line);
+        }
+    }
+    let v: Value = serde_json::from_str(&last?).ok()?;
+    let info = &v["payload"]["info"];
+    context_of(&info["last_token_usage"], info["model_context_window"].as_u64())
 }
 
 /// A model you can pick for Codex, from `model/list`.
@@ -615,6 +665,10 @@ impl Adapter {
                 let text = p["error"]["message"].as_str().unwrap_or("Codex reported an error.").to_string();
                 vec![Action::Upsert(self.new_item(format!("error:{}", now()), ItemBody::Notice { text, error: true }))]
             }
+            // After each model call: how full the context is now.
+            "thread/tokenUsage/updated" => {
+                context_of(&p["tokenUsage"]["last"], p["tokenUsage"]["modelContextWindow"].as_u64()).map(Action::Context).into_iter().collect()
+            }
             "turn/completed" => {
                 let turn = &p["turn"];
                 let status = turn["status"].as_str().unwrap_or("completed");
@@ -875,6 +929,27 @@ mod tests {
 
     fn actions(a: &mut Adapter, lines: &[Value]) -> Vec<Action> {
         lines.iter().flat_map(|v| a.handle(v)).collect()
+    }
+
+    #[test]
+    fn context_from_token_usage() {
+        let mut a = Adapter::new("s1", Some("th1".into()), "C:/p", Mode::Supervised, None, None);
+        let usage = json!({ "method": "thread/tokenUsage/updated", "params": { "threadId": "th1", "turnId": "tu1", "tokenUsage": {
+            "last": { "inputTokens": 17140, "cachedInputTokens": 11648, "outputTokens": 7, "reasoningOutputTokens": 0, "totalTokens": 17147 },
+            "total": { "inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 1 },
+            "modelContextWindow": 475000 } } });
+        let out = actions(&mut a, &[usage]);
+        assert!(matches!(&out[..], [Action::Context(c)] if c.used == 17147 && c.total == 475000 && c.parts.len() == 1 && c.parts[0].label == "Used"));
+
+        // Not running: the last count Codex saved in the rollout file.
+        let path = std::env::temp_dir().join(format!("relay-rollout-{}.jsonl", now()));
+        let count = |n: u64| json!({ "type": "event_msg", "payload": { "type": "token_count", "info": {
+            "last_token_usage": { "total_tokens": n }, "model_context_window": 475000 } } }).to_string();
+        std::fs::write(&path, [count(10), r#"{"type":"response_item"}"#.into(), count(20900)].join("\n")).unwrap();
+        let c = context_from_rollout(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((c.used, c.total), (20900, 475000));
+        assert!(context_of(&json!({ "totalTokens": 5 }), None).is_none());
     }
 
     #[test]

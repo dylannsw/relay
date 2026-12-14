@@ -55,6 +55,31 @@ export interface AgentSession {
   /** "Claude app", "Claude Code" or "Codex app", for one started outside Relay. */
   origin: string | null;
   provider: AgentProvider;
+  /** How full its context window is, as last read; null until read (`api.agent.context`). */
+  context?: ContextUsage | null;
+}
+
+/**
+ * How full a session's context window is, the same for Claude and Codex. Claude Code splits it by
+ * what fills it (/context); Codex only reports a total, so its `parts` is one "Used" part.
+ */
+export interface ContextUsage {
+  /** Tokens in the context now. */
+  used: number;
+  /** The model's context window. */
+  total: number;
+  /** What's in it, in order; `buffer` is the space Claude keeps free for compacting. */
+  parts: ContextPart[];
+  /** When it was read (ms). */
+  at: number;
+}
+
+export interface ContextPart {
+  /** Claude Code's id ("messages", "system_tools", "mcp_tools"…), or "used" for Codex. */
+  id: string;
+  label: string;
+  tokens: number;
+  buffer: boolean;
 }
 
 /** A model Codex offers, from its `model/list`. */
