@@ -9,6 +9,7 @@ import { loadShortcuts, matchShortcut, type ShortcutId } from "@/shortcuts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { WindowStrip } from "@/components/title-bar";
 import { AppSidebar, isPageView, stepSidebarView, type View } from "@/components/app-sidebar";
+import { stepCodeSession } from "@/components/code/code-sidebar";
 import { HomePage } from "@/components/home/home-page";
 import { BookmarkDialogs } from "@/components/bookmarks/bookmark-dialogs";
 import { bookmarkUi, openBookmarkDialog, useBookmarkUi } from "@/bookmarks/ui";
@@ -672,8 +673,13 @@ export default function App() {
     if (draft || settingsOpen || signingIn) return;
     if (t.closest("[role=dialog]:not([data-reader]), [role=alertdialog]")) return;
     // Ctrl+Tab / Ctrl+Shift+Tab: the next or previous sidebar item, from anywhere (even while typing).
+    // In Code the sidebar lists sessions, so it steps through those instead.
     if (e.key === "Tab" && e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
+      if (view.kind === "code") {
+        stepCodeSession(e.shiftKey ? -1 : 1);
+        return;
+      }
       setView(stepSidebarView(accounts, view, e.shiftKey ? -1 : 1));
       clearSelection();
       return;
@@ -685,6 +691,10 @@ export default function App() {
       !t.closest("input, textarea, select, [contenteditable]")
     ) {
       e.preventDefault();
+      if (view.kind === "code") {
+        stepCodeSession(-1);
+        return;
+      }
       setView(stepSidebarView(accounts, view, -1));
       clearSelection();
       return;

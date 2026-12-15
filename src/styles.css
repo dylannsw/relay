@@ -1646,6 +1646,38 @@
   flex: none;
   margin: -0.5rem -0.3125rem -0.5rem auto;
 }
+/* Buttons before Copy (a preview's Code/Preview switch): they take the free space, Copy sits
+   right after them. */
+.file-diff-actions {
+  display: flex;
+  flex: none;
+  gap: 0.125rem;
+  margin: -0.5rem 0 -0.5rem auto;
+}
+.file-diff-actions + .file-diff-copy {
+  margin-left: 0.125rem;
+}
+
+/* A preview of fenced code (preview-block.tsx): HTML in a sandboxed frame on white, as a browser
+   shows a page; SVG and Mermaid centred on the card. */
+.code-preview {
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+  max-height: 40rem;
+  padding: 1rem;
+}
+.code-preview > svg,
+.code-preview > img {
+  max-width: 100%;
+  height: auto;
+}
+.code-preview-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: white;
+}
 
 /* Without a header (output alone in a group's row): Copy floats over the code's top right on
    hover, on the card so code under it stays hidden, its icon on the header's padding line. */

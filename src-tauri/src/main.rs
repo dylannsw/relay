@@ -209,6 +209,7 @@ fn main() {
             agent::agent_set_bypass_allowed,
             agent::agent_rename_session,
             agent::agent_delete_session,
+            agent::agent_rewind,
             agent::agent_archived_sessions,
             agent::agent_restore_session,
             agent::agent_importable,

@@ -1,10 +1,8 @@
 "use client";
 
-import { Button } from "@/components/ui/button";
+import { JumpToLatest } from "@/components/jump-to-latest";
 import { cn } from "@/lib/utils";
-import { IconArrowDown } from "@tabler/icons-react";
 import type { ComponentProps } from "react";
-import { useCallback } from "react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 export type ConversationProps = ComponentProps<typeof StickToBottom>;
@@ -68,33 +66,8 @@ export const ConversationEmptyState = ({
   </div>
 );
 
-export type ConversationScrollButtonProps = ComponentProps<typeof Button>;
-
-export const ConversationScrollButton = ({
-  className,
-  ...props
-}: ConversationScrollButtonProps) => {
+/** Hooks the shared jump-to-latest button up to this conversation's scroll position. */
+export const ConversationScrollButton = ({ bottom }: { bottom: number }) => {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
-
-  const handleScrollToBottom = useCallback(() => {
-    scrollToBottom();
-  }, [scrollToBottom]);
-
-  return (
-    !isAtBottom && (
-      <Button
-        className={cn(
-          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full",
-          className
-        )}
-        onClick={handleScrollToBottom}
-        size="icon"
-        type="button"
-        variant="outline"
-        {...props}
-      >
-        <IconArrowDown className="size-4" />
-      </Button>
-    )
-  );
+  return <JumpToLatest show={!isAtBottom} bottom={bottom} onClick={() => void scrollToBottom()} />;
 };

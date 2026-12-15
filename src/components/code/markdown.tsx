@@ -5,6 +5,7 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { cn } from "@/lib/utils";
 import { MarkdownCodeBlock } from "./code-view";
+import { PREVIEW_LANGS, PreviewBlock } from "./preview-block";
 
 /**
  * Claude's replies, through Streamdown. Raw HTML in the text is shown as text, never rendered
@@ -65,12 +66,11 @@ function Code({ node: _, className, children, ...props }: ComponentProps<"code">
       </code>
     );
   }
-  return (
-    <MarkdownCodeBlock
-      code={typeof children === "string" ? children : String(children ?? "")}
-      language={/language-(\S+)/.exec(className ?? "")?.[1] ?? ""}
-    />
-  );
+  const code = typeof children === "string" ? children : String(children ?? "");
+  const language = /language-(\S+)/.exec(className ?? "")?.[1]?.toLowerCase() ?? "";
+  // Pages, pictures and diagrams get a preview (preview-block.tsx).
+  if (PREVIEW_LANGS.has(language)) return <PreviewBlock code={code} language={language} />;
+  return <MarkdownCodeBlock code={code} language={language} />;
 }
 
 /** A node of the reply's syntax tree, as much of it as reading a table's text needs. */

@@ -1,4 +1,4 @@
-﻿import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+﻿import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   IconCheck,
   IconChevronDown,
@@ -15,7 +15,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import { CodeComposer } from "./code-composer";
-import { withFiles } from "./attach";
+import { splitFileRefs, withFiles } from "./attach";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,12 +34,12 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
-import { clearSuggestion, deleteSession, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
+import { clearSuggestion, deleteSession, justStepped, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
 import { EFFORTS, effortsFor, loadCodexModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
-import { ItemList, OpenChange, PendingDock, pendingOf, planText, replyInstead } from "./items";
+import { ItemList, OpenChange, PendingDock, UserMessageActions, pendingOf, planText, replyInstead, type RewindHow } from "./items";
 import { Markdown, OpenFileLink } from "./markdown";
 import { GitDiffPanel, useGitDiff } from "./diff-panel";
 import { RAIL_W, SessionRail } from "./session-rail";
@@ -70,6 +70,9 @@ export const modeLabel = (s: Pick<AgentSession, "mode" | "plan">) =>
  * only: it lasts as long as Relay is open.
  */
 const drafts = new Map<string, { text: string; pics: string[]; files: string[] }>();
+
+/** Each open composer's way to be filled in: a rewound message goes back into it, as in Claude Code. */
+const composerFills = new Map<string, (text: string, pics: string[], files: string[]) => void>();
 
 /**
  * The mode button and its menu, under the composer, laid out as the Claude app's Mode menu: Auto,
@@ -414,7 +417,19 @@ function Composer({
   const [sending, setSending] = useState(false);
   const queued = useQueue(session.id);
   const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => box.current?.focus(), [session.id]);
+  // Not after Tab-stepping to a session, or the next Shift+Tab would land in the text box and stop.
+  useEffect(() => {
+    if (!justStepped()) box.current?.focus();
+  }, [session.id]);
+  useEffect(() => {
+    composerFills.set(session.id, (t, p, f) => {
+      setText(t);
+      setPics(p);
+      setFiles(f);
+      box.current?.focus();
+    });
+    return () => void composerFills.delete(session.id);
+  }, [session.id]);
   // The agent's guess at your next message: the empty box's placeholder, and Tab takes it.
   const guess = useAgent((s) => s.suggestions[session.id]);
   const suggestion = !pending && !session.running && !text && !pics.length && !files.length ? guess : undefined;
@@ -593,6 +608,34 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   openGitNow.current = openGit;
   const openChange = useCallback((path: string, line?: number) => openGitNow.current(path, line), []);
   const reply = useCallback((text: string) => queueMessage(session.id, text), [session.id]);
+
+  // Your messages' Rewind and Edit (items.tsx), as in the Claude app. Claude sessions only, and
+  // not while a turn is going here or in another app.
+  const canRewind = session.provider !== "codex" && !session.running && !session.busyElsewhere;
+  const sessionNow = useRef(session);
+  sessionNow.current = session;
+  const messageActions = useMemo(() => {
+    if (!canRewind) return null;
+    const id = session.id;
+    const noCheckpoint = "That message has no checkpoint of the files (it was sent before Relay kept them), so only the conversation was rewound.";
+    return {
+      rewind: async (item: { id: string; text: string; images?: string[] | null }, how: RewindHow) => {
+        const restored = await api.agent.rewind(id, item.id, how !== "code", how !== "conversation");
+        if (how === "code") return void toast.success("Files restored to before that message.");
+        // As Claude Code does: the message goes back into the box, to send again or change.
+        const { text, files } = splitFileRefs(item.text ?? "");
+        composerFills.get(id)?.(text, item.images ?? [], files);
+        if (how === "both" && !restored) toast.info(noCheckpoint);
+      },
+      edit: async (item: { id: string; text: string; images?: string[] | null }, text: string) => {
+        const restored = await api.agent.rewind(id, item.id, true, true);
+        const { files } = splitFileRefs(item.text ?? "");
+        const { model, effort } = pickFor(sessionNow.current);
+        await api.agent.send(id, withFiles(text, files), model, effort, item.images ?? []);
+        if (!restored) toast.info(noCheckpoint);
+      },
+    };
+  }, [canRewind, session.id]);
   useEffect(() => {
     if (!plan && !gitW) return;
     const onKey = (e: KeyboardEvent) => {
@@ -686,6 +729,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
           ) : (
             <OpenChange.Provider value={openChange}>
             <OpenFileLink.Provider value={openChange}>
+            <UserMessageActions.Provider value={messageActions}>
             <ItemList
               items={items}
               // Working in the Claude app counts too: its file shows each step as it lands.
@@ -695,12 +739,13 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
               // Through the queue: it goes now if Claude is free, else once the turn ends.
               onReply={reply}
             />
+            </UserMessageActions.Provider>
             </OpenFileLink.Provider>
             </OpenChange.Provider>
           )}
           </div>
         </ConversationContent>
-        <ConversationScrollButton style={{ bottom: composerH + 12 }} title="Jump to the latest" />
+        <ConversationScrollButton bottom={composerH + 12} />
       </AiConversation>
 
       <Composer key={`composer-${session.id}`} session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />

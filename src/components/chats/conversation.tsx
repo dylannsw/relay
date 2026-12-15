@@ -6,7 +6,6 @@ import { CHAT_WIDTHS, useChatWidth } from "@/telegram/chat-width";
 import { toast } from "sonner";
 import {
   IconAlertCircle,
-  IconArrowDown,
   IconBold,
   IconCheck,
   IconClipboard,
@@ -60,6 +59,7 @@ import { quick, smooth } from "@/lib/motion";
 import { api, errorText } from "@/api";
 import { clockTime, relativeTime } from "@/format";
 import { Button } from "@/components/ui/button";
+import { JumpToLatest } from "@/components/jump-to-latest";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -933,28 +933,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
             </div>
           )}
         </div>
-        <AnimatePresence>
-          {!atBottom && messages && (
-            <motion.div
-              className="absolute right-5"
-              style={{ bottom: composerH + 12 }}
-              initial={{ opacity: 0, scale: 0.9, y: 4 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 4 }}
-              transition={quick}
-            >
-              <Button variant="outline" size="icon" className="relative rounded-full bg-background shadow-md" onClick={scrollToEnd}>
-                <IconArrowDown />
-                <span className="sr-only">Jump to latest</span>
-                {unseen > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-5 rounded-full bg-primary px-1.5 text-center text-xs leading-5 font-semibold text-primary-foreground">
-                    {unseen}
-                  </span>
-                )}
-              </Button>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <JumpToLatest show={!atBottom && !!messages} bottom={composerH + 12} unseen={unseen} onClick={scrollToEnd} />
 
       <Composer
         boxRef={composerBox}

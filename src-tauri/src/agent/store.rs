@@ -213,6 +213,12 @@ pub fn save_changes(conn: &Connection, item: &Item) -> Result<()> {
     Ok(())
 }
 
+/// Forgets the changed-files cards from `since` (ms) on, after the conversation is rewound past them.
+pub fn delete_changes_since(conn: &Connection, session_id: &str, since: i64) -> Result<()> {
+    conn.execute("DELETE FROM turn_changes WHERE session_id = ?1 AND created_at >= ?2", rusqlite::params![session_id, since])?;
+    Ok(())
+}
+
 pub fn changes(conn: &Connection, session_id: &str) -> Result<Vec<Item>> {
     let mut st = conn.prepare("SELECT id, created_at, files FROM turn_changes WHERE session_id = ?1 ORDER BY created_at")?;
     let rows = st.query_map([session_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;

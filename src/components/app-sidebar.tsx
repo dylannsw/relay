@@ -514,14 +514,15 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
       <SidebarGroup className={cn(GUTTER, "pb-0 shrink-0")}>
         <ModeSwitch view={view} onView={onView} />
       </SidebarGroup>
-      <SidebarContent className="hover-pill-host fade-scroll relative isolate">
+      <SidebarContent className="hover-pill-host fade-scroll relative isolate overflow-x-hidden">
         <SidebarHoverPill />
         {/* Both stay mounted and the other one is hidden, so switching keeps what you folded or
-            unfolded. Shown again, it fades in (the animation restarts when it stops being hidden). */}
-        <div hidden={view.kind !== "code"} className="animate-in fade-in duration-200">
+            unfolded. Shown again, it slides in from the side of its tab (Hub left, Code right) while
+            fading in (the animation restarts when it stops being hidden). */}
+        <div hidden={view.kind !== "code"} className="animate-in fade-in slide-in-from-right-6 duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
           <CodeSidebarItems />
         </div>
-        <div hidden={view.kind === "code"} className="animate-in fade-in duration-200">
+        <div hidden={view.kind === "code"} className="animate-in fade-in slide-in-from-left-6 duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
         <SidebarGroup className={GUTTER}>
           <SidebarGroupLabel>Overview</SidebarGroupLabel>
           <SidebarGroupContent>

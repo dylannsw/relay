@@ -336,6 +336,13 @@ export const api = {
     rename: (sessionId: string, title: string) => call<void>("agent_rename_session", { sessionId, title }),
     /** Archives a session (hidden from Relay, kept for the Claude app); `forever` deletes its saved conversation too. */
     deleteSession: (sessionId: string, forever = false) => call<void>("agent_delete_session", { sessionId, forever }),
+    /**
+     * Takes a Claude session back to just before your message `itemId`: `code` puts the files back
+     * from Claude Code's checkpoints, `conversation` cuts that message and what came after. Whether
+     * the files were put back (a message sent before Relay kept checkpoints has none).
+     */
+    rewind: (sessionId: string, itemId: string, conversation: boolean, code: boolean) =>
+      call<boolean>("agent_rewind", { sessionId, itemId, conversation, code }),
     /** Sessions archived in Relay, most recent first. */
     archivedSessions: () => call<AgentSession[]>("agent_archived_sessions"),
     restoreSession: (sessionId: string) => call<void>("agent_restore_session", { sessionId }),

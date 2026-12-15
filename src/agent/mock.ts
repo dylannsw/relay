@@ -20,6 +20,7 @@ const session = (id: string, projectId: string, title: string, ago: number, extr
 });
 
 const sessions: AgentSession[] = [
+  session("s10", "p1", "Preview samples: mockup, diagram, icon", 0),
   session("s6", "p1", "Styling sample: every element", 1 * min, { live: true, waiting: 3 }),
   session("s1", "p1", "Add an unread count to the Chats tab", 4 * min),
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
@@ -185,10 +186,79 @@ function styleSample(): AgentItem[] {
   ];
 }
 
+/** Replies with the fences Relay previews (preview-block.tsx): a mockup, a diagram, an icon. */
+const PREVIEW_MOCKUP = `<!doctype html>
+<html>
+<head>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 14px/1.4 system-ui, sans-serif; background: #eef0f3; padding: 32px; color: #1d1f23; }
+  .card { width: 340px; margin: 0 auto; background: #fff; border: 1px solid #d9dce1; border-radius: 12px; padding: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .08); }
+  h2 { font-size: 13px; font-weight: 600; color: #6b7079; padding: 8px 10px 6px; }
+  button.row { all: unset; display: flex; justify-content: space-between; width: 100%; padding: 9px 10px; border-radius: 7px; cursor: pointer; box-sizing: border-box; }
+  button.row:hover, button.row.on { background: #f0f2f5; }
+  .row span:last-child { color: #6b7079; }
+  hr { border: 0; border-top: 1px solid #e6e8eb; margin: 6px 4px; }
+  .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 6px 4px; }
+  .btn { border: 1px solid #d9dce1; background: #fff; border-radius: 8px; padding: 7px 12px; font: inherit; cursor: pointer; }
+  .btn.primary { background: #1d1f23; border-color: #1d1f23; color: #fff; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>Snooze until…</h2>
+    <button class="row on"><span>Later today</span><span>6:00 PM</span></button>
+    <button class="row"><span>Tomorrow</span><span>Tue 8:00 AM</span></button>
+    <button class="row"><span>This weekend</span><span>Sat 9:00 AM</span></button>
+    <button class="row"><span>Next week</span><span>Mon 8:00 AM</span></button>
+    <hr>
+    <button class="row"><span>Pick date &amp; time</span><span>›</span></button>
+    <div class="foot"><button class="btn">Cancel</button><button class="btn primary">Snooze</button></div>
+  </div>
+  <script>
+    document.querySelectorAll(".row").forEach((r) => r.addEventListener("click", () => {
+      document.querySelectorAll(".row").forEach((x) => x.classList.remove("on"));
+      r.classList.add("on");
+    }));
+  </script>
+</body>
+</html>`;
+
+const PREVIEW_DIAGRAM = `flowchart LR
+  A[New mail arrives] --> B{Sender muted?}
+  B -- Yes --> C[Archive quietly]
+  B -- No --> D{Snoozed thread?}
+  D -- Yes --> E[Hold until snooze ends]
+  D -- No --> F[Show in Inbox]
+  F --> G[Badge + notification]`;
+
+const PREVIEW_ICON = `<svg viewBox="0 0 64 64" width="96" height="96" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="8" y="14" width="48" height="36" rx="6" fill="#dbeafe"/>
+  <path d="M8 20l24 16 24-16"/>
+  <circle cx="50" cy="16" r="8" fill="#ef4444" stroke="#fff"/>
+</svg>`;
+
+function previewSample(): AgentItem[] {
+  const s = "s10";
+  const fence = (lang: string, body: string) => "```" + lang + "\n" + body + "\n```";
+  return [
+    item(s, { kind: "user", text: "Mock up a snooze picker for the inbox." }),
+    item(s, { kind: "text", streaming: false, text: `Here's a compact picker: presets first, a custom date last. Click a row to select it.\n\n${fence("html", PREVIEW_MOCKUP)}\n\nUse the code button at the top right of the card to see its HTML.` }),
+    item(s, { kind: "turnEnd", outcome: "completed", costUsd: 0.08, durationMs: 14_000, detail: null }),
+    item(s, { kind: "user", text: "How should incoming mail be routed with muting and snooze?" }),
+    item(s, { kind: "text", streaming: false, text: `Muting is checked first, so a muted sender never reaches snooze:\n\n${fence("mermaid", PREVIEW_DIAGRAM)}` }),
+    item(s, { kind: "turnEnd", outcome: "completed", costUsd: 0.04, durationMs: 9_000, detail: null }),
+    item(s, { kind: "user", text: "And an icon for unread mail?" }),
+    item(s, { kind: "text", streaming: false, text: `An envelope with a red dot:\n\n${fence("svg", PREVIEW_ICON)}` }),
+    item(s, { kind: "turnEnd", outcome: "completed", costUsd: 0.02, durationMs: 6_000, detail: null }),
+  ];
+}
+
 /** The Claude app's "Allow bypass permissions mode", off as it starts. */
 let bypassAllowed = false;
 
 const items: Record<string, AgentItem[]> = {
+  s10: previewSample(),
   s6: styleSample(),
   s1: [
     item("s1", { kind: "user", text: "The Chats tab in the sidebar should show how many unread chats there are, like Tasks does." }),
@@ -492,6 +562,16 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       return delay({ branch: "main", diff: MOCK_DIFF }) as Promise<T>;
     case "agent_read_file":
       return delay(MOCK_FILES[String(args.path)] ?? "") as Promise<T>;
+    case "agent_rewind": {
+      const list = items[sid] ?? [];
+      const at = list.findIndex((x) => x.id === args.itemId);
+      if (at < 0) return Promise.reject("That message isn't in the conversation any more.");
+      if (args.conversation) {
+        list.splice(at);
+        emit({ type: "items", sessionId: sid, items: list.map((x) => ({ ...x })) });
+      }
+      return delay(!!args.code) as Promise<T>;
+    }
     case "agent_delete_session": {
       const i = sessions.findIndex((s) => s.id === sid);
       if (i >= 0) {

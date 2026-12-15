@@ -209,6 +209,26 @@ export function selectSession(id: string | null) {
   dropDraft(left);
 }
 
+/**
+ * Opens the session `step` places after (or before, when negative) the open one, in the sidebar's
+ * order: project by project, wrapping round. Sessions of the projects in `folded` are skipped, as
+ * they're out of sight, except the open one. From the new-session page it lands on the first or last.
+ */
+export function stepSession(step: number, folded: string[] = []) {
+  const order = state.projects.flatMap((p) =>
+    state.sessions.filter((s) => s.projectId === p.id && (!folded.includes(p.id) || s.id === state.selectedId)),
+  );
+  if (!order.length) return;
+  const at = order.findIndex((s) => s.id === state.selectedId);
+  const i = at < 0 ? (step > 0 ? 0 : order.length - 1) : (at + step + order.length) % order.length;
+  steppedAt = Date.now();
+  selectSession(order[i]!.id);
+}
+
+let steppedAt = 0;
+/** True just after stepSession opened a session: the composer stays unfocused so the next Tab keeps stepping. */
+export const justStepped = () => Date.now() - steppedAt < 1000;
+
 /** Opens the new-session page; the session itself starts when you send its first message. */
 export function openNewSession() {
   const left = state.selectedId;

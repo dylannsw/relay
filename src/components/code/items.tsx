@@ -1,6 +1,7 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   IconAlertTriangle,
+  IconArrowBackUp,
   IconBan,
   IconBraces,
   IconBrain,
@@ -29,6 +30,8 @@ import {
   type Icon,
 } from "@tabler/icons-react";
 import { toast } from "sonner";
+import { clockTime, fullDate, listDate } from "@/format";
+import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { api, errorText } from "@/api";
 import { openPicture } from "@/components/chats/glance";
 import { splitFileRefs } from "./attach";
@@ -1115,32 +1118,197 @@ function Thinking({ item }: { item: Extract<AgentItem, { kind: "thinking" }> }) 
   );
 }
 
+type UserItem = Extract<AgentItem, { kind: "user" }>;
+
+/** How far a rewind goes back, as Claude Code's /rewind offers it. */
+export type RewindHow = "both" | "conversation" | "code";
+
+const REWIND_LABELS: Record<RewindHow, string> = {
+  both: "Restore Code and Conversation",
+  conversation: "Restore Conversation",
+  code: "Restore Code",
+};
+
+/**
+ * What your messages' hover row can do beyond Copy: rewind the session to just before one, or edit
+ * one and send it again from there. Null where it can't (a Codex session, or while Claude works).
+ */
+export const UserMessageActions = createContext<{
+  rewind: (item: UserItem, how: RewindHow) => Promise<void>;
+  /** Rewinds code and conversation to before `item`, then sends `text` (with its pictures and files) in its place. */
+  edit: (item: UserItem, text: string) => Promise<void>;
+} | null>(null);
+
+/** "2:14 PM" today; with the day before it on other days, as the Claude app's hover shows it. */
+function messageTime(ms: number) {
+  const today = new Date().toDateString() === new Date(ms).toDateString();
+  return today ? clockTime(ms) : `${listDate(ms)}, ${clockTime(ms)}`;
+}
+
+/**
+ * Something you sent: its pictures and files, its bubble, and under it, on hover, when you sent it
+ * and Rewind, Edit and Copy, as the Claude app has them. Edit turns the bubble into a box to change
+ * it in; sending that rewinds to before it and sends the new text in its place.
+ */
+function UserMessage({ item }: { item: UserItem }) {
+  const actions = useContext(UserMessageActions);
+  // Files sent as @"path" show as tiles, not as the path.
+  const { text, files } = splitFileRefs(item.text ?? "");
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const rewind = async (how: RewindHow) => {
+    if (!actions) return;
+    setBusy(true);
+    try {
+      await actions.rewind(item, how);
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    // As wide as a Telegram bubble may be, with room above and below so it stands apart from Claude's replies.
+    <Message from="user" className={cn("group/user mt-4 mb-1 max-w-[min(78%,40rem)] first:mt-0", editing && "max-w-[min(100%,40rem)]")}>
+      {/* Attached pictures: one height, each as wide as its shape, wrapping onto more lines. Other files as squares of that height. */}
+      {(!!item.images?.length || files.length > 0) && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {item.images?.map((src, i) => (
+            <button key={i} type="button" className="block cursor-zoom-in rounded-[10px] outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
+              <img src={src} alt="Attached picture" className="h-28 max-w-56 rounded-[10px] border object-cover" />
+            </button>
+          ))}
+          {files.map((path, i) => (
+            <FileTile key={path + i} path={path} className="size-28 rounded-[10px]" />
+          ))}
+        </div>
+      )}
+      {editing && actions ? (
+        <EditBox
+          initial={text}
+          onCancel={() => setEditing(false)}
+          onSend={async (t) => {
+            await actions.edit(item, t);
+            setEditing(false);
+          }}
+        />
+      ) : (
+        text && <MessageContent className="bubble-in whitespace-pre-wrap">{text}</MessageContent>
+      )}
+      {!editing && (
+        // Kept in the layout, faded out, so hovering doesn't shift the conversation. Stays up while
+        // its menu is open or a rewind is under way.
+        <div
+          className={cn(
+            "-mt-1 flex items-center justify-end gap-0.5 opacity-0 transition-opacity duration-150 group-hover/user:opacity-100 focus-within:opacity-100",
+            (menuOpen || busy) && "opacity-100",
+          )}
+        >
+          {!!item.createdAt && (
+            <time className="mr-1 text-xs text-muted-foreground tabular-nums" dateTime={new Date(item.createdAt).toISOString()} title={fullDate(item.createdAt)}>
+              {messageTime(item.createdAt)}
+            </time>
+          )}
+          {actions && (
+            <>
+              <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Rewind to here" title="Rewind to here" disabled={busy}>
+                    {busy ? <Spinner /> : <IconArrowBackUp />}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="bottom" align="end" className="w-max">
+                  {(Object.keys(REWIND_LABELS) as RewindHow[]).map((how) => (
+                    <DropdownMenuItem key={how} onSelect={() => void rewind(how)}>
+                      {REWIND_LABELS[how]}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Edit" title="Edit" disabled={busy} onClick={() => setEditing(true)}>
+                <IconPencil />
+              </Button>
+            </>
+          )}
+          <CodeBlockCopyButton value={text} className="text-muted-foreground" title="Copy" />
+        </div>
+      )}
+    </Message>
+  );
+}
+
+/** The bubble while you edit it: Enter sends, Shift+Enter breaks the line, Escape gives up. */
+function EditBox({ initial, onCancel, onSend }: { initial: string; onCancel: () => void; onSend: (text: string) => Promise<void> }) {
+  const [text, setText] = useState(initial);
+  const [sending, setSending] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  // Grows with the text, up to the cap in its class.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
+  const send = async () => {
+    const t = text.trim();
+    if (!t || sending) return;
+    setSending(true);
+    try {
+      await onSend(t);
+    } catch (e) {
+      toast.error(errorText(e));
+      setSending(false);
+    }
+  };
+  return (
+    <div className="flex w-full flex-col gap-2 rounded-[10px] border bg-card p-2">
+      <textarea
+        ref={box}
+        value={text}
+        rows={1}
+        disabled={sending}
+        aria-label="Edit message"
+        className="max-h-64 w-full resize-none bg-transparent px-1.5 py-1 text-sm outline-none"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onCancel();
+          } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void send();
+          }
+        }}
+      />
+      <div className="flex items-center justify-end gap-2">
+        <span className="mr-auto pl-1.5 text-xs text-muted-foreground">Sending rewinds code and conversation to here.</span>
+        <Button variant="outline" size="sm" disabled={sending} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="sm" disabled={sending || !text.trim()} onClick={() => void send()}>
+          {sending && <Spinner />}
+          Send
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** One entry of the conversation. `running`: the session's turn is still going. */
 export function ItemView({ item, running }: { item: AgentItem; running: boolean }) {
   switch (item.kind) {
-    case "user": {
-      // Files sent as @"path" show as tiles, not as the path.
-      const { text, files } = splitFileRefs(item.text ?? "");
-      return (
-        // As wide as a Telegram bubble may be, with room above and below so it stands apart from Claude's replies.
-        <Message from="user" className="my-4 max-w-[min(78%,40rem)] first:mt-0">
-          {/* Attached pictures: one height, each as wide as its shape, wrapping onto more lines. Other files as squares of that height. */}
-          {(!!item.images?.length || files.length > 0) && (
-            <div className="flex flex-wrap justify-end gap-1.5">
-              {item.images?.map((src, i) => (
-                <button key={i} type="button" className="block cursor-zoom-in rounded-[10px] outline-hidden focus-visible:ring-1 focus-visible:ring-ring" onClick={(e) => openPicture(e.currentTarget.querySelector("img")!)}>
-                  <img src={src} alt="Attached picture" className="h-28 max-w-56 rounded-[10px] border object-cover" />
-                </button>
-              ))}
-              {files.map((path, i) => (
-                <FileTile key={path + i} path={path} className="size-28 rounded-[10px]" />
-              ))}
-            </div>
-          )}
-          {text && <MessageContent className="bubble-in whitespace-pre-wrap">{text}</MessageContent>}
-        </Message>
-      );
-    }
+    case "user":
+      return <UserMessage item={item} />;
     case "text":
       return item.text ? (
         <Message from="assistant" className="max-w-full">

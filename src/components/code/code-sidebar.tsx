@@ -6,7 +6,7 @@ import { IconArchive, IconCircleCheck, IconCircleDotted, IconFileImport, IconFol
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { deleteSession, newSession, openNewSession, removeProject, renameSession, restoreSession, selectSession, useAgent } from "@/agent/store";
+import { deleteSession, newSession, openNewSession, removeProject, renameSession, restoreSession, selectSession, stepSession, useAgent } from "@/agent/store";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -290,6 +290,9 @@ function readClosed(): string[] {
     return [];
   }
 }
+
+/** Ctrl+Tab / Shift+Tab in Code: the next or previous session in the sidebar, skipping folded projects. */
+export const stepCodeSession = (step: number) => stepSession(step, readClosed());
 
 function writeClosed(id: string, closed: boolean) {
   const rest = readClosed().filter((x) => x !== id);

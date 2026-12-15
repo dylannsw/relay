@@ -69,6 +69,13 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Whether a conversation Relay isn't running, last written at `updated`, is being worked on in
+/// another app: it ends mid-turn and was still changing recently. A file that went quiet before
+/// Relay started is a turn cut off by Relay quitting (a restart, an update), not another app's.
+fn working_elsewhere(mid_turn: bool, updated: i64, now: i64, relay_started: i64) -> bool {
+    mid_turn && updated >= relay_started && now - updated < BUSY_ELSEWHERE_FOR.as_millis() as i64
+}
+
 /// How long a session's process stays up after its last turn.
 #[cfg(not(test))]
 const IDLE: Duration = Duration::from_secs(120);
@@ -90,6 +97,8 @@ type Snapshot = (PathBuf, String);
 
 pub struct Agent {
     emit: Emit,
+    /// When Relay started (ms): a turn whose file went quiet before then was cut off by Relay.
+    started_at: i64,
     db: Mutex<Connection>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     generations: AtomicU64,
@@ -259,6 +268,7 @@ impl Agent {
     pub fn new(emit: Emit, data_dir: &Path) -> Result<Self> {
         Ok(Self {
             emit,
+            started_at: now_ms(),
             db: Mutex::new(store::open(&data_dir.join("agent.db"))?),
             live: Mutex::new(HashMap::new()),
             generations: AtomicU64::new(0),
@@ -494,7 +504,7 @@ impl Agent {
         if let Some((info, updated)) = path.filter(|p| p.is_file()).and_then(|p| self.transcript_info(&p)) {
             // Mid-turn in another app. A turn cut off (the app quit, the PC slept) also ends
             // mid-turn, so only while the file is still changing, allowing for a long command.
-            if !s.live && info.mid_turn && now_ms() - updated < BUSY_ELSEWHERE_FOR.as_millis() as i64 {
+            if !s.live && working_elsewhere(info.mid_turn, updated, now_ms(), self.started_at) {
                 s.busy_elsewhere = true;
             }
             // The file's own name for it wins; its first message, cut short, only fills in a blank,
@@ -642,6 +652,7 @@ impl Agent {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .env(claude::CHECKPOINTS_ENV, "true")
             .kill_on_drop(true);
         // Compacts where the Claude app would. The window stays as started until Claude Code restarts.
         let window = model
@@ -1306,8 +1317,10 @@ impl Agent {
         if live.running.load(Ordering::SeqCst) {
             return Err(msg("Claude is still working. Stop it first, or wait for it to finish."));
         }
+        // Claude Code saves the message under this id too, which is what rewinding to it names.
+        let uuid = new_id();
         self.save_item(&Item {
-            id: new_id(),
+            id: format!("t:{uuid}"),
             session_id: session_id.into(),
             seq: 0,
             created_at: claude::now(),
@@ -1335,7 +1348,7 @@ impl Agent {
             *live.turn_start.lock().unwrap() = Some(tauri::async_runtime::spawn(async move { git::snapshot(&dir).await }));
         }
         let lines = match &mut *live.adapter.lock().unwrap() {
-            Driver::Claude(_) => vec![claude::user_message_with(text, images)],
+            Driver::Claude(_) => vec![claude::user_message_with(text, images, &uuid)],
             Driver::Codex(a) => a.turn(text, images),
         };
         for line in lines {
@@ -1479,6 +1492,82 @@ impl Agent {
             live.tx.lock().unwrap().take();
             kill_tree(live.pid);
         }
+    }
+
+    /// Takes a Claude session back to just before your message `item_id` (`t:{uuid}`), as Claude
+    /// Code's /rewind does. `code` puts the project's files back as they were then, from Claude
+    /// Code's checkpoints; `conversation` cuts that message and everything after it. With both, a
+    /// message without a checkpoint (sent before Relay kept them) still has its conversation
+    /// rewound. Returns whether the files were put back.
+    pub async fn rewind(self: &Arc<Self>, session_id: &str, item_id: &str, conversation: bool, code: bool) -> Result<bool> {
+        let uuid = item_id.strip_prefix("t:").ok_or_else(|| msg("That message can't be rewound to."))?;
+        self.adopt(session_id)?;
+        let session = self.view(self.db(|c| store::session(c, session_id))?);
+        if session.provider != Provider::Claude {
+            return Err(msg("Only Claude sessions can be rewound."));
+        }
+        if session.running {
+            return Err(msg("Claude is still working. Stop it first, or wait for it to finish."));
+        }
+        if session.busy_elsewhere {
+            return Err(msg("This conversation is being worked on in another app."));
+        }
+        let (project, path) = self.find_transcript(session_id).ok_or_else(|| msg("This conversation's file can't be found."))?;
+        let target = self
+            .saved_items(session_id)?
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .ok_or_else(|| msg("That message isn't in the conversation any more."))?;
+        // The idle process holds the conversation as it was: it's resumed from the file next time.
+        self.stop_session_process(session_id);
+
+        // Files first: the message's checkpoint is saved after it, so cutting it would lose it.
+        let code = code && claude::has_checkpoint(&path, uuid);
+        if !code && !conversation {
+            return Err(msg("There's no checkpoint of the files for this message: it was sent before Relay kept them."));
+        }
+        if code {
+            let cli = claude::find_cli().ok_or_else(|| msg(NOT_INSTALLED))?;
+            let mut cmd = tokio::process::Command::new(&cli);
+            cmd.args(claude::rewind_files_args(session_id, uuid))
+                .current_dir(&project.path)
+                .env(claude::CHECKPOINTS_ENV, "true")
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+                .await
+                .map_err(|_| msg("Claude Code took too long to restore the files."))?
+                .map_err(|e| msg(format!("Couldn't start Claude Code: {e}")))?;
+            if !out.status.success() {
+                let why = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).trim().to_string()).into_iter().find(|s| !s.is_empty());
+                return Err(msg(format!("Couldn't restore the files: {}", why.unwrap_or_else(|| "Claude Code gave no reason.".into()))));
+            }
+        }
+        if conversation {
+            // Killing the process can leave the file open a moment longer on Windows.
+            let mut tries = 0;
+            loop {
+                match claude::cut_transcript(&path, uuid) {
+                    Ok(true) => break,
+                    Ok(false) => return Err(msg("That message isn't in the conversation's file.")),
+                    Err(e) if tries < 5 => {
+                        eprintln!("[agent] rewind: couldn't cut the conversation yet: {e}");
+                        tries += 1;
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    Err(e) => return Err(msg(format!("Couldn't rewind the conversation: {e}"))),
+                }
+            }
+            self.db(|c| store::delete_changes_since(c, session_id, target.created_at))?;
+            if let Some(x) = self.extras.lock().unwrap().get_mut(session_id) {
+                x.items.retain(|i| i.created_at < target.created_at);
+            }
+            self.emit_items(session_id);
+        }
+        self.emit_session(session_id);
+        Ok(code)
     }
 }
 
@@ -1868,6 +1957,14 @@ pub fn agent_rename_session(agent: Ag<'_>, session_id: String, title: String) ->
     })?;
     agent.emit_session(&session_id);
     Ok(())
+}
+
+/// Takes a session back to just before one of your messages: its files, its conversation, or both.
+/// Returns whether the files were put back.
+#[tauri::command]
+pub async fn agent_rewind(agent: Ag<'_>, session_id: String, item_id: String, conversation: bool, code: bool) -> Result<bool> {
+    let agent = agent.inner().clone();
+    agent.rewind(&session_id, &item_id, conversation, code).await
 }
 
 /// Removes the session from Relay's list. Claude Code's file of it stays where Claude keeps it, so

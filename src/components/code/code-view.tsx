@@ -230,8 +230,14 @@ export function CodeSection({
   maxHeight = "30rem",
   header = true,
   prompt = false,
+  actions,
+  body,
 }: {
   header?: boolean;
+  /** Buttons in the header before Copy (a preview's Code/Preview switch). */
+  actions?: ReactNode;
+  /** Shown in place of the code (a preview of it); the header and Copy stay. */
+  body?: ReactNode;
   /** A shell command: a muted `$` before its first line, wrapped lines hanging past it. */
   prompt?: boolean;
   title: ReactNode;
@@ -259,12 +265,13 @@ export function CodeSection({
         <div className="file-diff-head">
           <Icon className="file-diff-icon" aria-hidden />
           <span className="file-diff-title min-w-0 truncate">{title}</span>
+          {actions && <div className="file-diff-actions">{actions}</div>}
           {text && <CodeBlockCopyButton value={text} disabled={copyDisabled} className="file-diff-copy" />}
         </div>
       ) : (
         text && <CodeBlockCopyButton value={text} disabled={copyDisabled} className="file-diff-copy-float" />
       )}
-      <div className="file-diff-body scroll-fade-x" style={{ maxHeight }}>
+      {body ?? <div className="file-diff-body scroll-fade-x" style={{ maxHeight }}>
         <div className="file-diff-lines">
           {lines.map((line, i) => (
             <div key={i} className="file-diff-row">
@@ -272,7 +279,7 @@ export function CodeSection({
             </div>
           ))}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

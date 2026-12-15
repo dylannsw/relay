@@ -77,13 +77,19 @@ pub fn permission_mode(mode: Mode, plan: bool) -> &'static str {
 }
 
 /// Added to Claude's instructions in every session Relay runs, as the Claude app adds its own: keep
-/// a task list for most jobs, so the Code page's task box shows as often as the app's does.
-/// Plain Claude Code only makes one for bigger multi-step work.
-const TASK_LIST_PROMPT: &str = "The user follows your progress through your task list, shown above your live status line. \
+/// a task list for most jobs, so the Code page's task box shows as often as the app's does (plain
+/// Claude Code only makes one for bigger multi-step work); and draw mockups and diagrams in the
+/// fences Relay previews (markdown.tsx, preview-block.tsx) rather than as ASCII art.
+const APPENDED_PROMPT: &str = "The user follows your progress through your task list, shown above your live status line. \
 For every request that edits files or runs more than one command, first make a task list with your task tools \
 (TaskCreate, or TodoWrite if that's what you have): the whole plan in order, short imperative steps of a few words. \
 Mark a step in_progress as you start it and completed as soon as it's done, keeping exactly one in progress. \
-If the plan changes, update the list. Skip the list for a question, a quick read-and-explain, or a single command.";
+If the plan changes, update the list. Skip the list for a question, a quick read-and-explain, or a single command.\n\n\
+The user's app shows some code fences in your replies as live previews. For a mockup, wireframe or UI sketch, reply \
+with one self-contained ```html block: a whole page with inline CSS (and inline JS only if it needs interaction), \
+no outside files, fonts or CDNs. For a flowchart, sequence, state or entity diagram, use a ```mermaid block. For an \
+icon or simple illustration, use an ```svg block. Don't draw these as ASCII art, and don't also write them to a file \
+unless asked.";
 
 /// Arguments for one session's process. A new session gets its id with `--session-id`, so Relay's
 /// id and Claude's are the same; a started one is resumed. `model` and `effort` are the ones picked
@@ -110,7 +116,7 @@ pub fn args(session_id: &str, started: bool, mode: Mode, plan: bool, model: Opti
     .map(String::from)
     .to_vec();
     a.push("--append-system-prompt".into());
-    a.push(TASK_LIST_PROMPT.into());
+    a.push(APPENDED_PROMPT.into());
     a.push(if started { "--resume" } else { "--session-id" }.into());
     a.push(session_id.into());
     for (flag, value) in [("--model", model), ("--effort", effort)] {
@@ -130,8 +136,9 @@ pub fn line(v: Value) -> String {
 }
 
 /// A message with pictures (data URLs) attached: image blocks first, then the text. Anything that
-/// isn't a base64 data URL is skipped.
-pub fn user_message_with(text: &str, images: &[String]) -> String {
+/// isn't a base64 data URL is skipped. `uuid` becomes its id in the saved conversation, so it can
+/// be rewound to later; Relay shows it as `t:{uuid}`, as `read_transcript` does.
+pub fn user_message_with(text: &str, images: &[String], uuid: &str) -> String {
     let blocks: Vec<Value> = images
         .iter()
         .filter_map(|u| {
@@ -150,6 +157,7 @@ pub fn user_message_with(text: &str, images: &[String]) -> String {
     };
     line(json!({
         "type": "user",
+        "uuid": uuid,
         "message": { "role": "user", "content": content },
         "parent_tool_use_id": null
     }))
@@ -1241,6 +1249,58 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
     Ok(items)
 }
 
+/// Lines of a saved conversation that aren't part of it, kept when it's cut: its names.
+const KEEP_AFTER_CUT: [&str; 2] = ["custom-title", "agent-name"];
+
+/// Cuts a saved conversation back to just before your message `uuid`, as Claude Code's rewind does:
+/// that message and everything after it go, but for the conversation's names. The queue lines
+/// just before it (its own) go too. Written to a new file and moved over the old one, so a failure
+/// leaves the conversation as it was. False when the message isn't in the file.
+pub fn cut_transcript(path: &Path, uuid: &str) -> std::io::Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let kind = |l: &str| serde_json::from_str::<Value>(l).ok().map(|v| (v["type"].as_str().unwrap_or("").to_string(), v["uuid"].as_str().map(String::from)));
+    let Some(mut cut) = lines.iter().position(|l| kind(l).is_some_and(|(t, u)| t == "user" && u.as_deref() == Some(uuid))) else {
+        return Ok(false);
+    };
+    while cut > 0 && kind(lines[cut - 1]).is_some_and(|(t, _)| t == "queue-operation") {
+        cut -= 1;
+    }
+    let mut out = String::with_capacity(text.len());
+    for (n, l) in lines.iter().enumerate() {
+        if n < cut || kind(l).is_some_and(|(t, _)| KEEP_AFTER_CUT.contains(&t.as_str())) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    let tmp = path.with_extension("jsonl.relay-rewind");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(true)
+}
+
+/// Whether Claude Code kept a checkpoint of the files for your message `uuid`: only messages sent
+/// with `CHECKPOINTS_ENV` on (or in the Claude app) have one.
+pub fn has_checkpoint(path: &Path, uuid: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    text.lines()
+        .filter(|l| l.contains("file-history-snapshot") && l.contains(uuid))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|v| v["type"] == "file-history-snapshot" && v["messageId"] == uuid)
+}
+
+/// Arguments that put a project's files back as they were just before your message `uuid`, from
+/// Claude Code's checkpoints (`CHECKPOINTS_ENV`), and exit.
+pub fn rewind_files_args(session_id: &str, uuid: &str) -> Vec<String> {
+    ["-p", "--resume", session_id, "--rewind-files", uuid].map(String::from).to_vec()
+}
+
+/// Makes Claude Code keep a checkpoint of the files before each of your messages, as the Claude
+/// app has it do, so `rewind_files_args` can restore them.
+pub const CHECKPOINTS_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+
 /// The one line a tool card shows.
 pub fn summarize(name: &str, input: &Value) -> String {
     let pick = |keys: &[&str]| keys.iter().find_map(|k| input[*k].as_str()).map(String::from);
@@ -1541,7 +1601,7 @@ the error"));
             prompt: &str,
             answer: &dyn Fn(&str, &Value) -> (bool, Value),
         ) -> (String, Vec<String>) {
-            stdin.write_all(user_message_with(prompt, &[]).as_bytes()).await.unwrap();
+            stdin.write_all(user_message_with(prompt, &[], &uuid::Uuid::new_v4().to_string()).as_bytes()).await.unwrap();
             let (mut text, mut tools) = (String::new(), vec![]);
             while let Some(l) = lines.next_line().await.unwrap() {
                 let v: Value = serde_json::from_str(&l).unwrap();
@@ -1714,7 +1774,7 @@ the error"));
         let new = args("abc", false, Mode::Supervised, false, None, None);
         assert!(new.windows(2).any(|w| w == ["--session-id", "abc"]));
         assert!(new.windows(2).any(|w| w == ["--permission-mode", "default"]));
-        assert!(new.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == TASK_LIST_PROMPT));
+        assert!(new.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == APPENDED_PROMPT));
         let resumed = args("abc", true, Mode::FullAccess, true, Some("opus"), Some("high"));
         assert!(resumed.windows(2).any(|w| w == ["--resume", "abc"]));
         assert!(resumed.windows(2).any(|w| w == ["--permission-mode", "plan"]));
@@ -1776,6 +1836,28 @@ the error"));
         assert!(out.iter().any(|x| matches!(x, Action::Reply(l) if l.contains("get_context_usage"))));
         let out = a.handle(&json!({ "type": "control_response", "response": { "request_id": CONTEXT_REQUEST, "subtype": "success", "response": r } }));
         assert!(matches!(&out[..], [Action::Context(c)] if c.used == 4526));
+    }
+
+    #[test]
+    fn cutting_a_transcript_keeps_what_came_before_and_its_names() {
+        let dir = std::env::temp_dir().join(format!("relay-cut-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"one"},"uuid":"u1"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]},"uuid":"a1"}"#,
+            r#"{"type":"queue-operation","operation":"enqueue"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"two"},"uuid":"u2"}"#,
+            r#"{"type":"file-history-snapshot","messageId":"u2"}"#,
+            r#"{"type":"custom-title","customTitle":"Named"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]},"uuid":"a2"}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert!(!cut_transcript(&path, "nope").unwrap());
+        assert!(cut_transcript(&path, "u2").unwrap());
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(kept, [lines[0], lines[1], lines[5]].join("\n") + "\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
