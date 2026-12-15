@@ -30,7 +30,8 @@ import {
   type Icon,
 } from "@tabler/icons-react";
 import { toast } from "sonner";
-import { clockTime, fullDate, listDate } from "@/format";
+import { clockTime, daysAgo, fullDate } from "@/format";
+import { ShrinkWrap } from "@/components/shrink-wrap";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { api, errorText } from "@/api";
 import { openPicture } from "@/components/chats/glance";
@@ -1139,10 +1140,9 @@ export const UserMessageActions = createContext<{
   edit: (item: UserItem, text: string) => Promise<void>;
 } | null>(null);
 
-/** "2:14 PM" today; with the day before it on other days, as the Claude app's hover shows it. */
+/** "2:14 PM" today; on other days how long ago ("Yesterday", "3 days ago", "2 weeks ago"). The full date is its tooltip. */
 function messageTime(ms: number) {
-  const today = new Date().toDateString() === new Date(ms).toDateString();
-  return today ? clockTime(ms) : `${listDate(ms)}, ${clockTime(ms)}`;
+  return daysAgo(ms) ?? clockTime(ms);
 }
 
 /**
@@ -1196,14 +1196,18 @@ function UserMessage({ item }: { item: UserItem }) {
           }}
         />
       ) : (
-        text && <MessageContent className="bubble-in whitespace-pre-wrap">{text}</MessageContent>
+        text && (
+          <MessageContent className="bubble-in whitespace-pre-wrap">
+            <ShrinkWrap watch={text}>{text}</ShrinkWrap>
+          </MessageContent>
+        )
       )}
       {!editing && (
         // Kept in the layout, faded out, so hovering doesn't shift the conversation. Stays up while
         // its menu is open or a rewind is under way.
         <div
           className={cn(
-            "-mt-1 flex items-center justify-end gap-0.5 opacity-0 transition-opacity duration-150 group-hover/user:opacity-100 focus-within:opacity-100",
+            "-mt-1 flex items-center justify-end gap-px opacity-0 transition-opacity duration-150 group-hover/user:opacity-100 focus-within:opacity-100",
             (menuOpen || busy) && "opacity-100",
           )}
         >
@@ -1216,7 +1220,7 @@ function UserMessage({ item }: { item: UserItem }) {
             <>
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Rewind to here" title="Rewind to here" disabled={busy}>
+                  <Button variant="ghost" size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" aria-label="Rewind to here" title="Rewind to here" disabled={busy}>
                     {busy ? <Spinner /> : <IconArrowBackUp />}
                   </Button>
                 </DropdownMenuTrigger>
@@ -1228,12 +1232,12 @@ function UserMessage({ item }: { item: UserItem }) {
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Edit" title="Edit" disabled={busy} onClick={() => setEditing(true)}>
+              <Button variant="ghost" size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" aria-label="Edit" title="Edit" disabled={busy} onClick={() => setEditing(true)}>
                 <IconPencil />
               </Button>
             </>
           )}
-          <CodeBlockCopyButton value={text} className="text-muted-foreground" title="Copy" />
+          <CodeBlockCopyButton value={text} size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" title="Copy" />
         </div>
       )}
     </Message>

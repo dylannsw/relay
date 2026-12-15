@@ -22,6 +22,25 @@ export function listDate(ms: number): string {
   return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
+/**
+ * How long ago a day was, by calendar day: Yesterday, 3 days ago, 2 weeks ago, 5 months ago,
+ * 2 years ago. Null for today, which the caller shows its own way.
+ */
+export function daysAgo(ms: number): string | null {
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const then = start(new Date(ms));
+  const now = start(new Date());
+  const days = Math.round((now.getTime() - then.getTime()) / 86_400_000);
+  if (days <= 0) return null;
+  if (days === 1) return "Yesterday";
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"} ago`;
+  if (days < 7) return unit(days, "day");
+  if (days < 30) return unit(Math.floor(days / 7), "week");
+  const months = (now.getFullYear() - then.getFullYear()) * 12 + now.getMonth() - then.getMonth() - (now.getDate() < then.getDate() ? 1 : 0);
+  if (months < 12) return unit(Math.max(months, 1), "month");
+  return unit(Math.floor(months / 12), "year");
+}
+
 export function fullDate(ms: number): string {
   return new Date(ms).toLocaleString(undefined, {
     weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",

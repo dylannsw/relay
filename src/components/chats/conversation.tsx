@@ -57,7 +57,8 @@ import {
 import { cn } from "@/lib/utils";
 import { quick, smooth } from "@/lib/motion";
 import { api, errorText } from "@/api";
-import { clockTime, relativeTime } from "@/format";
+import { clockTime, daysAgo, relativeTime } from "@/format";
+import { ShrinkWrap } from "@/components/shrink-wrap";
 import { Button } from "@/components/ui/button";
 import { JumpToLatest } from "@/components/jump-to-latest";
 import {
@@ -170,14 +171,7 @@ function canEdit(c: TgChat, m: Shown): boolean {
 const canDelete = (c: TgChat, m: Shown) => !m.pending && (m.outgoing || c.kind === "user" || c.kind === "bot" || c.kind === "saved");
 
 function dayLabel(ms: number): string {
-  const d = new Date(ms);
-  const now = new Date();
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((start(now) - start(d)) / 86_400_000);
-  if (days === 0) return "Today";
-  if (days === 1) return "Yesterday";
-  if (days < 7) return d.toLocaleDateString(undefined, { weekday: "long" });
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  return daysAgo(ms) ?? "Today";
 }
 
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
@@ -1655,9 +1649,9 @@ function Bubble(props: {
               </div>
             )}
             {hasText ? (
-              <div data-msg-text className="cursor-text whitespace-pre-wrap select-text">
+              <ShrinkWrap watch={m.text} data-msg-text className="cursor-text whitespace-pre-wrap select-text">
                 <MessageText text={m.text} entities={m.entities} />
-              </div>
+              </ShrinkWrap>
             ) : null}
           </div>
           {m.reactions.length > 0 && <CornerReactions list={m.reactions} out={out} onReact={props.onReact} disabled={!!m.pending} />}
