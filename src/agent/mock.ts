@@ -251,8 +251,68 @@ function previewSample(): AgentItem[] {
     item(s, { kind: "user", text: "And an icon for unread mail?" }),
     item(s, { kind: "text", streaming: false, text: `An envelope with a red dot:\n\n${fence("svg", PREVIEW_ICON)}` }),
     item(s, { kind: "turnEnd", outcome: "completed", costUsd: 0.02, durationMs: 6_000, detail: null }),
+    // A visual made in the Claude app: its show_widget call, drawn in place.
+    item(s, { kind: "user", text: "Draw how mail reaches the inbox, and mock up the inbox." }),
+    item(s, { kind: "tool", name: "mcp__visualize__read_me", input: { modules: ["diagram", "mockup"] }, summary: "", output: "(guidelines)", isError: false, approval: null }),
+    item(s, { kind: "text", streaming: false, text: "Two visuals follow: the flow, then the inbox." }),
+    item(s, { kind: "tool", name: "mcp__visualize__show_widget", input: { title: "relay_account_flow_svg", widget_code: VISUAL_SVG }, summary: "", output: "Added to the conversation.", isError: false, approval: null }),
+    item(s, { kind: "tool", name: "mcp__visualize__show_widget", input: { title: "relay_inbox_mockup", widget_code: VISUAL_MOCKUP }, summary: "", output: "Added to the conversation.", isError: false, approval: null }),
+    item(s, { kind: "tool", name: "mcp__visualize__show_widget", input: { title: "relay_send_flow_mermaid", widget_code: VISUAL_MERMAID }, summary: "", output: "Added to the conversation.", isError: false, approval: null }),
+    item(s, { kind: "text", streaming: false, text: "All three are drawn above." }),
+    item(s, { kind: "turnEnd", outcome: "completed", costUsd: 0.05, durationMs: 21_000, detail: null }),
   ];
 }
+
+const VISUAL_SVG = `<svg width="100%" viewBox="0 0 680 260" role="img"><title>How mail reaches the Relay inbox</title><desc>Gmail and Microsoft feed sync, which feeds the inbox.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<g class="c-coral"><rect x="40" y="50" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="125" y="70" text-anchor="middle" dominant-baseline="central">Gmail</text><text class="ts" x="125" y="90" text-anchor="middle" dominant-baseline="central">Google API</text></g>
+<g class="c-blue"><rect x="40" y="150" width="170" height="56" rx="8" stroke-width="0.5"/><text class="th" x="125" y="170" text-anchor="middle" dominant-baseline="central">Microsoft</text><text class="ts" x="125" y="190" text-anchor="middle" dominant-baseline="central">School and work</text></g>
+<g class="c-purple"><rect x="280" y="100" width="150" height="56" rx="8" stroke-width="0.5"/><text class="th" x="355" y="120" text-anchor="middle" dominant-baseline="central">Relay sync</text><text class="ts" x="355" y="140" text-anchor="middle" dominant-baseline="central">Tauri backend</text></g>
+<g class="c-teal"><rect x="500" y="100" width="140" height="56" rx="8" stroke-width="0.5"/><text class="th" x="570" y="120" text-anchor="middle" dominant-baseline="central">Unified inbox</text><text class="ts" x="570" y="140" text-anchor="middle" dominant-baseline="central">React UI</text></g>
+<path d="M210 78 L245 78 L245 118 L278 118" class="arr" fill="none" marker-end="url(#arrow)"/>
+<path d="M210 178 L245 178 L245 138 L278 138" class="arr" fill="none" marker-end="url(#arrow)"/>
+<line x1="430" y1="128" x2="498" y2="128" class="arr" marker-end="url(#arrow)"/>
+</svg>`;
+
+const VISUAL_MERMAID = `<div id="mm"></div>
+<script type="module">
+import mermaid from 'https://esm.sh/mermaid@11/dist/mermaid.esm.min.mjs';
+const dark = document.documentElement.dataset.mode === 'dark';
+mermaid.initialize({ startOnLoad: false, theme: 'base', themeVariables: { darkMode: dark, fontSize: '13px', lineColor: dark ? '#9a9a9a' : '#727272', textColor: dark ? '#c0c0c0' : '#3d3d3d' } });
+const { svg } = await mermaid.render('mm-svg', \`flowchart LR
+  A[Open message] --> B{Needs reply?}
+  B -->|Yes| C[Draft reply]
+  B -->|No| D[Archive]
+  C --> E[Send]\`);
+document.getElementById('mm').innerHTML = svg;
+</script>`;
+
+const VISUAL_MOCKUP = `<h2 class="sr-only">Inbox mockup</h2>
+<div style="background: var(--bg-neutral); border-radius: 12px; padding: 16px;">
+  <div style="background: var(--surface-2); border: 0.5px solid var(--border); border-radius: 12px; overflow: hidden;">
+    <div style="display:flex; align-items:center; gap:8px; padding: 12px 16px; border-bottom: 0.5px solid var(--border);">
+      <i class="ti ti-inbox" style="font-size:18px" aria-hidden="true"></i>
+      <span style="font-weight:500; font-size:15px;">Inbox</span>
+      <span style="margin-left:auto; font-size:12px; padding:2px 8px; border-radius:var(--radius); background:var(--bg-accent); color:var(--text-accent);">2 unread</span>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:4px; padding:8px;">
+      <div style="display:flex; gap:12px; align-items:center; padding:10px 12px; border-radius:10px; background:var(--fill-ghost-selected);">
+        <div style="width:32px;height:32px;border-radius:50%;background:var(--bg-accent);color:var(--text-accent);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;">MR</div>
+        <div style="flex:1;min-width:0;"><div style="font-size:14px;font-weight:500;">Maya Rodriguez</div><div style="font-size:13px;color:var(--text-secondary);">Design review moved to Thursday</div></div>
+        <span style="font-size:12px;color:var(--text-muted);">9:41</span>
+      </div>
+      <div style="display:flex; gap:12px; align-items:center; padding:10px 12px; border-radius:10px;">
+        <div style="width:32px;height:32px;border-radius:50%;background:var(--bg-success);color:var(--text-success);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;">CS</div>
+        <div style="flex:1;min-width:0;"><div style="font-size:14px;font-weight:500;">Course staff</div><div style="font-size:13px;color:var(--text-secondary);">Assignment 4 grades are posted</div></div>
+        <span style="font-size:12px;color:var(--text-muted);">Yesterday</span>
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; padding:12px 16px; border-top:0.5px solid var(--border);">
+      <button><i class="ti ti-arrow-back-up" aria-hidden="true"></i> Reply</button>
+      <button><i class="ti ti-archive" aria-hidden="true"></i> Archive</button>
+    </div>
+  </div>
+</div>`;
 
 /** The Claude app's "Allow bypass permissions mode", off as it starts. */
 let bypassAllowed = false;

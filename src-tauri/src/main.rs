@@ -111,6 +111,7 @@ fn main() {
             commands::list_sender_groups,
             commands::get_message,
             commands::download_attachment,
+            commands::save_to_downloads,
             commands::set_read,
             commands::set_starred,
             commands::move_message,

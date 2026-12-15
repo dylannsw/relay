@@ -68,6 +68,8 @@ export const api = {
   getMessage: (id: string) => call<MessageDetail>("get_message", { id }),
   downloadAttachment: (messageId: string, attachmentId: string) =>
     call<string>("download_attachment", { messageId, attachmentId }),
+  /** Saves bytes made here (a visual's HTML or PNG) to Downloads and shows the file; the saved path. */
+  saveToDownloads: (name: string, bytes: Uint8Array) => call<string>("save_to_downloads", { name, bytes: Array.from(bytes) }),
 
   setRead: (id: string, read: boolean) => call<void>("set_read", { id, read }),
   setStarred: (id: string, starred: boolean) => call<void>("set_starred", { id, starred }),

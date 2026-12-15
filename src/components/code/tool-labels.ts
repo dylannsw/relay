@@ -266,6 +266,8 @@ function commandLabel(input: Record<string, unknown>): Label {
 /** The Claude app's words for this step, or null for a tool it doesn't word specially. */
 export function appLabel(item: AgentToolItem): Label | null {
   if (item.name === "ToolSearch") return label("Loading tools", "Loaded tools", "Couldn’t load tools");
+  // The Claude app's visuals read their style guide first.
+  if (item.name === "mcp__visualize__read_me") return label("Reading visual guidelines", "Read visual guidelines", "Couldn’t read visual guidelines");
   if (item.name === "Bash" || item.name === "PowerShell") return commandLabel(item.input ?? {});
   if (!item.name.startsWith("mcp__")) return null;
   const actions = batchActions(item);

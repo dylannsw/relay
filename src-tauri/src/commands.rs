@@ -301,6 +301,20 @@ pub async fn get_message(state: St<'_>, id: String) -> Result<MessageDetail> {
     ensure_body(&state, &id).await
 }
 
+/// Saves bytes made in the page (a visual's HTML or PNG) to Downloads under `name`, made unique,
+/// and shows it in File Explorer; the saved path.
+#[tauri::command]
+pub async fn save_to_downloads(app: AppHandle, name: String, bytes: Vec<u8>) -> Result<String> {
+    let dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| msg(format!("Couldn't find your Downloads folder: {e}")))?;
+    let path = unique_path(dir, &name);
+    std::fs::write(&path, bytes)?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub async fn download_attachment(
     app: AppHandle,

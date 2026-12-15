@@ -58,6 +58,7 @@ import type { AgentAnswer, AgentItem, AgentQuestion, AgentToolItem, ChangedFile 
 import { FileIcon } from "./file-icon";
 import { CodeSection, DiffStat, FileDiff, diffStat, langOf, rowsFromPatch, rowsFromStrings, type DiffRow } from "./code-view";
 import { Markdown } from "./markdown";
+import { Visual, isVisual } from "./visual";
 import { actionLabel, appLabel, batchActions, shortName, summarize, type Segment } from "./tool-labels";
 
 const TOOL_ICONS: Record<string, Icon> = {
@@ -109,9 +110,9 @@ const toolName = (name: string) => {
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
-/** Tool calls that show on their own, never folded into a group: they ask you something. */
+/** Tool calls that show on their own, never folded into a group: they ask you something, or draw a visual. */
 const standsAlone = (it: AgentToolItem) =>
-  it.name === "AskUserQuestion" || it.name === "ExitPlanMode" || it.approval?.state === "pending";
+  it.name === "AskUserQuestion" || it.name === "ExitPlanMode" || it.approval?.state === "pending" || isVisual(it);
 
 /**
  * Claude's task list tools: drawn as the task box (TaskBox), never as lines. The last two are the
@@ -222,7 +223,10 @@ function foldWork(list: Entry[], running: boolean): Entry[] {
     // With no reply, the work runs up to the turn's end.
     const end = reply >= 0 ? reply : turn.findIndex((e) => e.kind === "changes" || e.kind === "followUp" || (e.kind === "item" && e.item.kind === "turnEnd"));
     const work = turn.slice(0, end < 0 ? turn.length : end);
-    if (finished && work.length > 1) out.push({ kind: "work", id: `work-${entryId(work[0])}`, entries: work, ms: turnTime(turn, start) }, ...turn.slice(work.length));
+    // Visuals are what the turn made, not how: they stay out of the fold, under it, as in the Claude app.
+    const visuals = work.filter((e) => e.kind === "item" && isVisual(e.item));
+    const steps = work.filter((e) => !visuals.includes(e));
+    if (finished && steps.length > 1) out.push({ kind: "work", id: `work-${entryId(steps[0])}`, entries: steps, ms: turnTime(turn, start) }, ...visuals, ...turn.slice(work.length));
     else out.push(...turn);
     turn = [];
   };
@@ -1328,6 +1332,12 @@ export function ItemView({ item, running }: { item: AgentItem; running: boolean 
       if (item.approval?.state === "pending") return null;
       if (item.name === "AskUserQuestion") return <AnsweredQuestions item={item} questions={questionsOf(item)} />;
       if (item.name === "ExitPlanMode") return <PlanLine item={item} />;
+      if (isVisual(item))
+        return (
+          <Line>
+            <Visual item={item} />
+          </Line>
+        );
       return (
         <Line className="relative">
           <ToolLine item={item} running={running} />

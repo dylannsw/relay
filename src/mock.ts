@@ -725,6 +725,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return delay(undefined, 30) as Promise<T>;
     case "download_attachment":
       return delay("C:\\Users\\you\\Downloads\\invoice-1042.pdf") as Promise<T>;
+    case "save_to_downloads":
+      return delay(`C:\\Users\\you\\Downloads\\${args.name}`) as Promise<T>;
     case "sync_now":
       return delay(accounts.map((a) => ({ accountId: a.id, newMessages: 0, changed: false, error: null })), 600) as Promise<T>;
     case "list_calendars":
