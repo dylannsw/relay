@@ -270,6 +270,9 @@ export async function renameSession(sessionId: string, title: string) {
   }
 }
 
+/** Brought in from the Claude app, the CLI or Codex (they set `origin`). It can't be archived, only deleted from Relay. */
+export const isImported = (s: AgentSession) => s.fromClaude || s.origin != null;
+
 /**
  * Takes a session out of Relay's list. Archived, Claude Code's saved conversation stays (the Claude
  * app still has it); deleted `forever`, that conversation goes too.
