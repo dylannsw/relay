@@ -4,6 +4,7 @@
 mod agent;
 mod bookmark_handoff;
 mod bookmarks;
+mod browser;
 mod calendar;
 mod calendar_edit;
 mod clipboard;
@@ -90,10 +91,27 @@ fn main() {
             app.manage(agent);
             tasks::spawn_watcher(app.handle().clone(), state.clone());
             bookmarks::spawn_watcher(app.handle().clone(), state);
+            browser::spawn_sleeper(app.handle().clone());
+            browser::spawn_scroll_watch(app.handle().clone());
+            if let Some(window) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                window.on_window_event(move |e| {
+                    if let tauri::WindowEvent::Moved(_) = e {
+                        browser::window_moved(&handle);
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             bookmark_handoff::take_bookmark_handoffs,
+            browser::browser_open,
+            browser::browser_navigate,
+            browser::browser_command,
+            browser::browser_activate,
+            browser::browser_close,
+            browser::browser_layout,
+            browser::browser_top_color,
             taskbar::set_taskbar_icon,
             dictation::dictation_start,
             dictation::dictation_stop,

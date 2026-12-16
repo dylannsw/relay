@@ -1,0 +1,27 @@
+import { IconArrowLeft, IconArrowRight, IconRefresh, IconX } from "@tabler/icons-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { stripButton } from "@/components/title-bar";
+import { command, pageInFront, useBrowser } from "@/browser/store";
+
+/**
+ * Back, forward and reload (stop while loading), beside the sidebar button in the window strip.
+ * Shown only while a page is in front; the address is the bar in the middle of the strip.
+ */
+export function BrowserNav({ className }: { className?: string }) {
+  const page = pageInFront(useBrowser());
+  if (!page) return null;
+  return (
+    <div className={cn("flex items-center gap-1.5", className)}>
+      <Button variant="ghost" size="icon-sm" tabIndex={-1} data-strip-button="" className={stripButton()} aria-label="Back" disabled={!page.canGoBack} onClick={() => command("back")}>
+        <IconArrowLeft className="size-4.5" stroke={2.25} />
+      </Button>
+      <Button variant="ghost" size="icon-sm" tabIndex={-1} data-strip-button="" className={stripButton()} aria-label="Forward" disabled={!page.canGoForward} onClick={() => command("forward")}>
+        <IconArrowRight className="size-4.5" stroke={2.25} />
+      </Button>
+      <Button variant="ghost" size="icon-sm" tabIndex={-1} data-strip-button="" className={stripButton()} aria-label={page.loading ? "Stop" : "Reload"} onClick={() => command(page.loading ? "stop" : "reload")}>
+        {page.loading ? <IconX className="size-4.5" stroke={2.25} /> : <IconRefresh className="size-4.5" stroke={2.25} />}
+      </Button>
+    </div>
+  );
+}

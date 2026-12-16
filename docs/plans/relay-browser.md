@@ -1,18 +1,24 @@
 # Plan: Browsing inside Relay
 
-Status: planned 2026-12-17, nothing built. Next: Stage 0 test.
+Status: Stage 1 started 2026-12-17 (Stage 0 folded in: the checks run on the real tab code). Google sign-in passed. Next: rest of Stage 1.
 
 ## Progress log
 
 | Date | Done |
 | --- | --- |
+| 2026-12-17 | Site-coloured top bar, after the user's Zen theme (zia-urlbar.uc.js): the most common colour of the page's top 24px, read from first paint (DOMContentLoaded), on load, while scrolling (scroll position asked over DevTools every 50ms, nothing put in the page) and every 3s; colours remembered per site (200, localStorage); tab switches snap, other changes fade 0.15s; Zen's ink rules and hairline. Readings are full-viewport DevTools screenshots, never clipped (a clipped capture resizes the page). Both webviews run with `--force-color-profile=srgb` so the bar matches the page on wide-gamut screens. Ctrl+K from a page opens the bar. |
 | 2026-12-17 | Plan written. Engine chosen (WebView2), DRM ruled out, Stage 0 checks agreed. |
+| 2026-12-17 | One bar: the command bar is also the address bar, as Zen's floating bar (zen.urlbar.behavior float). Docked pill shows "site / title"; click, Ctrl+L or Ctrl+K on a page opens it with the URL selected (Enter navigates that tab); Ctrl+T opens it for a new tab; Ctrl+L closes it again; typed text kept 5 s. Back/forward/reload sit beside the sidebar button, only on a page. Page goes blank behind the bar (blurred snapshot: later). |
+| 2026-12-17 | Tabs moved into the sidebar, Zen-style (layout only; Relay's own styling): Relay's screens on top with Mail folded into one item (Clean Up, groups, accounts inside), Chats top level, an engraved divider, then New Tab and a row per tab. The Browser page keeps only the toolbar. Pinned tabs and tab folders: later. |
+| 2026-12-17 | Tabs drawn behind Relay's webview at first: each tab now sits in its own child window (`RelayBrowserTab`) raised to the top when shown. Google sign-in works in a tab (user-checked). |
+| 2026-12-17 | Stage 1 core built (not committed): `src-tauri/src/browser.rs` (bare controllers, own environment in `<data dir>/browser`, user-clicked pop-ups only, opener kept, Relay shortcuts forwarded, background tabs on low memory and suspended after 5 min), `src/browser/store.ts`, `src/components/browser/browser-page.tsx`, Browser sidebar item. Menus over pages: option (a), the tab hides while a menu, dialog or the command bar is open. |
 
 ### Where to pick up
 
-Start Stage 0. Run `git status --short --branch` first and leave unrelated working-tree changes alone
-(other work may be uncommitted on `main`). Stage 0 is throwaway: build it on its own branch, write
-the findings into this file, then delete the code.
+Google sign-in passed. Remaining Stage 0 checks (shortcuts with page focus, speed, 10-tab memory)
+can run whenever. Rest of Stage 1: CSP, command caller check and capability narrowing with a test; links
+from Relay opening in a tab plus the setting; save tab as bookmark; closing long-asleep tabs; sleep
+times in Settings. Run `git status --short --branch` first and leave unrelated changes alone.
 
 ## Goal
 
@@ -153,4 +159,10 @@ engine with no extensions).
 
 ## Findings
 
-(Stage 0 results go here.)
+- **Google sign-in: works** (2026-12-17, google.com in a tab, no user-agent changes). Go.
+- **Stacking:** a controller made straight in Relay's window lands beneath Relay's own webview
+  (`WRY_WEBVIEW`). Fixed by hosting each tab in its own child window, raised with
+  `SetWindowPos(HWND_TOP)` whenever it's placed.
+- **Menus over pages:** option (a), hiding the tab while a menu, dialog or the command bar is open.
+  Not yet judged in use.
+- Not yet measured: speed (Speedometer, heavy sites), shortcuts with page focus, 10-tab memory.

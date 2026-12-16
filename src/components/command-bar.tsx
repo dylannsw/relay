@@ -27,7 +27,7 @@ import {
   IconStar,
   IconSun,
   IconX,
-  type TablerIcon, IconTerminal2 } from "@tabler/icons-react";
+  type TablerIcon, IconTerminal2, IconWorld } from "@tabler/icons-react";
 import { CalendarIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -53,6 +53,7 @@ import { captureClipboard } from "@/bookmarks/capture";
 import { useBookmarks } from "@/bookmarks/store";
 import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
+import { barClosed, browserState, go, keepTyped, keptTyped, pageInFront, toUrl, useBrowser } from "@/browser/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
 import { ChatAvatar } from "@/components/chats/chat-avatar";
@@ -84,6 +85,19 @@ interface Props {
   onFilter: (f: Filter) => void;
   /** A task was added from the bar: send the window-wide glow out from `origin` (the bar's middle). */
   onTaskAdded: (origin?: DOMRect) => void;
+  /** The Browser page is in front: the bar is its address bar too. */
+  browsing: boolean;
+}
+
+/** "github.com / Title" for the docked bar, as Zen shows a page: the site, then what it calls itself. */
+function pageLabel(url: string, title: string): { host: string; title: string } {
+  let host = url;
+  try {
+    host = new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    // not a URL yet (a page still starting): show it as is
+  }
+  return { host, title: title && title !== url ? title : "" };
 }
 
 interface Entry {
@@ -290,6 +304,15 @@ export function CommandBar(p: Props) {
   const { toggleSidebar } = useSidebar();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<MessageSummary[]>([]);
+  const browser = useBrowser();
+  /** The web page in front, when the Browser page is showing one. */
+  const page = p.browsing ? pageInFront(browser) : undefined;
+  /** Where a web address typed in the bar goes: the page in front, or a new tab. Fixed as the bar opens. */
+  const [webTarget, setWebTarget] = useState<"current" | "new">("new");
+  /** A web row was chosen: closing doesn't keep the text or go back from the new tab page. */
+  const wentWeb = useRef(false);
+  const wasOpen = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
   const t = useTasks();
   /** Search mode finds mail and commands; task mode (Tab) adds a task. The input text is the task's name there. */
@@ -316,9 +339,23 @@ export function CommandBar(p: Props) {
   useLayoutEffect(() => {
     if (!p.open) {
       bodyHeight.current = -1;
+      if (wasOpen.current) {
+        wasOpen.current = false;
+        // Typed for the web and not used: kept a few seconds, in case the bar opens again.
+        if (p.browsing && mode === "search" && !wentWeb.current && query !== page?.url) keepTyped(query);
+        barClosed(wentWeb.current);
+      }
       return;
     }
-    setQuery(mode === "search" ? p.search : "");
+    wasOpen.current = true;
+    wentWeb.current = false;
+    const target = browserState().barTarget === "new" || !page ? "new" : "current";
+    setWebTarget(target);
+    // On a page the bar starts with its whole address, selected; a new tab starts with what you'd
+    // just typed (within a few seconds) or nothing.
+    const start = !p.browsing ? p.search : target === "current" ? page!.url : keptTyped();
+    setQuery(mode === "search" ? start : "");
+    if (p.browsing) requestAnimationFrame(() => inputRef.current?.select());
     setChosen(undefined);
     setStatus(lastTask.status);
     setSwaps(0);
@@ -554,7 +591,8 @@ export function CommandBar(p: Props) {
   const onKeyDown = (e: React.KeyboardEvent) => {
     const modified = e.ctrlKey || e.metaKey || e.altKey;
     const action = modified ? matchShortcut(e.nativeEvent, "list") : null;
-    if (action === "commandBar") {
+    if (action === "commandBar" || (p.browsing && e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "l")) {
+      // Ctrl+K, or Ctrl+L on the Browser page (as in Zen), closes the bar again.
       e.preventDefault();
       close();
     } else if (action === "addTask") {
@@ -625,20 +663,69 @@ export function CommandBar(p: Props) {
     </CommandItem>
   );
 
+  const placeholder = p.browsing ? "Search or enter address…" : "Search mail, chats or type a command…";
+
+  /**
+   * The web row: open what's typed (an address as is, anything else as a Google search), in the page
+   * in front or a new tab. First on the Browser page; elsewhere after the mail search, opening a tab.
+   */
+  const webUrl = q && !commandsOnly ? toUrl(q) : "";
+  const isSearch = webUrl.startsWith("https://www.google.com/search?");
+  const webRow = webUrl && (
+    <CommandGroup heading="Web">
+      <CommandItem
+        value="web"
+        onSelect={run(() => {
+          wentWeb.current = true;
+          go(q, webTarget);
+          if (!p.browsing) p.onNavigate({ kind: "browser" });
+        })}
+        className={ROW}
+      >
+        <Tile>{isSearch ? <IconSearch /> : <IconWorld />}</Tile>
+        <span data-label className="truncate">
+          {isSearch ? <>Search Google for “<span className="font-medium">{q}</span>”</> : <>Open <span className="font-medium">{q}</span></>}
+        </span>
+        {webTarget === "new" && <span className="cb-muted shrink-0 text-sm">New tab</span>}
+        <CommandShortcut className="tracking-normal">
+          <Kbd>Enter</Kbd>
+        </CommandShortcut>
+      </CommandItem>
+    </CommandGroup>
+  );
+
+  const docked = page && pageLabel(page.url, page.title);
+
   return (
     <>
-      {/* The trigger, centred in the window strip, showing the applied search when there is one. */}
+      {/* The trigger, centred in the window strip: the page in front ("site / title", as Zen docks it),
+          or the applied search when there is one. */}
       <div className="relative w-full">
         <button
           type="button"
           onClick={() => p.onOpenChange(true)}
+          data-strip-pill=""
           className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none hover:border-border-strong focus-visible:border-field-focus"
         >
-          <IconSearch className="size-4 shrink-0" />
-          <span className="flex-1 truncate text-left">
-            {p.search ? <span className="text-foreground">{p.search}</span> : "Search…"}
-          </span>
-          {!p.search && <ShortcutKbd id="commandBar" />}
+          {docked ? (
+            <>
+              {page.favicon ? <img src={page.favicon} alt="" className="size-4 shrink-0 rounded-[3px]" /> : <IconWorld className="size-4 shrink-0" />}
+              <span className="min-w-0 flex-1 truncate text-center">
+                <span className="text-foreground">{docked.host}</span>
+                {docked.title && <> / {docked.title}</>}
+              </span>
+              {/* Balances the icon, so the text sits in the middle of the whole bar. */}
+              <span aria-hidden className="size-4 shrink-0" />
+            </>
+          ) : (
+            <>
+              <IconSearch className="size-4 shrink-0" />
+              <span className="flex-1 truncate text-left">
+                {p.search ? <span className="text-foreground">{p.search}</span> : p.browsing ? "Search or enter address…" : "Search…"}
+              </span>
+              {!p.search && <ShortcutKbd id="commandBar" />}
+            </>
+          )}
         </button>
         {p.search && (
           // (The wrapper holds the position, so the button's own press nudge doesn't fight the centring.)
@@ -745,13 +832,14 @@ export function CommandBar(p: Props) {
           >
             {field(
               <CommandPrimitive.Input
+                ref={inputRef}
                 autoFocus
                 value={query}
                 onValueChange={setQuery}
-                placeholder="Search mail, chats or type a command…"
+                placeholder={placeholder}
                 className={INPUT}
               />,
-              "Search mail, chats or type a command…",
+              placeholder,
             )}
 
             <div className="cb-body overflow-hidden">
@@ -762,6 +850,8 @@ export function CommandBar(p: Props) {
               style={{ maxHeight: "min(25rem, 52svh)", scrollPaddingBlock: "8px 24px" }}
             >
               <CommandEmpty className="cb-muted py-10">Nothing matches “{q}”.</CommandEmpty>
+
+              {p.browsing && webRow}
 
               {q && !commandsOnly && p.canFilterMail && (
                 <CommandGroup heading="Search">
@@ -778,6 +868,8 @@ export function CommandBar(p: Props) {
                   </CommandItem>
                 </CommandGroup>
               )}
+
+              {!p.browsing && webRow}
 
               {!commandsOnly && isWebUrl(q) && (
                 <CommandGroup heading="Bookmark">

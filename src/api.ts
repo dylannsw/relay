@@ -34,6 +34,19 @@ import type {
   SeriesInfo,
 } from "./types";
 
+export interface BrowserTabInfo {
+  id: number;
+  url: string;
+  title: string;
+  favicon: string | null;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
+
+/** A Relay shortcut pressed while a page had focus. */
+export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask";
+
 /** True inside the Tauri window; false when the UI runs in a plain browser (`npm run dev`). */
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -203,6 +216,28 @@ export const api = {
   },
   onBookmarksChanged: (cb: () => void): Promise<() => void> =>
     preview ? mocks().then((m) => m.mockVaultEvents("bookmarks-changed", cb)) : listen("bookmarks-changed", () => cb()),
+
+  /** Browser tabs: WebView2 pages placed over the Browser page (see src-tauri/src/browser.rs). */
+  browser: {
+    open: (url: string, active: boolean) => invoke<number>("browser_open", { url, active }),
+    navigate: (id: number, url: string) => invoke<void>("browser_navigate", { id, url }),
+    command: (id: number, action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_command", { id, action }),
+    activate: (id: number, focus: boolean) => invoke<void>("browser_activate", { id, focus }),
+    close: (id: number) => invoke<void>("browser_close", { id }),
+    /** Physical pixels of the window's client area, or null to hide the tab. */
+    /** The most common colour along the top of a tab's visible page, or null. */
+    topColor: (id: number) =>
+      invoke<{ rgb: [number, number, number]; share: number } | null>("browser_top_color", { id }),
+    layout: (bounds: { x: number; y: number; width: number; height: number } | null) => invoke<void>("browser_layout", { bounds }),
+    onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
+    onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
+    onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
+    onKey: (cb: (action: BrowserKey) => void) => listen<BrowserKey>("browser-key", (e) => cb(e.payload)),
+    /** A tab's page has first painted (DOMContentLoaded). */
+    onPainted: (cb: (id: number) => void) => listen<number>("browser-painted", (e) => cb(e.payload)),
+    /** The visible tab's page has scrolled (checked every 50ms). */
+    onScrolled: (cb: (id: number) => void) => listen<number>("browser-scrolled", (e) => cb(e.payload)),
+  },
 
   openExternal: (url: string) =>
     isTauri ? openUrl(url) : Promise.resolve(void window.open(url, "_blank", "noopener")),

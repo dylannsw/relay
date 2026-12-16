@@ -1827,3 +1827,32 @@
   border-radius: 16px;
   border-color: color-mix(in srgb, var(--primary) 90%, transparent);
 }
+
+/* The window strip in a web page's colour (title-bar.tsx WindowStrip, browser/site-color.ts), as the
+   user's Zen theme does it: the bar takes the site's top colour and its buttons, window buttons and the
+   docked address take an ink that reads on it. A new colour fades in over 0.15s. */
+[data-site-tint] {
+  background-color: var(--site-bg);
+  color: var(--site-ink);
+  box-shadow: inset 0 -1px 0 var(--site-line) !important;
+  transition: background-color 0.15s ease;
+}
+/* (Not the window buttons while hovered: they keep their own amber, green and red.) */
+[data-site-tint] :is([data-strip-button], [data-strip-ink]:not(:hover)) {
+  color: var(--site-ink);
+}
+[data-site-tint] [data-strip-button]:hover:not(:disabled) {
+  color: var(--site-ink);
+  background-color: color-mix(in oklab, var(--site-ink) 14%, transparent);
+}
+[data-site-tint] [data-strip-pill] {
+  border-color: transparent;
+  background-color: color-mix(in oklab, var(--site-ink) 10%, transparent);
+  color: color-mix(in oklab, var(--site-ink) 75%, transparent);
+}
+[data-site-tint] [data-strip-pill]:hover {
+  background-color: color-mix(in oklab, var(--site-ink) 15%, transparent);
+}
+[data-site-tint] [data-strip-pill] .text-foreground {
+  color: var(--site-ink);
+}
