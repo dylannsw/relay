@@ -24,9 +24,8 @@ import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
-import { browserState, closeTab, focusAddress, newTab, step as stepBrowserTab, useBrowser } from "@/browser/store";
+import { browserState, closeTab, focusAddress, newTab, step as stepBrowserTab, useBrowserSelect } from "@/browser/store";
 import { BrowserNav } from "@/components/browser/browser-nav";
-import { tintStyle, useSiteColor } from "@/browser/site-color";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
 
@@ -650,9 +649,7 @@ export default function App() {
   };
 
   // The browser asks for the bar (Ctrl+T, Ctrl+L, New Tab): a new tab shows the Browser page first.
-  const { barSeq } = useBrowser();
-  // The strip takes on the colour of the web page in front; Relay's own pages keep the theme's.
-  const site = useSiteColor(view.kind === "browser");
+  const barSeq = useBrowserSelect((s) => s.barSeq);
   const lastBarSeq = useRef(barSeq);
   useEffect(() => {
     if (barSeq === lastBarSeq.current) return;
@@ -913,7 +910,7 @@ export default function App() {
         >
           <WindowStrip
             left={view.kind === "browser" && <BrowserNav />}
-            tint={site.color && tintStyle(site.color, site.snap)}
+            browsing={view.kind === "browser"}
             center={
               <CommandBar
                 open={commandOpen}

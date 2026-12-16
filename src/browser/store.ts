@@ -140,7 +140,9 @@ function start() {
   if (started || !("__TAURI_INTERNALS__" in window)) return;
   started = true;
   void api.browser.onTab((info) => {
-    if (!state.tabs.some((t) => t.id === info.id)) return;
+    const was = state.tabs.find((t) => t.id === info.id);
+    // (WebView2 often reports the same state twice: nothing to redraw then.)
+    if (!was || sameTab(was, info)) return;
     set({ tabs: state.tabs.map((t) => (t.id === info.id ? info : t)) });
   });
   void api.browser.onOpened(({ id, opener }) => {
@@ -154,11 +156,26 @@ function start() {
   void api.browser.onKey(onKey);
 }
 
+const sameTab = (a: BrowserTabInfo, b: BrowserTabInfo) =>
+  a.url === b.url && a.title === b.title && a.favicon === b.favicon && a.loading === b.loading &&
+  a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward;
+
 function subscribe(l: () => void) {
   start();
   listeners.add(l);
   return () => listeners.delete(l);
 }
 
+/** All of the browser's state: redraws on any change. */
 export const useBrowser = () => useSyncExternalStore(subscribe, () => state);
+
+/**
+ * One part of the browser's state: redraws only when it changes. `select` returns a plain value or
+ * something already in the state (a tab), never a new object.
+ */
+export const useBrowserSelect = <T,>(select: (s: BrowserState) => T): T =>
+  useSyncExternalStore(subscribe, () => select(state));
+
+/** The tab in front on the Browser page (`browsing`), or undefined. */
+export const usePageInFront = (browsing = true) => useBrowserSelect((s) => (browsing ? pageInFront(s) : undefined));
 export const browserState = () => state;

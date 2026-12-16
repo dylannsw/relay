@@ -1,4 +1,5 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { tintStyle, useSiteColor } from "@/browser/site-color";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IconArrowBarToDown, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
@@ -35,13 +36,18 @@ export function SidebarBrand() {
  * title's left edge, the close icon with the right edge of the header's last button (Compose).
  * Their 28px tiles overhang the 18px icons by 5px, hence 11px of padding.
  */
-export function WindowStrip({ center, left, tint }: {
+export function WindowStrip({ center, left, browsing = false }: {
   center?: ReactNode;
-  /** A web page's colour (browser/site-color.ts): the strip takes it on, with ink that reads on it. */
-  tint?: CSSProperties | null;
+  /**
+   * The Browser page is in front: the strip takes on the colour of the web page showing, with ink that
+   * reads on it (browser/site-color.ts). Kept in here so a colour change redraws only the strip.
+   */
+  browsing?: boolean;
   /** Beside the sidebar button: back, forward and reload while a web page is in front. */
   left?: ReactNode;
 }) {
+  const site = useSiteColor(browsing);
+  const tint = useMemo(() => site.color && tintStyle(site.color, site.snap), [site.color, site.snap]);
   return (
     <div
       data-tauri-drag-region

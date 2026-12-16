@@ -117,21 +117,22 @@ pub async fn browser_top_color(app: AppHandle, id: u32) -> Result<Option<TopColo
 /// within the bucket (Zen's `commonColor`), so anti-aliasing and noise don't pull it off the page's
 /// real colour, and its share. Every other pixel across is plenty.
 pub(crate) fn common_color(picture: &[u8], rows: u32) -> Option<TopColor> {
-    let img = image::load_from_memory(picture).ok()?.to_rgb8();
-    let mut buckets: std::collections::HashMap<u32, (u32, u32, u32, u32)> = std::collections::HashMap::new();
+    let img = image::load_from_memory(picture).ok()?.into_rgb8();
+    // One slot per 15-bit colour: count and channel sums.
+    let mut buckets = vec![[0u32; 4]; 1 << 15];
+    let mut total = 0u32;
     for y in 0..rows.min(img.height()) {
         for x in (0..img.width()).step_by(2) {
             let [r, g, b] = img.get_pixel(x, y).0;
-            let key = ((r as u32 >> 3) << 10) | ((g as u32 >> 3) << 5) | (b as u32 >> 3);
-            let e = buckets.entry(key).or_default();
-            e.0 += 1;
-            e.1 += r as u32;
-            e.2 += g as u32;
-            e.3 += b as u32;
+            let e = &mut buckets[((r as usize >> 3) << 10) | ((g as usize >> 3) << 5) | (b as usize >> 3)];
+            e[0] += 1;
+            e[1] += r as u32;
+            e[2] += g as u32;
+            e[3] += b as u32;
+            total += 1;
         }
     }
-    let total: u32 = buckets.values().map(|e| e.0).sum();
-    let (n, r, g, b) = buckets.into_values().max_by_key(|e| e.0)?;
+    let [n, r, g, b] = buckets.into_iter().max_by_key(|e| e[0]).filter(|e| e[0] > 0)?;
     Some(TopColor { rgb: [(r / n) as u8, (g / n) as u8, (b / n) as u8], share: n as f32 / total as f32 })
 }
 
@@ -155,17 +156,22 @@ pub fn spawn_sleeper(app: AppHandle) {
 /// the window strip can follow the page's colour as it scrolls, as Zen's page helper lets it. Asked
 /// over DevTools (`Page.getLayoutMetrics`, about 0.3ms): nothing is put in the page, and the page can't
 /// tell. A script reporting scrolls would need DevTools' Runtime domain on, which sites' bot checks
-/// can detect.
+/// can detect. Only while a tab is on screen: otherwise it doesn't wake the main thread.
 pub fn spawn_scroll_watch(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            let _ = imp::run(&app, |app| imp::watch_scroll(app));
+            if TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = imp::run(&app, |app| imp::watch_scroll(app));
+            }
         }
     });
 }
+
+/// Whether a tab is on screen (kept by `apply`), read off the main thread by the scroll watch.
+static TAB_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(windows)]
 mod imp {
@@ -196,6 +202,8 @@ mod imp {
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
         visible: bool,
+        /// The tab in front (even behind a menu): its memory level is set when this changes.
+        foreground: bool,
         /// When it was last hidden, while it's out of sight and awake.
         hidden_since: Option<Instant>,
     }
@@ -366,7 +374,7 @@ mod imp {
                     let webview = unsafe { controller.CoreWebView2()? };
                     unsafe { wire(&handle, id, &controller, &webview)? };
                     with(|b| {
-                        b.tabs.insert(id, Tab { host: hwnd, controller, webview: webview.clone(), visible: true, hidden_since: None });
+                        b.tabs.insert(id, Tab { host: hwnd, controller, webview: webview.clone(), visible: true, foreground: false, hidden_since: None });
                         if active || b.active.is_none() {
                             b.active = Some(id);
                         }
@@ -655,19 +663,23 @@ mod imp {
                     let show = bounds.is_some() && active == Some(*id);
                     let foreground = active == Some(*id);
                     let changed = show != tab.visible;
+                    let to_front = foreground != tab.foreground;
                     tab.visible = show;
+                    tab.foreground = foreground;
                     if show {
                         tab.hidden_since = None;
                     } else if changed {
                         tab.hidden_since = Some(Instant::now());
                     }
-                    (changed || show).then(|| (tab.host, tab.controller.clone(), tab.webview.clone(), show, foreground))
+                    (changed || show || to_front)
+                        .then(|| (tab.host, tab.controller.clone(), tab.webview.clone(), show, changed, to_front.then_some(foreground)))
                 })
                 .collect();
+            super::TAB_SHOWN.store(b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
             (bounds, changes)
         });
         use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE};
-        for (host, controller, webview, show, foreground) in changes {
+        for (host, controller, webview, show, changed, to_front) in changes {
             // SAFETY: main thread.
             unsafe {
                 if let (true, Some(r)) = (show, bounds) {
@@ -675,12 +687,14 @@ mod imp {
                     SetWindowPos(host.0 as _, HWND_TOP, r.x, r.y, r.width, r.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     let _ = controller.SetBounds(RECT { left: 0, top: 0, right: r.width, bottom: r.height });
                 }
-                let _ = controller.SetIsVisible(show);
-                if !show {
-                    ShowWindow(host.0 as _, SW_HIDE);
+                if changed {
+                    let _ = controller.SetIsVisible(show);
+                    if !show {
+                        ShowWindow(host.0 as _, SW_HIDE);
+                    }
                 }
                 // Background tabs give memory back; the one in front (even behind a menu) doesn't.
-                if let Ok(w19) = webview.cast::<ICoreWebView2_19>() {
+                if let (Some(foreground), Ok(w19)) = (to_front, webview.cast::<ICoreWebView2_19>()) {
                     let level = if foreground { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
                     let _ = w19.SetMemoryUsageTargetLevel(level);
                 }
@@ -743,7 +757,15 @@ mod imp {
                 // (optimizeForSpeed: a faster encode; quality 80 keeps strong colours from drifting.)
                 let params = serde_json::json!({ "format": "jpeg", "quality": 80, "optimizeForSpeed": true });
                 devtools(id, "Page.captureScreenshot", params, move |shot| {
-                    let _ = tx.send(shot.and_then(|s| s.get("data").and_then(|d| d.as_str()).map(str::to_owned)));
+                    // (Taken out of the answer, not copied: it's the whole picture.)
+                    let data = match shot {
+                        Some(serde_json::Value::Object(mut answer)) => match answer.remove("data") {
+                            Some(serde_json::Value::String(data)) => Some(data),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let _ = tx.send(data);
                 });
                 Ok(())
             })?;

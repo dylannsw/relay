@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, isTauri } from "@/api";
-import { pageInFront, useBrowser } from "@/browser/store";
+import { pageInFront, useBrowserSelect } from "@/browser/store";
 
 export type Rgb = [number, number, number];
 
@@ -137,15 +137,6 @@ function rememberSite(host: string, rgb: Rgb) {
   if ((!old || distance(old, rgb) > 3) && !saveTimer) saveTimer = setTimeout(saveSites, 20000);
 }
 
-function rememberedSite(host: string): Rgb | null {
-  const rgb = host ? siteColors().get(host) : undefined;
-  if (!rgb) return null;
-  // Using a site moves it to the end of the list, without a save of its own.
-  sites!.delete(host);
-  sites!.set(host, rgb);
-  return rgb;
-}
-
 function hostOf(url: string | undefined): string {
   try {
     return url ? new URL(url).hostname : "";
@@ -157,7 +148,8 @@ function hostOf(url: string | undefined): string {
 /** What a tab shows before it's read: its own last colour on this site, else the site's remembered one. */
 const known = (id: number, host: string) => {
   const last = seen.get(id);
-  return last && last.host === host ? last.rgb : rememberedSite(host);
+  // (Looked up during render, so not moved up the list here: taking a reading does that.)
+  return last && last.host === host ? last.rgb : ((host && siteColors().get(host)) || null);
 };
 
 /**
@@ -166,10 +158,10 @@ const known = (id: number, host: string) => {
  * seconds.
  */
 export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: boolean } {
-  const browser = useBrowser();
-  const page = browsing ? pageInFront(browser) : undefined;
-  const id = page?.id;
-  const host = hostOf(page?.url);
+  // Only what the colour depends on, so a new title or history state doesn't redraw.
+  const id = useBrowserSelect((s) => (browsing ? pageInFront(s)?.id : undefined));
+  const host = useBrowserSelect((s) => (browsing ? hostOf(pageInFront(s)?.url) : ""));
+  const loading = useBrowserSelect((s) => !!(browsing && pageInFront(s)?.loading));
   const key = id === undefined ? "" : `${id} ${host}`;
   // The colour belongs to a tab on a site. On the render that switches tabs, or that takes a tab to
   // another site, the known colour shows straight away (Zen's snapColorForTab and onLocationChange),
@@ -203,7 +195,6 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
   //   of the strip is one colour; a new colour is taken when the next reading agrees.
   // - "check": every 3s and on coming back to Relay, for pages that change colour later. Two
   //   agreeing readings unlike the strip's colour correct it.
-  const loading = !!page?.loading;
   const loadingRef = useRef(loading);
   loadingRef.current = loading;
   const readRef = useRef<(kind: Kind) => void>(() => {});

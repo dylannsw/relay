@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconWorld } from "@tabler/icons-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { api, isTauri } from "@/api";
-import { pageInFront, useBrowser } from "@/browser/store";
+import { usePageInFront } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
@@ -25,8 +25,8 @@ function useCovered(): boolean {
 
 /** The area a tab's page is drawn over (the tabs themselves are in the sidebar). */
 export function BrowserPage() {
-  const browser = useBrowser();
-  const active = pageInFront(browser);
+  const active = usePageInFront();
+  const activeId = active?.id;
   const covered = useCovered();
   const area = useRef<HTMLDivElement>(null);
 
@@ -39,12 +39,18 @@ export function BrowserPage() {
       void api.browser.layout(null);
       return;
     }
+    // (Sent only when it moved: the observer and the window's resize event both fire on a resize.)
+    let last = "";
     const place = () => {
       const r = el.getBoundingClientRect();
       const dpr = window.devicePixelRatio;
       const x = Math.round(r.left * dpr);
       const y = Math.round(r.top * dpr);
-      void api.browser.layout({ x, y, width: Math.round(r.right * dpr) - x, height: Math.round(r.bottom * dpr) - y });
+      const bounds = { x, y, width: Math.round(r.right * dpr) - x, height: Math.round(r.bottom * dpr) - y };
+      const key = `${x} ${y} ${bounds.width} ${bounds.height}`;
+      if (key === last) return;
+      last = key;
+      void api.browser.layout(bounds);
     };
     place();
     const observer = new ResizeObserver(place);
@@ -54,7 +60,7 @@ export function BrowserPage() {
       observer.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [showing, browser.activeId]);
+  }, [showing, activeId]);
 
   // Leaving the page hides the tab; it keeps running behind.
   useEffect(() => () => void (isTauri && api.browser.layout(null)), []);

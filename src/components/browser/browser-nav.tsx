@@ -2,14 +2,14 @@ import { IconArrowLeft, IconArrowRight, IconRefresh, IconX } from "@tabler/icons
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { stripButton } from "@/components/title-bar";
-import { command, pageInFront, useBrowser } from "@/browser/store";
+import { command, usePageInFront } from "@/browser/store";
 
 /**
  * Back, forward and reload (stop while loading), beside the sidebar button in the window strip.
  * Shown only while a page is in front; the address is the bar in the middle of the strip.
  */
 export function BrowserNav({ className }: { className?: string }) {
-  const page = pageInFront(useBrowser());
+  const page = usePageInFront();
   if (!page) return null;
   return (
     <div className={cn("flex items-center gap-1.5", className)}>

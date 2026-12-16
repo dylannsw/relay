@@ -53,7 +53,7 @@ import { captureClipboard } from "@/bookmarks/capture";
 import { useBookmarks } from "@/bookmarks/store";
 import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
-import { barClosed, browserState, go, keepTyped, keptTyped, pageInFront, toUrl, useBrowser } from "@/browser/store";
+import { barClosed, browserState, go, keepTyped, keptTyped, toUrl, usePageInFront } from "@/browser/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
 import { ChatAvatar } from "@/components/chats/chat-avatar";
@@ -304,9 +304,8 @@ export function CommandBar(p: Props) {
   const { toggleSidebar } = useSidebar();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<MessageSummary[]>([]);
-  const browser = useBrowser();
   /** The web page in front, when the Browser page is showing one. */
-  const page = p.browsing ? pageInFront(browser) : undefined;
+  const page = usePageInFront(p.browsing);
   /** Where a web address typed in the bar goes: the page in front, or a new tab. Fixed as the bar opens. */
   const [webTarget, setWebTarget] = useState<"current" | "new">("new");
   /** A web row was chosen: closing doesn't keep the text or go back from the new tab page. */
