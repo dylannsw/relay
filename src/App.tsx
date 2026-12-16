@@ -24,6 +24,8 @@ import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
+import { browserState, closeTab, focusAddress, newTab, step as stepBrowserTab, useBrowserSelect } from "@/browser/store";
+import { BrowserNav } from "@/components/browser/browser-nav";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
 
@@ -34,15 +36,17 @@ const loadCalendar = () => import("@/components/calendar/calendar-page");
 const loadBookmarks = () => import("@/components/bookmarks/bookmarks-page");
 const loadCode = () => import("@/components/code/code-page");
 const loadChats = () => import("@/components/chats/chats-page");
+const loadBrowser = () => import("@/components/browser/browser-page");
 const loadSettings = () => import("@/components/settings-dialog");
 const TasksPage = lazy(() => loadTasks().then((m) => ({ default: m.TasksPage })));
 const CalendarPage = lazy(() => loadCalendar().then((m) => ({ default: m.CalendarPage })));
 const BookmarksPage = lazy(() => loadBookmarks().then((m) => ({ default: m.BookmarksPage })));
 const CodePage = lazy(() => loadCode().then((m) => ({ default: m.CodePage })));
+const BrowserPage = lazy(() => loadBrowser().then((m) => ({ default: m.BrowserPage })));
 const ChatsPage = lazy(() => loadChats().then((m) => ({ default: m.ChatsPage })));
 const SettingsDialog = lazy(() => loadSettings().then((m) => ({ default: m.SettingsDialog })));
 /** Loads every page once the window has settled, so the first visit to one doesn't wait. */
-const preloadPages = () => [loadTasks, loadCalendar, loadBookmarks, loadCode, loadChats, loadSettings].forEach((load) => void load());
+const preloadPages = () => [loadTasks, loadCalendar, loadBookmarks, loadBrowser, loadCode, loadChats, loadSettings].forEach((load) => void load());
 
 const PAGE = 200;
 
@@ -644,6 +648,16 @@ export default function App() {
     setCommandOpen(true);
   };
 
+  // The browser asks for the bar (Ctrl+T, Ctrl+L, New Tab): a new tab shows the Browser page first.
+  const barSeq = useBrowserSelect((s) => s.barSeq);
+  const lastBarSeq = useRef(barSeq);
+  useEffect(() => {
+    if (barSeq === lastBarSeq.current) return;
+    lastBarSeq.current = barSeq;
+    if (browserState().barTarget === "new") setView({ kind: "browser" });
+    openCommandBar();
+  }, [barSeq]);
+
   /** Searches the current view, the same way the list does. */
   const searchMessages = (q: string) =>
     api.listMessages({
@@ -669,7 +683,8 @@ export default function App() {
 
   const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandler.current = (e: KeyboardEvent) => {
-    const t = e.target as HTMLElement;
+    // A key replayed from a web page (browser store) may come from window, which isn't an element.
+    const t = e.target instanceof HTMLElement ? e.target : document.body;
     if (draft || settingsOpen || signingIn) return;
     if (t.closest("[role=dialog]:not([data-reader]), [role=alertdialog]")) return;
     // Ctrl+Tab / Ctrl+Shift+Tab: the next or previous sidebar item, from anywhere (even while typing).
@@ -680,9 +695,35 @@ export default function App() {
         stepCodeSession(e.shiftKey ? -1 : 1);
         return;
       }
+      // In Browser it steps through the tabs, as in any browser.
+      if (view.kind === "browser") {
+        stepBrowserTab(e.shiftKey ? -1 : 1);
+        return;
+      }
       setView(stepSidebarView(accounts, view, e.shiftKey ? -1 : 1));
       clearSelection();
       return;
+    }
+    // Browser keys from Relay's own interface (a page with focus sends them from Rust instead):
+    // Ctrl+T anywhere, Ctrl+L and Ctrl+W on the Browser page.
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
+      const key = e.key.toLowerCase();
+      if (key === "t") {
+        e.preventDefault();
+        newTab();
+        return;
+      }
+      if (view.kind === "browser" && key === "l") {
+        e.preventDefault();
+        focusAddress();
+        return;
+      }
+      if (view.kind === "browser" && key === "w") {
+        e.preventDefault();
+        const b = browserState();
+        if (!b.drafting && b.activeId !== null) closeTab(b.activeId);
+        return;
+      }
     }
     // Shift+Tab on its own: the previous sidebar item too, unless a text field has focus
     // (there it keeps moving focus back a field).
@@ -797,6 +838,8 @@ export default function App() {
       ? "Clean Up"
       : view.kind === "bookmarks"
       ? "Bookmarks"
+      : view.kind === "browser"
+      ? "Browser"
       : view.kind === "all" || pageView
       ? "All Inboxes"
       : view.kind === "label"
@@ -866,6 +909,8 @@ export default function App() {
           )}
         >
           <WindowStrip
+            left={view.kind === "browser" && <BrowserNav />}
+            browsing={view.kind === "browser"}
             center={
               <CommandBar
                 open={commandOpen}
@@ -875,7 +920,8 @@ export default function App() {
                 search={search}
                 onSearch={setSearch}
                 scopeLabel={view.kind === "account" ? `${folderLabel(view.folder)} (${viewAccount?.email ?? ""})` : viewTitle}
-                canFilterMail={view.kind !== "bookmarks"}
+                canFilterMail={view.kind !== "bookmarks" && view.kind !== "browser"}
+                browsing={view.kind === "browser"}
                 searchMessages={searchMessages}
                 accounts={accounts}
                 accountById={accountById}
@@ -913,6 +959,8 @@ export default function App() {
             <CalendarPage onOpenSettings={() => openSettings("calendar")} />
           ) : view.kind === "bookmarks" ? (
             <BookmarksPage onOpenSettings={() => openSettings("bookmarks")} />
+          ) : view.kind === "browser" ? (
+            <BrowserPage />
           ) : view.kind === "code" ? (
             <ErrorBoundary label="Code">
               <CodePage onOpenSettings={() => openSettings("code")} />

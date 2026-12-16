@@ -75,6 +75,8 @@ pub async fn capture(app: &AppHandle, url: &Url) -> Result<Vec<u8>> {
         .skip_taskbar(true)
         .decorations(false)
         .incognito(true)
+        // Same as Relay's window, which shares its webview data (WebView2 refuses different ones).
+        .additional_browser_args(crate::browser::WEBVIEW_ARGS)
         .on_navigation(|next| fetch::web_url(next) && !fetch::obviously_local(next))
         .on_page_load(move |_, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {

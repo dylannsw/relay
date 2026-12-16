@@ -9,6 +9,9 @@ import {
   IconMilitaryRank,
   IconUsers,
   IconBookmark,
+  IconWorld,
+  IconPlus,
+  IconX,
   IconChecklist,
   IconSchool,
   IconInbox,
@@ -29,10 +32,10 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarMenu,
   SidebarCount,
   SidebarMenuBadge,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
@@ -54,6 +57,8 @@ import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LayoutGroup, motion } from "motion/react";
 import { glide } from "@/lib/motion";
+import { Spinner } from "@/components/ui/spinner";
+import { activate as activateTab, closeTab, newTab, useBrowser } from "@/browser/store";
 
 /**
  * Home, or the Tasks list (optionally filtered to a section). Mail: all inboxes and groups show
@@ -64,6 +69,8 @@ export type View =
   | { kind: "tasks" }
   | { kind: "calendar" }
   | { kind: "bookmarks" }
+  /** Web pages in tabs. */
+  | { kind: "browser" }
   /** Claude Code sessions. */
   | { kind: "code" }
   | { kind: "all" }
@@ -78,7 +85,7 @@ export type View =
 
 /** Home, Tasks, Calendar, Chats and Drafts: pages without the mail list. */
 export const isPageView = (v: View) =>
-  v.kind === "home" || v.kind === "tasks" || v.kind === "calendar" || v.kind === "bookmarks" || v.kind === "code" || v.kind === "chats" || v.kind === "drafts";
+  v.kind === "home" || v.kind === "tasks" || v.kind === "calendar" || v.kind === "bookmarks" || v.kind === "browser" || v.kind === "code" || v.kind === "chats" || v.kind === "drafts";
 
 /** An icon for a Telegram folder, guessed from its name. */
 export function chatFolderIcon(title: string): TablerIcon {
@@ -155,6 +162,7 @@ function sidebarViews(accounts: Account[]): View[] {
     { kind: "tasks" },
     { kind: "calendar" },
     { kind: "bookmarks" },
+    { kind: "browser" },
     { kind: "code" },
     ...accounts.map((a): View => ({ kind: "account", id: a.id, folder: "inbox" })),
   ];
@@ -395,16 +403,13 @@ function ChatItems({ view, onView }: { view: View; onView: (v: View) => void }) 
       className="relative"
     >
       <IconBrandTelegram />
-      <span className="min-w-0 flex-1 truncate">All Chats</span>
+      <span className="min-w-0 flex-1 truncate">Chats</span>
       {folders.length > 0 ? <RowChevron open={open} /> : allUnread > 0 && <SidebarCount>{allUnread}</SidebarCount>}
     </SidebarMenuButton>
   );
 
   return (
-    <SidebarGroup className={GUTTER}>
-      <SidebarGroupLabel>Telegram</SidebarGroupLabel>
-      <SidebarGroupContent>
-        <SidebarMenu>
+    <>
           {folders.length === 0 ? (
             <SidebarMenuItem>{allButton}</SidebarMenuItem>
           ) : (
@@ -442,9 +447,168 @@ function ChatItems({ view, onView }: { view: View; onView: (v: View) => void }) 
               </SidebarMenuItem>
             </Collapsible>
           )}
-        </SidebarMenu>
-      </SidebarGroupContent>
-    </SidebarGroup>
+    </>
+  );
+}
+
+const MAIL_KINDS = new Set<View["kind"]>(["all", "label", "account", "drafts", "cleanup"]);
+
+/**
+ * Mail: one item for all of it. Clicking it opens All inboxes and unfolds Clean up, your account
+ * groups and the accounts themselves (each folding out to its folders). Clicking it again, or its
+ * chevron, folds them. Going to any mail view from elsewhere unfolds it; moving on folds it again
+ * unless you opened or closed it yourself, as with All chats.
+ */
+function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
+  accounts: Account[];
+  view: View;
+  onView: (v: View) => void;
+  onReconnect: (p: Provider) => void;
+  draftCounts?: Record<string, number>;
+}) {
+  const inMail = MAIL_KINDS.has(view.kind);
+  const [open, setOpen] = useState(inMail);
+  const autoOpened = useRef(inMail);
+  useEffect(() => {
+    if (inMail) {
+      setOpen((was) => {
+        if (!was) autoOpened.current = true;
+        return true;
+      });
+    } else if (autoOpened.current && view.kind !== "code") {
+      autoOpened.current = false;
+      setOpen(false);
+    }
+  }, [inMail, view.kind]);
+
+  const totalUnread = accounts.reduce((n, a) => n + a.unreadCount, 0);
+  const labels = sortedLabels(accounts);
+  const allSelected = view.kind === "all";
+  return (
+    <Collapsible
+      asChild
+      open={open}
+      onOpenChange={(next) => {
+        autoOpened.current = false; // your choice now: it stays as you left it
+        setOpen(next);
+      }}
+      className="group/collapsible"
+    >
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          // Folded, it stands for whichever mail view you're on.
+          isActive={allSelected || (inMail && !open)}
+          {...stop({ kind: "all" })}
+          onClick={() => {
+            if (allSelected) {
+              autoOpened.current = false;
+              setOpen((o) => !o);
+            } else {
+              onView({ kind: "all" });
+              setOpen((was) => {
+                if (!was) autoOpened.current = true;
+                return true;
+              });
+            }
+          }}
+          className="relative"
+        >
+          <IconInbox />
+          <span className="min-w-0 flex-1 truncate">Mail</span>
+          {!open && totalUnread > 0 ? <SidebarCount>{totalUnread}</SidebarCount> : <RowChevron open={open} />}
+        </SidebarMenuButton>
+        <CollapsibleContent className={FOLD}>
+          <SidebarMenuSub className="pl-3">
+            <SidebarMenuSubItem>
+              <SidebarMenuSubButton asChild isActive={view.kind === "cleanup"} className="[--sidebar-icon-active:var(--star)]">
+                <button type="button" className="w-full" onClick={() => onView({ kind: "cleanup" })}>
+                  <IconSparkles />
+                  <span className="min-w-0 flex-1 truncate">Clean Up</span>
+                </button>
+              </SidebarMenuSubButton>
+            </SidebarMenuSubItem>
+            {labels.map((label) => {
+              const Icon = LABEL_ICONS[label] ?? IconTag;
+              const unread = accounts.filter((a) => a.label === label).reduce((n, a) => n + a.unreadCount, 0);
+              const v: View = { kind: "label", label };
+              return (
+                <SidebarMenuSubItem key={label}>
+                  <SidebarMenuSubButton asChild isActive={sameView(view, v)}>
+                    <button type="button" className="w-full" onClick={() => onView(v)}>
+                      <Icon />
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
+                      {unread > 0 && <SidebarCount>{unread}</SidebarCount>}
+                    </button>
+                  </SidebarMenuSubButton>
+                </SidebarMenuSubItem>
+              );
+            })}
+            {accounts.map((a) => (
+              <AccountItem
+                key={a.id}
+                account={a}
+                view={view}
+                onView={onView}
+                onReconnect={() => onReconnect(a.provider)}
+                drafts={draftCounts?.[a.id] ?? 0}
+              />
+            ))}
+          </SidebarMenuSub>
+        </CollapsibleContent>
+      </SidebarMenuItem>
+    </Collapsible>
+  );
+}
+
+/**
+ * Open web pages, under the divider: New tab, then a row per tab (its icon, title, and a close
+ * button on hover). Clicking one shows it on the Browser page.
+ */
+function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
+  const { tabs, activeId, drafting } = useBrowser();
+  const browsing = view.kind === "browser";
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          isActive={browsing && drafting}
+          {...stop({ kind: "browser" })}
+          onClick={() => {
+            newTab();
+            onView({ kind: "browser" });
+          }}
+        >
+          <IconPlus />
+          <span>New Tab</span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+      {tabs.map((t) => (
+        <SidebarMenuItem key={t.id}>
+          <SidebarMenuButton
+            isActive={browsing && !drafting && t.id === activeId}
+            title={t.title || t.url}
+            onClick={() => {
+              activateTab(t.id, true);
+              onView({ kind: "browser" });
+            }}
+            onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
+            className="pr-8"
+          >
+            {t.loading ? (
+              <Spinner />
+            ) : t.favicon ? (
+              <img src={t.favicon} alt="" className="size-4.5 shrink-0 rounded-[3px]" />
+            ) : (
+              <IconWorld />
+            )}
+            <span className="min-w-0 flex-1 truncate">{t.title || t.url.replace(/^https?:\/\//, "") || "New Tab"}</span>
+          </SidebarMenuButton>
+          <SidebarMenuAction showOnHover aria-label="Close tab" onClick={() => closeTab(t.id)}>
+            <IconX />
+          </SidebarMenuAction>
+        </SidebarMenuItem>
+      ))}
+    </SidebarMenu>
   );
 }
 
@@ -504,9 +668,6 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
 }
 
 export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings, draftCounts, className }: Props) {
-  const totalUnread = accounts.reduce((n, a) => n + a.unreadCount, 0);
-  const labels = sortedLabels(accounts);
-
   return (
     <Sidebar variant="inset" className={className}>
       <SidebarBrand />
@@ -523,87 +684,23 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
           <CodeSidebarItems />
         </div>
         <div hidden={view.kind === "code"} className="animate-in fade-in slide-in-from-left-6 duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
+        {/* Relay's own screens, then (under the engraved divider) the web pages you have open. */}
         <SidebarGroup className={GUTTER}>
-          <SidebarGroupLabel>Overview</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               <PageItems view={view} onView={onView} />
+              <ChatItems view={view} onView={onView} />
+              <MailItem accounts={accounts} view={view} onView={onView} onReconnect={onReconnect} draftCounts={draftCounts} />
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-
-        <ChatItems view={view} onView={onView} />
-
+        <div aria-hidden className="menu-divider my-1 shrink-0" />
         <SidebarGroup className={GUTTER}>
-          <SidebarGroupLabel>Mail</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive={sameView(view, { kind: "all" })} {...stop({ kind: "all" })} onClick={() => onView({ kind: "all" })}>
-                  <IconInbox />
-                  <span>All Inboxes</span>
-                </SidebarMenuButton>
-                {totalUnread > 0 && <SidebarMenuBadge>{totalUnread}</SidebarMenuBadge>}
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={view.kind === "cleanup"}
-                  {...stop({ kind: "cleanup" })}
-                  onClick={() => onView({ kind: "cleanup" })}
-                  // Selected, its icon is the star colour instead of the accent colour.
-                  className="[--sidebar-icon-active:var(--star)]"
-                >
-                  <IconSparkles />
-                  <span>Clean Up</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
+            <TabItems view={view} onView={onView} />
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* Personal, Work, School: a group of their own, set apart from All inboxes and Clean up. */}
-        {labels.length > 0 && (
-          <SidebarGroup className={GUTTER}>
-            <SidebarGroupContent>
-              <SidebarMenu>
-              {labels.map((label) => {
-                  const Icon = LABEL_ICONS[label] ?? IconTag;
-                  const unread = accounts.filter((a) => a.label === label).reduce((n, a) => n + a.unreadCount, 0);
-                  const v: View = { kind: "label", label };
-                  return (
-                    <SidebarMenuItem key={label}>
-                      <SidebarMenuButton isActive={sameView(view, v)} onClick={() => onView(v)} {...stop(v)}>
-                        <Icon />
-                        <span>{label}</span>
-                      </SidebarMenuButton>
-                      {unread > 0 && <SidebarMenuBadge>{unread}</SidebarMenuBadge>}
-                    </SidebarMenuItem>
-                  );
-                })}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        )}
-
-        {accounts.length > 0 && (
-          <SidebarGroup className={GUTTER}>
-            <SidebarGroupLabel>Accounts</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {accounts.map((a) => (
-                  <AccountItem
-                    key={a.id}
-                    account={a}
-                    view={view}
-                    onView={onView}
-                    onReconnect={() => onReconnect(a.provider)}
-                    drafts={draftCounts?.[a.id] ?? 0}
-                  />
-                ))}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        )}
         </div>
       </SidebarContent>
 

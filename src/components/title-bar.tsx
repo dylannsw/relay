@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { tintStyle, useSiteColor } from "@/browser/site-color";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IconArrowBarToDown, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
@@ -35,18 +36,32 @@ export function SidebarBrand() {
  * title's left edge, the close icon with the right edge of the header's last button (Compose).
  * Their 28px tiles overhang the 18px icons by 5px, hence 11px of padding.
  */
-export function WindowStrip({ center }: { center?: ReactNode }) {
+export function WindowStrip({ center, left, browsing = false }: {
+  center?: ReactNode;
+  /**
+   * The Browser page is in front: the strip takes on the colour of the web page showing, with ink that
+   * reads on it (browser/site-color.ts). Kept in here so a colour change redraws only the strip.
+   */
+  browsing?: boolean;
+  /** Beside the sidebar button: back, forward and reload while a web page is in front. */
+  left?: ReactNode;
+}) {
+  const site = useSiteColor(browsing);
+  const tint = useMemo(() => site.color && tintStyle(site.color, site.snap), [site.color, site.snap]);
   return (
     <div
       data-tauri-drag-region
+      data-site-tint={tint ? "" : undefined}
+      style={tint ?? undefined}
       className={cn(
         "relative flex h-(--window-strip-height) shrink-0 items-center justify-between px-[11px] select-none",
         "shadow-[inset_0_-1px_0_var(--card-highlight),inset_0_-2px_0_var(--border)] dark:shadow-[inset_0_-1px_0_var(--border)]",
       )}
     >
-      <SidebarTrigger
-        className={cn(ZEN_TILE, "hover:bg-black/7 dark:hover:bg-white/10 dark:hover:text-white")}
-      />
+      <div className="flex items-center gap-1.5">
+        <SidebarTrigger data-strip-button="" className={stripButton()} />
+        {left}
+      </div>
       {/* The search field, centred on the frame whatever the two ends measure. */}
       {center && <div className="absolute top-1/2 left-1/2 w-[min(26rem,50%)] -translate-1/2">{center}</div>}
       <WindowControls />
@@ -91,6 +106,7 @@ function WindowControls() {
           aria-label={label}
           tabIndex={-1}
           onClick={onClick}
+          data-strip-ink=""
           className={cn(ZEN_TILE, tint)}
         >
           {/* A touch heavier than Tabler's default 2px stroke. */}
@@ -117,6 +133,9 @@ const TINTS = {
  * hover a 28px squircle tile (radius 14px, Zen's squircle 2.3) and the whole tile grows 1.15×
  * over 160ms with no overshoot; a press shrinks it to 0.95.
  */
+/** A plain button in the strip (the sidebar toggle, back, forward, reload): a Zen tile with a grey hover. */
+export const stripButton = () => cn(ZEN_TILE, "hover:bg-black/7 dark:hover:bg-white/10 dark:hover:text-white");
+
 const ZEN_TILE = cn(
   "size-7 rounded-[14px] [corner-shape:superellipse(2.3)]!",
   "text-muted-foreground",

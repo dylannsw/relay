@@ -1,0 +1,83 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { IconWorld } from "@tabler/icons-react";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { api, isTauri } from "@/api";
+import { usePageInFront } from "@/browser/store";
+
+/**
+ * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
+ * Relay's HTML, so while one of them is open the page steps aside (tooltips don't count: they're
+ * small and brief).
+ */
+const OVERLAY = "[role=dialog], [role=alertdialog], [data-radix-popper-content-wrapper]:not(:has([data-slot=tooltip-content]))";
+
+function useCovered(): boolean {
+  const [covered, setCovered] = useState(false);
+  useEffect(() => {
+    const check = () => setCovered(!!document.querySelector(OVERLAY));
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true });
+    check();
+    return () => observer.disconnect();
+  }, []);
+  return covered;
+}
+
+/** The area a tab's page is drawn over (the tabs themselves are in the sidebar). */
+export function BrowserPage() {
+  const active = usePageInFront();
+  const activeId = active?.id;
+  const covered = useCovered();
+  const area = useRef<HTMLDivElement>(null);
+
+  // Places the page over the area, in physical pixels, and follows it as the window resizes.
+  const showing = !!active && !covered;
+  useLayoutEffect(() => {
+    if (!isTauri) return;
+    const el = area.current;
+    if (!showing || !el) {
+      void api.browser.layout(null);
+      return;
+    }
+    // (Sent only when it moved: the observer and the window's resize event both fire on a resize.)
+    let last = "";
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio;
+      const x = Math.round(r.left * dpr);
+      const y = Math.round(r.top * dpr);
+      const bounds = { x, y, width: Math.round(r.right * dpr) - x, height: Math.round(r.bottom * dpr) - y };
+      const key = `${x} ${y} ${bounds.width} ${bounds.height}`;
+      if (key === last) return;
+      last = key;
+      void api.browser.layout(bounds);
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    window.addEventListener("resize", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [showing, activeId]);
+
+  // Leaving the page hides the tab; it keeps running behind.
+  useEffect(() => () => void (isTauri && api.browser.layout(null)), []);
+
+  return (
+    <div ref={area} className="relative min-h-0 flex-1 bg-background">
+      {!active && (
+        <Empty className="h-full">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <IconWorld />
+            </EmptyMedia>
+            <EmptyTitle>New tab</EmptyTitle>
+            <EmptyDescription>Search or type an address in the bar at the top.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
+    </div>
+  );
+}
