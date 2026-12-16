@@ -59,6 +59,7 @@ import { FileIcon } from "./file-icon";
 import { CodeSection, DiffStat, FileDiff, diffStat, langOf, rowsFromPatch, rowsFromStrings, type DiffRow } from "./code-view";
 import { Markdown } from "./markdown";
 import { Visual, isVisual } from "./visual";
+import { ArtifactCard, ArtifactCards, artifactCards } from "./artifact-card";
 import { actionLabel, appLabel, batchActions, shortName, summarize, type Segment } from "./tool-labels";
 
 const TOOL_ICONS: Record<string, Icon> = {
@@ -159,6 +160,8 @@ function turnFiles(fromGit: ChangedFile[] | null, edits: AgentToolItem[]): TurnF
  */
 function entries(items: AgentItem[], running: boolean): Entry[] {
   const out: Entry[] = [];
+  // Published pages show as cards, on their own like visuals.
+  const cards = artifactCards(items).ids;
   let run: AgentToolItem[] = [];
   let edits: AgentToolItem[] = [];
   let fromGit: ChangedFile[] | null = null;
@@ -187,7 +190,7 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
     if (it.kind === "tool" && EDIT_TOOLS.includes(it.name) && editStat(it)) edits.push(it);
     if (it.kind === "tool" && it.name === APP_WRAP_UP && !it.isError) wrapUp = it;
     if (isTaskTool(it)) continue;
-    if (it.kind === "tool" && !standsAlone(it)) run.push(it);
+    if (it.kind === "tool" && !standsAlone(it) && !cards.has(it.id)) run.push(it);
     // Empty text between tool calls shows nothing, so it doesn't break a run.
     else if (it.kind === "text" && !it.text.trim()) continue;
     else {
@@ -200,7 +203,7 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
     endTurn();
     if (wrapUp) out.push({ kind: "followUp", item: wrapUp });
   }
-  return foldWork(out, running);
+  return foldWork(out, running, cards);
 }
 
 /**
@@ -210,7 +213,7 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
  * error) stay out. A turn still going stays open, so you can watch it; one with a single entry of
  * work has nothing to fold.
  */
-function foldWork(list: Entry[], running: boolean): Entry[] {
+function foldWork(list: Entry[], running: boolean, cards: Set<string>): Entry[] {
   const out: Entry[] = [];
   let turn: Entry[] = [];
   let start: number | null = null;
@@ -224,7 +227,7 @@ function foldWork(list: Entry[], running: boolean): Entry[] {
     const end = reply >= 0 ? reply : turn.findIndex((e) => e.kind === "changes" || e.kind === "followUp" || (e.kind === "item" && e.item.kind === "turnEnd"));
     const work = turn.slice(0, end < 0 ? turn.length : end);
     // Visuals are what the turn made, not how: they stay out of the fold, under it, as in the Claude app.
-    const visuals = work.filter((e) => e.kind === "item" && isVisual(e.item));
+    const visuals = work.filter((e) => e.kind === "item" && (isVisual(e.item) || cards.has(e.item.id)));
     const steps = work.filter((e) => !visuals.includes(e));
     if (finished && steps.length > 1) out.push({ kind: "work", id: `work-${entryId(steps[0])}`, entries: steps, ms: turnTime(turn, start) }, ...visuals, ...turn.slice(work.length));
     else out.push(...turn);
@@ -398,6 +401,7 @@ export const ItemList = memo(function ItemList({
     }
     return taskList(items.slice(from));
   }, [items]);
+  const cards = useMemo(() => artifactCards(items), [items]);
   const last = items[items.length - 1];
   const streamingReply = last?.kind === "text" && last.streaming;
   const render = (e: Entry, last: boolean): ReactNode =>
@@ -418,9 +422,11 @@ export const ItemList = memo(function ItemList({
     );
   return (
     <ProjectPath.Provider value={projectPath}>
+      <ArtifactCards.Provider value={cards}>
       {list.map((e, i) => render(e, i === list.length - 1))}
       {live && tasks.some((t) => t.status !== "completed") && <TaskBox tasks={tasks} />}
       {live && !streamingReply && <LiveLine run={run} tasks={tasks} since={turnStart(items)} />}
+      </ArtifactCards.Provider>
     </ProjectPath.Provider>
   );
 });
@@ -1314,6 +1320,7 @@ function EditBox({ initial, onCancel, onSend }: { initial: string; onCancel: () 
 
 /** One entry of the conversation. `running`: the session's turn is still going. */
 export function ItemView({ item, running }: { item: AgentItem; running: boolean }) {
+  const cards = useContext(ArtifactCards);
   switch (item.kind) {
     case "user":
       return <UserMessage item={item} />;
@@ -1332,6 +1339,12 @@ export function ItemView({ item, running }: { item: AgentItem; running: boolean 
       if (item.approval?.state === "pending") return null;
       if (item.name === "AskUserQuestion") return <AnsweredQuestions item={item} questions={questionsOf(item)} />;
       if (item.name === "ExitPlanMode") return <PlanLine item={item} />;
+      if (cards.ids.has(item.id))
+        return (
+          <Line>
+            <ArtifactCard item={item} />
+          </Line>
+        );
       if (isVisual(item))
         return (
           <Line>

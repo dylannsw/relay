@@ -260,6 +260,12 @@ function previewSample(): AgentItem[] {
     item(s, { kind: "tool", name: "mcp__visualize__show_widget", input: { title: "relay_send_flow_mermaid", widget_code: VISUAL_MERMAID }, summary: "", output: "Added to the conversation.", isError: false, approval: null }),
     item(s, { kind: "text", streaming: false, text: "All three are drawn above." }),
     item(s, { kind: "turnEnd", outcome: "completed", costUsd: 0.05, durationMs: 21_000, detail: null }),
+    // A page published to claude.ai: made, then filled; one card, with the title from the first call.
+    item(s, { kind: "user", text: "Make it a clickable prototype I can open." }),
+    item(s, { kind: "tool", name: "mcp__claude-artifacts__create_from_type", input: { slug: "type-1", title: "Relay snooze flow prototype" }, summary: "", output: '{"slug":"art-1","title":"Relay snooze flow prototype","url":"https://claude.ai/artifact/VkyWQTabugmb3LZy5iJmub","version":"v1"}', isError: false, approval: null }),
+    item(s, { kind: "tool", name: "mcp__claude-artifacts__publish_files", input: { slug: "art-1", base_version: "v1", files: [] }, summary: "", output: '{"slug":"art-1","url":"https://claude.ai/artifact/VkyWQTabugmb3LZy5iJmub","version":"v2"}', isError: false, approval: null }),
+    item(s, { kind: "text", streaming: false, text: "It's published: open it to click through the snooze flow." }),
+    item(s, { kind: "turnEnd", outcome: "completed", costUsd: 0.09, durationMs: 48_000, detail: null }),
   ];
 }
 
