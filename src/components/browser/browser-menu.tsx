@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ComponentType } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -23,7 +23,7 @@ import {
 } from "@tabler/icons-react";
 import type { BrowserMenuItem } from "@/api";
 import { saveImage } from "@/browser/bookmark";
-import { closeMenu, useBrowserSelect } from "@/browser/store";
+import { closeMenu, moveMenu, useBrowserSelect } from "@/browser/store";
 import {
   ContextMenu,
   ContextMenuCheckboxItem,
@@ -80,7 +80,23 @@ const titleCase = (label: string) =>
 const shortKeys = (keys: string) =>
   keys.replace(/(Left|Right|Up|Down) arrow/g, (_, d: string) => ({ Left: "←", Right: "→", Up: "↑", Down: "↓" })[d] ?? d);
 
-function Rows({ items }: { items: BrowserMenuItem[] }) {
+/**
+ * A right-click outside the menu, on the page's area, moves the menu there (as in Chrome) rather than
+ * only closing it. Only reached once the page is beneath Relay: before, the page itself takes the click.
+ */
+type OutsideEvent = CustomEvent<{ originalEvent: PointerEvent }>;
+function rightClickMoves(event: OutsideEvent) {
+  const click = event.detail.originalEvent;
+  if (click.button !== 2) return;
+  const area = document.querySelector(PAGE_AREA)?.getBoundingClientRect();
+  if (!area || click.clientX < area.left || click.clientX >= area.right || click.clientY < area.top || click.clientY >= area.bottom) return;
+  event.preventDefault();
+  const dpr = window.devicePixelRatio;
+  moveMenu(Math.round(click.clientX * dpr), Math.round(click.clientY * dpr));
+}
+const PAGE_AREA = "[data-page-area]";
+
+function Rows({ items, settled }: { items: BrowserMenuItem[]; settled: boolean }) {
   // No separator first, last, or twice in a row.
   const rows = items.filter((it, i, all) => it.kind !== "separator" || (i > 0 && i < all.length - 1 && all[i - 1].kind !== "separator"));
   return rows.map((it, i) => {
@@ -91,7 +107,9 @@ function Rows({ items }: { items: BrowserMenuItem[] }) {
       return (
         <ContextMenuSub key={it.id}>
           <ContextMenuSubTrigger inset={!Icon || undefined} disabled={!it.enabled}>{Icon && <Icon />}{label}</ContextMenuSubTrigger>
-          <ContextMenuSubContent><Rows items={it.children} /></ContextMenuSubContent>
+          <ContextMenuSubContent data-page-menu="" data-settled={settled || undefined} onPointerDownOutside={rightClickMoves}>
+            <Rows items={it.children} settled={settled} />
+          </ContextMenuSubContent>
         </ContextMenuSub>
       );
     }
@@ -114,10 +132,17 @@ function Rows({ items }: { items: BrowserMenuItem[] }) {
 
 /**
  * A page's right-click menu in Relay's own style. WebView2 hands its menu over (browser.rs); this draws
- * it where the page was right-clicked, over a still of the page, and answers with the row chosen.
+ * it at the pointer's tip, opening to its bottom right, and answers with the row chosen.
+ *
+ * It first shows over the live page, through a hole cut in the page in its shape (BrowserPage), so it
+ * has no entrance or exit animation: the hole is the menu's full shape from its first frame. It stays
+ * drawn after closing (`forceMount`) until the page is whole again, so the hole never shows empty.
+ * `data-settled`: the page has gone beneath Relay, its still in its place, and the menu's shadow can show.
  */
 export function BrowserMenu() {
   const menu = useBrowserSelect((s) => s.menu);
+  const settled = useBrowserSelect((s) => s.beneath);
+  const [opened, setOpened] = useState<number | null>(null);
   const trigger = useRef<HTMLDivElement>(null);
   // Opens Relay's context menu at the click, as a right-click on the page's area would.
   useLayoutEffect(() => {
@@ -128,11 +153,19 @@ export function BrowserMenu() {
   if (!menu) return null;
   const save = menu.saveImage;
   return (
-    <ContextMenu key={menu.request} onOpenChange={(open) => !open && closeMenu(null)}>
+    <ContextMenu
+      key={menu.request}
+      onOpenChange={(open) => (open ? setOpened(menu.request) : closeMenu(null))}
+    >
       <ContextMenuTrigger asChild>
-        <div ref={trigger} className="absolute inset-0" />
+        <div ref={trigger} data-page-area="" className="absolute inset-0" />
       </ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent
+        forceMount={opened === menu.request || undefined}
+        data-page-menu=""
+        data-settled={settled || undefined}
+        onPointerDownOutside={rightClickMoves}
+      >
         {save && (
           <>
             <ContextMenuItem onSelect={() => { closeMenu(null); saveImage(save); }}>
@@ -142,7 +175,7 @@ export function BrowserMenu() {
             <ContextMenuSeparator />
           </>
         )}
-        <Rows items={menu.items} />
+        <Rows items={menu.items} settled={settled} />
       </ContextMenuContent>
     </ContextMenu>
   );

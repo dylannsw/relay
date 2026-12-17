@@ -26,9 +26,11 @@ export interface BrowserState {
    * native layer above Relay's HTML). Kept after the menu closes while a dialog it opened is up.
    */
   still: string | null;
+  /** The page is beneath Relay, its still in its place (BrowserPage). */
+  beneath: boolean;
 }
 
-let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barTarget: "current", showSeq: 0, menu: null, still: null };
+let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barTarget: "current", showSeq: 0, menu: null, still: null, beneath: false };
 const listeners = new Set<() => void>();
 let started = false;
 
@@ -76,16 +78,50 @@ export function newTab() {
   set({ drafting: true, barTarget: "new", barSeq: state.barSeq + 1 });
 }
 
-/** Answers the page's menu: the row chosen, or null when it closed. */
+/** The menu being closed: answered already, still drawn until the page is whole (closeMenu). */
+let closing: number | null = null;
+
+/**
+ * Answers the page's menu: the row chosen, or null when it closed. Over the live page, the page is made
+ * whole first and the menu goes after (a frame later, once that's on screen), so the hole it showed
+ * through never shows empty.
+ */
 export function closeMenu(command: number | null) {
   const menu = state.menu;
-  if (!menu) return;
-  set({ menu: null });
+  if (!menu || closing === menu.request) return;
+  closing = menu.request;
   void api.browser.menuChoose(menu.request, command).catch(fail);
+  const whole = state.beneath ? Promise.resolve() : api.browser.clip([]).then(() => new Promise((done) => requestAnimationFrame(done)));
+  void whole.catch(() => {}).finally(() => state.menu === menu && set({ menu: null }));
+}
+
+/** How long a moved menu waits on the page's new one before it goes anyway (the page kept the click). */
+const MOVE_WAIT_MS = 400;
+
+/**
+ * A right-click on the page's still while its menu is open (x, y in physical pixels of the window's
+ * client area): the click goes on to the page, whose menu for that spot then takes this one's place
+ * (onMenu). Until it comes, this one stays drawn, answered, and the page stays beneath, so nothing
+ * flickers between the two.
+ */
+export function moveMenu(x: number, y: number) {
+  const menu = state.menu;
+  if (!menu || closing === menu.request) return;
+  closing = menu.request;
+  void api.browser.menuAt(menu.request, x, y).catch(fail);
+  setTimeout(() => {
+    if (state.menu !== menu) return;
+    set({ menu: null });
+    // No menu came: the keyboard goes back to the page, as after any menu.
+    if (state.activeId !== null) void api.browser.activate(state.activeId, true).catch(() => {});
+  }, MOVE_WAIT_MS);
 }
 
 /** The page is back on top: its still goes. */
 export const dropStill = () => state.still && set({ still: null });
+
+/** The page went beneath Relay, or came back on top. */
+export const setBeneath = (beneath: boolean) => state.beneath !== beneath && set({ beneath });
 
 /** Covering and uncovering, in the order asked (each waits for the one before). */
 let covering: Promise<unknown> = Promise.resolve();
@@ -227,8 +263,13 @@ function start() {
   void api.browser.onMenu((menu) => {
     // A menu still open from before is answered first: WebView2 waits on each one.
     if (state.menu) void api.browser.menuChoose(state.menu.request, null).catch(() => {});
-    set({ menu, still: menu.snapshot });
+    set({ menu, ...(!state.beneath && { still: null }) });
   });
+  // Only for the menu that's open: one that has closed shows over the live page to the end.
+  void api.browser.onStill(({ request, snapshot }) => {
+    if (snapshot && state.menu?.request === request && closing !== request) set({ still: snapshot });
+  });
+  void api.browser.onPageFocused((open) => state.menu && open.includes(state.menu.request) && closeMenu(null));
 }
 
 const sameTab = (a: BrowserTabInfo, b: BrowserTabInfo) =>

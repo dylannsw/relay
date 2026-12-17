@@ -59,16 +59,20 @@ export interface BrowserMenuItem {
   children: BrowserMenuItem[];
 }
 
-/** A page's right-click menu, for Relay to draw in its own style over a still of the page. */
+/** A page's right-click menu, for Relay to draw in its own style (see BrowserPage for how it shows). */
 export interface BrowserMenu {
   request: number;
   tab: number;
-  /** Physical pixels of the window's client area. */
+  /** Where it was asked for (the pointer's tip, for a right-click), in physical pixels of the window's client area. */
   x: number;
   y: number;
   items: BrowserMenuItem[];
   saveImage: { image: string; page: string; link: string | null } | null;
-  /** The page as it looked (a JPEG data URL). */
+}
+
+/** A still of the page for menu `request` (a JPEG data URL), or null if it couldn't be taken. */
+export interface BrowserStill {
+  request: number;
   snapshot: string | null;
 }
 
@@ -262,10 +266,18 @@ export const api = {
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
     /** A page's right-click menu, to draw in Relay's style. */
     onMenu: (cb: (m: BrowserMenu) => void) => listen<BrowserMenu>("browser-menu", (e) => cb(e.payload)),
+    /** The still of the page for a menu, sent soon after it. */
+    onStill: (cb: (s: BrowserStill) => void) => listen<BrowserStill>("browser-still", (e) => cb(e.payload)),
+    /** The page was clicked while its menu was open: the menus open then. */
+    onPageFocused: (cb: (open: number[]) => void) => listen<number[]>("browser-page-focused", (e) => cb(e.payload)),
+    /** Shapes of Relay's own drawing to show through the page: outlines in physical pixels of the window's client area. */
+    clip: (shapes: [number, number][][]) => invoke<void>("browser_clip", { shapes }),
     /** Something of Relay's is over the page (it goes beneath Relay, still rendered), or no longer is. */
     cover: (covered: boolean) => invoke<void>("browser_cover", { covered }),
     /** The row chosen in a page's menu, or null when it closed without one. */
     menuChoose: (request: number, command: number | null) => invoke<void>("browser_menu_choose", { request, command }),
+    /** Closes a page's menu and right-clicks the page at a point (physical pixels of the window's client area). */
+    menuAt: (request: number, x: number, y: number) => invoke<void>("browser_menu_at", { request, x, y }),
     /** A tab was unloaded after a long time out of sight. */
     onUnloaded: (cb: (id: number) => void) => listen<number>("browser-unloaded", (e) => cb(e.payload)),
     /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */

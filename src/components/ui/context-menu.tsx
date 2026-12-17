@@ -67,7 +67,7 @@ function ContextMenuContent({
   side?: "top" | "right" | "bottom" | "left"
 }) {
   return (
-    <ContextMenuPrimitive.Portal>
+    <ContextMenuPrimitive.Portal forceMount={props.forceMount}>
       <ContextMenuPrimitive.Content
         data-slot="context-menu-content"
         className={cn("z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden relative isolate overflow-y-auto rounded-[14px] corner-smooth bg-popover p-2 text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}

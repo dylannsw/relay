@@ -926,6 +926,25 @@
      doubled the top edge into a brighter 2px band. */
   --menu-shadow: 0 0 0 1px rgb(0 0 0 / 45%), 0 12px 32px rgb(0 0 0 / 45%);
 }
+/* A page's right-click menu (browser-menu.tsx). It first shows through a hole cut in the live page in its
+   exact shape, so it has no entrance or exit animation, and no shadow while it's there (the page would cut
+   the shadow off at the hole's edge). Once the page has gone beneath Relay (data-settled) the shadow fades in. */
+[data-page-menu] {
+  animation: none !important;
+  transition: box-shadow 150ms var(--ease-out-soft);
+}
+[data-page-menu]:not([data-settled]) {
+  box-shadow: none;
+}
+/* The page's still under that menu (browser-page.tsx): fades in, so the menu's frost eases into the page's
+   colours rather than changing in one frame. */
+.page-still {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.page-still[data-shown] {
+  opacity: 1;
+}
 /* Highlighted rows: no fill of their own. The shared hover pill (menu-hover-pill.tsx) slides under them instead,
    as in the sidebar. Destructive rows keep their red fill (the pill fades out over them). */
 :is([data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="select-content"], .menu-glass)
