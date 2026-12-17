@@ -141,15 +141,56 @@ function onKey(action: BrowserKey) {
   }
 }
 
+/** Settings > Browser: how long a tab out of sight waits to be put to sleep and to be unloaded. Per device. */
+export const SLEEP_OPTIONS = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes", 0: "Never" } as const;
+export const UNLOAD_OPTIONS = { 15: "15 minutes", 30: "30 minutes", 60: "1 hour", 120: "2 hours", 0: "Never" } as const;
+const minutes = (key: string, fallback: number) => {
+  const v = Number(localStorage.getItem(key) ?? fallback);
+  return Number.isFinite(v) && v >= 0 ? v : fallback;
+};
+let sleepTimes = { sleep: minutes("tabSleepMinutes", 5), unload: minutes("tabUnloadMinutes", 30) };
+const sleepListeners = new Set<() => void>();
+
+function sendSleepTimes() {
+  void api.browser.setSleep(sleepTimes.sleep || null, sleepTimes.unload || null).catch(fail);
+}
+
+/** Minutes, 0 for never. */
+export function setSleepTimes(next: Partial<typeof sleepTimes>) {
+  sleepTimes = { ...sleepTimes, ...next };
+  localStorage.setItem("tabSleepMinutes", String(sleepTimes.sleep));
+  localStorage.setItem("tabUnloadMinutes", String(sleepTimes.unload));
+  sleepListeners.forEach((l) => l());
+  if (started) sendSleepTimes();
+}
+
+export const useSleepTimes = () =>
+  useSyncExternalStore(
+    (l) => {
+      sleepListeners.add(l);
+      return () => sleepListeners.delete(l);
+    },
+    () => sleepTimes,
+  );
+
 function start() {
   if (started || !("__TAURI_INTERNALS__" in window)) return;
   started = true;
   void api.browser.onTab((info) => {
     const was = state.tabs.find((t) => t.id === info.id);
+    if (!was) return;
+    // An unloaded tab loading again keeps its title and icon until the page has its own, and stays
+    // faded until it has loaded.
+    if (was.unloaded) {
+      info = { ...info, title: info.title || was.title, favicon: info.favicon ?? was.favicon, unloaded: info.loading || !info.url.startsWith("http") };
+    }
     // (WebView2 often reports the same state twice: nothing to redraw then.)
-    if (!was || sameTab(was, info)) return;
+    if (sameTab(was, info)) return;
     set({ tabs: state.tabs.map((t) => (t.id === info.id ? info : t)) });
   });
+  void api.browser.onUnloaded((id) =>
+    set({ tabs: state.tabs.map((t) => (t.id === id ? { ...t, unloaded: true, loading: false } : t)) }));
+  sendSleepTimes();
   void api.browser.onOpened(({ id, opener }) => {
     // Right after the tab that opened it, in front.
     const at = state.tabs.findIndex((t) => t.id === opener);
@@ -163,7 +204,7 @@ function start() {
 
 const sameTab = (a: BrowserTabInfo, b: BrowserTabInfo) =>
   a.url === b.url && a.title === b.title && a.favicon === b.favicon && a.loading === b.loading &&
-  a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward;
+  a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward && !!a.unloaded === !!b.unloaded;
 
 function subscribe(l: () => void) {
   start();

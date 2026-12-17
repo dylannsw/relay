@@ -42,6 +42,8 @@ export interface BrowserTabInfo {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** Unloaded after a long time out of sight: only the address is kept, and showing it loads the page again. */
+  unloaded?: boolean;
 }
 
 /** A Relay shortcut pressed while a page had focus. */
@@ -232,6 +234,11 @@ export const api = {
     onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
     onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
+    /** A tab was unloaded after a long time out of sight. */
+    onUnloaded: (cb: (id: number) => void) => listen<number>("browser-unloaded", (e) => cb(e.payload)),
+    /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */
+    setSleep: (sleepMinutes: number | null, unloadMinutes: number | null) =>
+      invoke<void>("browser_set_sleep", { sleepMinutes, unloadMinutes }),
     onKey: (cb: (action: BrowserKey) => void) => listen<BrowserKey>("browser-key", (e) => cb(e.payload)),
     /** A tab's page has first painted (DOMContentLoaded). */
     onPainted: (cb: (id: number) => void) => listen<number>("browser-painted", (e) => cb(e.payload)),

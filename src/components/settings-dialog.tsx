@@ -113,6 +113,7 @@ import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
+import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
 import { relativeTime } from "@/format";
 import {
@@ -1223,6 +1224,7 @@ function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: Chat
 /** Browser: where links from mail, chats, calendar, bookmarks and Code open. */
 function BrowserTab() {
   const target = useLinkTarget();
+  const times = useSleepTimes();
   return (
     <div className="flex flex-col divide-y">
       <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
@@ -1235,7 +1237,33 @@ function BrowserTab() {
           </SelectContent>
         </Select>
       </SettingRow>
+      <SettingRow title="Put tabs to sleep after" description="A tab you haven't looked at for this long stops running and gives back most of its memory. Clicking it wakes it where you left it.">
+        <MinutesSelect label="Put tabs to sleep after" value={times.sleep} options={SLEEP_OPTIONS} onChange={(sleep) => setSleepTimes({ sleep })} />
+      </SettingRow>
+      <SettingRow title="Unload tabs after" description="A tab you haven't looked at for this long is closed down, keeping only its address, and loads again when you click it. Tabs playing sound and the tab in front stay loaded.">
+        <MinutesSelect label="Unload tabs after" value={times.unload} options={UNLOAD_OPTIONS} onChange={(unload) => setSleepTimes({ unload })} />
+      </SettingRow>
     </div>
+  );
+}
+
+function MinutesSelect({ label, value, options, onChange }: {
+  label: string;
+  value: number;
+  options: Record<number, string>;
+  onChange: (minutes: number) => void;
+}) {
+  // A time saved that isn't on the list (set by hand) still shows.
+  const all: Record<number, string> = value in options ? options : { ...options, [value]: `${value} minutes` };
+  // Never (0) goes last.
+  const ids = Object.keys(all).map(Number).sort((a, b) => (a || Infinity) - (b || Infinity));
+  return (
+    <Select value={String(value)} onValueChange={(v) => onChange(Number(v))}>
+      <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {ids.map((id) => <SelectItem key={id} value={String(id)}>{all[id]}</SelectItem>)}
+      </SelectContent>
+    </Select>
   );
 }
 

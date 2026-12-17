@@ -592,7 +592,8 @@ function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
               onView({ kind: "browser" });
             }}
             onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
-            className="pr-8"
+            // An unloaded tab is faded, as in Zen: clicking it loads the page again.
+            className={cn("pr-8", t.unloaded && "[&>img]:opacity-50 [&>span]:opacity-60 [&>svg]:opacity-50")}
           >
             {t.loading ? (
               <Spinner />

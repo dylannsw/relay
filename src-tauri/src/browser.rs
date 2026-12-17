@@ -10,7 +10,8 @@
 //!
 //! Events to the interface: `browser-tab` (a tab's title, address, icon, loading and history),
 //! `browser-opened` (a page opened a new tab), `browser-closed` (a page closed itself) and
-//! `browser-key` (a Relay shortcut pressed while a page had focus).
+//! `browser-key` (a Relay shortcut pressed while a page had focus) and `browser-unloaded` (a tab out of
+//! sight long enough was unloaded; showing it again reloads its page).
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -71,13 +72,13 @@ pub async fn browser_navigate(app: AppHandle, id: u32, url: String) -> Result<()
 /// `back`, `forward`, `reload` or `stop`.
 #[tauri::command]
 pub async fn browser_command(app: AppHandle, id: u32, action: String) -> Result<()> {
-    imp::run(&app, move |_| imp::command(id, &action))
+    imp::run(&app, move |app| imp::command(app, id, &action))
 }
 
 /// Makes `id` the tab that shows; `focus` moves keyboard focus into the page.
 #[tauri::command]
 pub async fn browser_activate(app: AppHandle, id: u32, focus: bool) -> Result<()> {
-    imp::run(&app, move |_| imp::activate(id, focus))
+    imp::run(&app, move |app| imp::activate(app, id, focus))
 }
 
 #[tauri::command]
@@ -136,18 +137,25 @@ pub(crate) fn common_color(picture: &[u8], rows: u32) -> Option<TopColor> {
     Some(TopColor { rgb: [(r / n) as u8, (g / n) as u8, (b / n) as u8], share: n as f32 / total as f32 })
 }
 
+/// How long a tab out of sight waits before it's put to sleep (suspended) and before it's unloaded,
+/// in minutes; `None` for never (Settings > Browser).
+#[tauri::command]
+pub async fn browser_set_sleep(app: AppHandle, sleep_minutes: Option<u32>, unload_minutes: Option<u32>) -> Result<()> {
+    imp::run(&app, move |_| imp::set_sleep(sleep_minutes, unload_minutes))
+}
+
 /// The window moved: pages' own pop-ups (a `<select>`'s list) follow it.
 pub fn window_moved(app: &AppHandle) {
     let _ = imp::run(app, |_| imp::moved());
 }
 
-/// Puts tabs that have been out of sight for a while to sleep, every minute.
+/// Puts tabs that have been out of sight for a while to sleep, or unloads them, every minute.
 pub fn spawn_sleeper(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             tick.tick().await;
-            let _ = imp::run(&app, |_| imp::sleep_idle());
+            let _ = imp::run(&app, |app| imp::sleep_idle(app));
         }
     });
 }
@@ -189,9 +197,11 @@ mod imp {
     use super::{Bounds, Opened, TabInfo};
     use crate::error::{msg, Result};
 
-    /// A tab out of sight this long is suspended: its scripts stop and most of its memory is freed.
-    /// Clicking it wakes it where it was.
+    /// Until Settings says otherwise: a tab out of sight 5 minutes is suspended (its scripts stop and
+    /// most of its memory is freed; clicking it wakes it where it was), and after 30 minutes it's
+    /// unloaded (only its address kept; clicking it loads the page again).
     const SLEEP_AFTER: Duration = Duration::from_secs(5 * 60);
+    const UNLOAD_AFTER: Duration = Duration::from_secs(30 * 60);
 
     static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -204,8 +214,10 @@ mod imp {
         visible: bool,
         /// The tab in front (even behind a menu): its memory level is set when this changes.
         foreground: bool,
-        /// When it was last hidden, while it's out of sight and awake.
+        /// When it was last hidden, while it's out of sight.
         hidden_since: Option<Instant>,
+        /// Suspended, until it shows again.
+        asleep: bool,
     }
 
     type Pending = Box<dyn FnOnce(&AppHandle, &ICoreWebView2Environment)>;
@@ -218,6 +230,11 @@ mod imp {
         tabs: HashMap<u32, Tab>,
         active: Option<u32>,
         bounds: Option<Bounds>,
+        /// Unloaded tabs: their page is gone and only the address is kept, to load again on showing.
+        unloaded: HashMap<u32, String>,
+        /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
+        sleep_after: Option<Option<Duration>>,
+        unload_after: Option<Option<Duration>>,
     }
 
     thread_local! {
@@ -374,7 +391,7 @@ mod imp {
                     let webview = unsafe { controller.CoreWebView2()? };
                     unsafe { wire(&handle, id, &controller, &webview)? };
                     with(|b| {
-                        b.tabs.insert(id, Tab { host: hwnd, controller, webview: webview.clone(), visible: true, foreground: false, hidden_since: None });
+                        b.tabs.insert(id, Tab { host: hwnd, controller, webview: webview.clone(), visible: true, foreground: false, hidden_since: None, asleep: false });
                         if active || b.active.is_none() {
                             b.active = Some(id);
                         }
@@ -594,13 +611,20 @@ mod imp {
         });
     }
 
-    pub fn navigate(_app: &AppHandle, id: u32, url: &str) -> Result<()> {
+    pub fn navigate(app: &AppHandle, id: u32, url: &str) -> Result<()> {
+        if with(|b| b.unloaded.contains_key(&id)) {
+            return wake(app, id, Some(url.to_string()), false);
+        }
         let (_, webview) = tab_parts(id).ok_or_else(|| msg("That tab is closed."))?;
         // SAFETY: main thread.
         unsafe { webview.Navigate(&HSTRING::from(url)) }.map_err(|e| msg(e.to_string()))
     }
 
-    pub fn command(id: u32, action: &str) -> Result<()> {
+    pub fn command(app: &AppHandle, id: u32, action: &str) -> Result<()> {
+        // An unloaded tab has no history to go through: reload brings its page back, the rest wait.
+        if with(|b| b.unloaded.contains_key(&id)) {
+            return if action == "reload" { wake(app, id, None, false) } else { Ok(()) };
+        }
         let (_, webview) = tab_parts(id).ok_or_else(|| msg("That tab is closed."))?;
         // SAFETY: main thread.
         unsafe {
@@ -615,7 +639,11 @@ mod imp {
         .map_err(|e| msg(e.to_string()))
     }
 
-    pub fn activate(id: u32, focus: bool) -> Result<()> {
+    pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<()> {
+        if with(|b| b.unloaded.contains_key(&id)) {
+            with(|b| b.active = Some(id));
+            return wake(app, id, None, focus);
+        }
         with(|b| b.active = Some(id));
         apply();
         if focus {
@@ -632,6 +660,7 @@ mod imp {
             if b.active == Some(id) {
                 b.active = None;
             }
+            b.unloaded.remove(&id);
             b.tabs.remove(&id)
         });
         set_loading(id, false);
@@ -668,6 +697,7 @@ mod imp {
                     tab.foreground = foreground;
                     if show {
                         tab.hidden_since = None;
+                        tab.asleep = false;
                     } else if changed {
                         tab.hidden_since = Some(Instant::now());
                     }
@@ -813,17 +843,42 @@ mod imp {
         Ok(())
     }
 
-    pub fn sleep_idle() -> Result<()> {
-        let sleepy: Vec<_> = with(|b| {
-            b.tabs
-                .values_mut()
-                .filter(|t| t.hidden_since.is_some_and(|at| at.elapsed() >= SLEEP_AFTER))
-                .map(|t| {
+    pub fn set_sleep(sleep_minutes: Option<u32>, unload_minutes: Option<u32>) -> Result<()> {
+        let minutes = |m: Option<u32>| m.map(|m| Duration::from_secs(u64::from(m.max(1)) * 60));
+        with(|b| {
+            b.sleep_after = Some(minutes(sleep_minutes));
+            b.unload_after = Some(minutes(unload_minutes));
+        });
+        Ok(())
+    }
+
+    /// Whether a tab's page is playing sound: it's never unloaded then (nor can it be suspended).
+    fn playing_audio(webview: &ICoreWebView2) -> bool {
+        let mut playing = BOOL::default();
+        // SAFETY: main thread.
+        webview.cast::<ICoreWebView2_8>().is_ok_and(|w| unsafe { w.IsDocumentPlayingAudio(&mut playing) }.is_ok() && playing.as_bool())
+    }
+
+    /// Tabs out of sight past the sleep time are suspended; past the unload time, unloaded. The tab in
+    /// front is never unloaded (it shows the moment you're back on the Browser page), nor one playing
+    /// sound.
+    pub fn sleep_idle(app: &AppHandle) -> Result<()> {
+        let (sleep_after, unload_after, active) = with(|b| {
+            (b.sleep_after.unwrap_or(Some(SLEEP_AFTER)), b.unload_after.unwrap_or(Some(UNLOAD_AFTER)), b.active)
+        });
+        let mut sleepy = Vec::new();
+        let mut unload = Vec::new();
+        with(|b| {
+            for (id, t) in b.tabs.iter_mut() {
+                let Some(hidden) = t.hidden_since.map(|at| at.elapsed()) else { continue };
+                if unload_after.is_some_and(|after| hidden >= after) && active != Some(*id) {
+                    unload.push((*id, t.webview.clone()));
+                } else if !t.asleep && sleep_after.is_some_and(|after| hidden >= after) {
                     // Asked once; showing the tab again wakes it and restarts the clock.
-                    t.hidden_since = None;
-                    t.webview.clone()
-                })
-                .collect()
+                    t.asleep = true;
+                    sleepy.push(t.webview.clone());
+                }
+            }
         });
         for webview in sleepy {
             if let Ok(w3) = webview.cast::<ICoreWebView2_3>() {
@@ -832,7 +887,48 @@ mod imp {
                 let _ = unsafe { w3.TrySuspend(&done) };
             }
         }
+        for (id, webview) in unload {
+            if playing_audio(&webview) {
+                continue;
+            }
+            // SAFETY: main thread.
+            let url = read(|s| unsafe { webview.Source(s) });
+            if !url.starts_with("http") {
+                continue;
+            }
+            let tab = with(|b| {
+                b.unloaded.insert(id, url);
+                b.tabs.remove(&id)
+            });
+            set_loading(id, false);
+            if let Some(tab) = tab {
+                // SAFETY: main thread.
+                unsafe {
+                    let _ = tab.controller.Close();
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(tab.host.0 as _);
+                }
+            }
+            let _ = app.emit("browser-unloaded", id);
+        }
         Ok(())
+    }
+
+    /// Loads an unloaded tab again, at its own address or at `url`, under the same id.
+    fn wake(app: &AppHandle, id: u32, url: Option<String>, focus: bool) -> Result<()> {
+        let Some(kept) = with(|b| b.unloaded.remove(&id)) else { return Ok(()) };
+        let url = url.unwrap_or(kept);
+        let active = with(|b| b.active == Some(id));
+        create_tab(app, id, active, move |_, webview| {
+            // SAFETY: main thread.
+            unsafe { webview.Navigate(&HSTRING::from(url))? };
+            if focus {
+                if let Some((controller, _)) = tab_parts(id) {
+                    // SAFETY: main thread.
+                    let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                }
+            }
+            Ok(())
+        })
     }
 }
 
@@ -849,12 +945,13 @@ mod imp {
         Err(msg("The browser is only available on Windows."))
     }
     pub fn navigate(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }
-    pub fn command(_: u32, _: &str) -> Result<()> { Ok(()) }
-    pub fn activate(_: u32, _: bool) -> Result<()> { Ok(()) }
+    pub fn command(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }
+    pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> { Ok(()) }
+    pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> { Ok(()) }
     pub fn close(_: u32) -> Result<()> { Ok(()) }
     pub fn layout(_: Option<Bounds>) -> Result<()> { Ok(()) }
     pub fn moved() -> Result<()> { Ok(()) }
-    pub fn sleep_idle() -> Result<()> { Ok(()) }
+    pub fn sleep_idle(_: &AppHandle) -> Result<()> { Ok(()) }
     pub fn watch_scroll(_: &AppHandle) -> Result<()> { Ok(()) }
     pub async fn top_color(_: &AppHandle, _: u32) -> Result<Option<super::TopColor>> { Ok(None) }
 }
