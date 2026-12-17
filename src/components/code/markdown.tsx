@@ -1,11 +1,11 @@
 import { createContext, useContext, type ComponentProps, type ReactNode } from "react";
 import { defaultRehypePlugins, type Components, type ExtraProps } from "streamdown";
-import { api } from "@/api";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { cn } from "@/lib/utils";
 import { MarkdownCodeBlock } from "./code-view";
 import { PREVIEW_LANGS, PreviewBlock } from "./preview-block";
+import { openLink } from "@/browser/links";
 
 /**
  * Claude's replies, through Streamdown. Raw HTML in the text is shown as text, never rendered
@@ -49,7 +49,7 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
       onClick={(e) => {
         e.preventDefault();
         if (file) openFile?.(file.path, file.line);
-        else if (href && /^https?:/i.test(href)) void api.openExternal(href);
+        else if (href && /^https?:/i.test(href)) void openLink(href);
       }}
     >
       {children}

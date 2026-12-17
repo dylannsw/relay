@@ -20,6 +20,7 @@ import { addDays, daySpan, sameDay } from "@/calendar/layout";
 import { describeRule, seriesStart, useSeries } from "@/calendar/repeat";
 import type { Attendee, CalendarEvent, CalendarInfo, RsvpResponse } from "@/types";
 import { clock } from "./event-style";
+import { openLink } from "@/browser/links";
 
 export const RESPONSE: Record<RsvpResponse, { label: string; icon: typeof IconCircleCheck; className: string }> = {
   accepted: { label: "Going", icon: IconCircleCheck, className: "text-success" },
@@ -75,7 +76,7 @@ export function ReadOnlyDetails({ event: e, calendar }: { event: CalendarEvent; 
             <button
               type="button"
               className="text-left underline-offset-2 hover:underline"
-              onClick={() => void api.openExternal(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(e.location)}`)}
+              onClick={() => void openLink(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(e.location)}`)}
             >
               {e.location}
             </button>

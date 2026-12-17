@@ -15,6 +15,7 @@ import { deleteMany, reply, type Rsvp } from "@/calendar/edit";
 import type { CalendarEvent, EditScope } from "@/types";
 import { RESPONSE } from "./event-details";
 import { timeRange } from "./event-style";
+import { openLink } from "@/browser/links";
 
 const REPLIES: { value: Rsvp; label: string }[] = [
   { value: "accepted", label: "Yes" },
@@ -95,7 +96,7 @@ export function EventMenu({ event: e, editable, group, onOpen, onDeleted, childr
           Copy Details
         </ContextMenuItem>
         {e.htmlLink && (
-          <ContextMenuItem onSelect={() => void api.openExternal(e.htmlLink)}>
+          <ContextMenuItem onSelect={() => void openLink(e.htmlLink)}>
             <IconExternalLink />
             Open in Google Calendar
           </ContextMenuItem>

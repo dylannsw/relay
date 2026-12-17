@@ -7,6 +7,7 @@ import {
   IconArrowBackUp,
   IconCheck,
   IconBookmark,
+  IconWorld,
   IconChecklist,
   IconChevronDown,
   IconChevronUp,
@@ -111,6 +112,7 @@ import { AgentConnections, useAgentConnections } from "@/components/code/agent-c
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
+import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
 import { relativeTime } from "@/format";
 import {
@@ -179,6 +181,7 @@ const SECTIONS = [
   { id: "calendar", group: "Features", label: "Calendar", icon: CalendarIcon, note: "Calendar settings save automatically." },
   { id: "tasks", group: "Features", label: "Tasks", icon: IconChecklist, note: "Tasks settings save automatically." },
   { id: "bookmarks", group: "Features", label: "Bookmarks", icon: IconBookmark, note: "Bookmark settings save automatically." },
+  { id: "browser", group: "Features", label: "Browser", icon: IconWorld, note: "Browser settings apply right away." },
   { id: "appearance", group: "Relay", label: "Appearance", icon: IconPalette, note: "Appearance changes apply right away." },
   { id: "shortcuts", group: "Relay", label: "Shortcuts", icon: IconKeyboard, note: "Shortcut changes save automatically." },
   { id: "updates", group: "Relay", label: "Updates", icon: IconRefreshDot, note: "Relay updates download from GitHub Releases." },
@@ -256,6 +259,10 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
             <TabsContent value="bookmarks">
               <SectionTitle>Bookmarks</SectionTitle>
               <BookmarksTab />
+            </TabsContent>
+            <TabsContent value="browser">
+              <SectionTitle>{SECTIONS.find((x) => x.id === "browser")!.label}</SectionTitle>
+              <BrowserTab />
             </TabsContent>
             <TabsContent value="calendar">
               <SectionTitle>{SECTIONS.find((x) => x.id === "calendar")!.label}</SectionTitle>
@@ -1210,6 +1217,25 @@ function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: Chat
         ))}
       </SelectContent>
     </Select>
+  );
+}
+
+/** Browser: where links from mail, chats, calendar, bookmarks and Code open. */
+function BrowserTab() {
+  const target = useLinkTarget();
+  return (
+    <div className="flex flex-col divide-y">
+      <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
+        <Select value={target} onValueChange={(v) => setLinkTarget(v as LinkTarget)}>
+          <SelectTrigger aria-label="Open links in"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {(Object.keys(LINK_TARGETS) as LinkTarget[]).map((id) => (
+              <SelectItem key={id} value={id}>{LINK_TARGETS[id]}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingRow>
+    </div>
   );
 }
 

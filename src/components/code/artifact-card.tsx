@@ -1,7 +1,7 @@
 ﻿import { createContext, useContext } from "react";
 import { IconChevronRight, IconPalette } from "@tabler/icons-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AgentItem, AgentToolItem } from "@/agent/types";
+import { openLink } from "@/browser/links";
 
 /**
  * Pages Claude publishes to claude.ai (artifacts), from the Claude app's artifacts server. A
@@ -57,7 +57,7 @@ export function ArtifactCard({ item }: { item: AgentToolItem }) {
   const a = artifactOf(item);
   if (!a) return null;
   const title = titles.get(a.url) || titles.get(a.slug) || a.title || "Artifact";
-  const open = () => void openUrl(a.url).catch(() => window.open(a.url, "_blank"));
+  const open = () => void openLink(a.url);
   return (
     // The menus' frosted glass, with the icon's purple glowing through from behind it. The icon and
     // the chevron sit the same 16px in from each side; the glow is centred on the icon (16px + half its 20px), so the title reads centred between them.

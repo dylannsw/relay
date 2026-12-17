@@ -4,8 +4,8 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { quickAddTask } from "@/tasks/quick-add";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { api } from "@/api";
 import { escapeHtml } from "@/format";
+import { openLink } from "@/browser/links";
 
 const REMOTE_RE = /(?:src|background|srcset)\s*=\s*["']?\s*(?:https?:)?\/\/|url\(\s*["']?\s*(?:https?:)?\/\//i;
 
@@ -80,7 +80,7 @@ export function EmailFrame({ html, text, onMailto }: Props) {
       ev.preventDefault();
       const href = a.getAttribute("href") ?? "";
       if (/^mailto:/i.test(href)) onMailtoRef.current(decodeURIComponent(href.slice(7).split("?")[0]));
-      else if (/^https?:/i.test(href)) void api.openExternal(href);
+      else if (/^https?:/i.test(href)) void openLink(href);
     });
     // Right-clicking highlighted text offers "Add as task". The frame is its own document, so the event
     // is replayed on the wrapper (at the same spot) for the menu to open there. Without a selection there

@@ -2,13 +2,15 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { api } from "@/api";
 import type { TgEntity } from "@/telegram/types";
+import { openLink } from "@/browser/links";
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
 
-function openLink(raw: string) {
+function openRaw(raw: string) {
   const url = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : raw.includes("@") && !raw.includes("/") ? `mailto:${raw}` : `https://${raw}`;
   // Only web and mail links leave Relay.
-  if (/^(https?|mailto):/i.test(url)) void api.openExternal(url);
+  if (/^https?:/i.test(url)) void openLink(url);
+  else if (/^mailto:/i.test(url)) void api.openExternal(url);
 }
 
 function Link({ href, children }: { href: string; children: ReactNode }) {
@@ -18,7 +20,7 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        openLink(href);
+        openRaw(href);
       }}
       className="break-all text-link underline decoration-link/40 underline-offset-2 hover:decoration-link"
     >

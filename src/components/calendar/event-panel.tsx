@@ -1,6 +1,5 @@
 import { IconAlignLeft, IconExternalLink, IconTrash, IconX } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
-import { api } from "@/api";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -10,6 +9,7 @@ import { plainText } from "@/calendar/layout";
 import type { CalendarEvent, CalendarInfo } from "@/types";
 import { MeetRow, ReadOnlyDetails, RESPONSE, Row } from "./event-details";
 import { EventEditor, type Draft } from "./event-editor";
+import { openLink } from "@/browser/links";
 
 const REPLIES: { value: Rsvp; label: string }[] = [
   { value: "accepted", label: "Yes" },
@@ -96,7 +96,7 @@ export function EventPanel(props: {
       {e && (e.htmlLink || editable) && (
         <div className="flex shrink-0 items-center gap-2 border-t px-5 py-3">
           {e.htmlLink && (
-            <Button variant="outline" size="sm" onClick={() => void api.openExternal(e.htmlLink)}>
+            <Button variant="outline" size="sm" onClick={() => void openLink(e.htmlLink)}>
               <IconExternalLink />
               Open in Google Calendar
             </Button>

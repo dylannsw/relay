@@ -17,9 +17,11 @@ export interface BrowserState {
    */
   barSeq: number;
   barTarget: "current" | "new";
+  /** Bumped to bring the Browser page to the front (a link from Relay opened a tab). */
+  showSeq: number;
 }
 
-let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barTarget: "current" };
+let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barTarget: "current", showSeq: 0 };
 const listeners = new Set<() => void>();
 let started = false;
 
@@ -66,6 +68,9 @@ export function go(input: string, target: "current" | "new") {
 export function newTab() {
   set({ drafting: true, barTarget: "new", barSeq: state.barSeq + 1 });
 }
+
+/** Brings the Browser page to the front, from wherever Relay is. */
+export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
 
 /** Ctrl+L: the bar, for the tab in front. */
 export function focusAddress() {

@@ -14,6 +14,7 @@ import { Dialog, DialogDescription, DialogOverlay, DialogPortal, DialogTitle } f
 import { VideoPlayer } from "@/components/ui/video-player";
 import { useBookmarkStill, useBookmarkSwatches } from "./bookmark-art";
 import { useBookmarkGesture, useBookmarkViewport } from "./bookmark-gestures";
+import { openLink } from "@/browser/links";
 
 interface ViewerProps {
   bookmark: Bookmark;
@@ -111,7 +112,7 @@ function ViewerContents({ bookmark, hasPrevious, hasNext, step, onClose, onEdit,
           screen edge: the bar is 52px tall, so the panels' bottom padding is 24 + 52 + 24 (pb-25). */}
       <SelectionBar open ariaLabel="Bookmark actions" className="bottom-6">
         <SelectionBarAction label="Open source in browser" text="Open in Browser" icon={<IconExternalLink />} disabled={!source}
-          onClick={() => source && safe(() => api.openExternal(source.href))} />
+          onClick={() => source && safe(() => openLink(source.href))} />
         <SelectionBarAction label="Reveal media file in folder" text="Reveal in Folder" icon={<IconFolderOpen />} disabled={!mediaPath}
           onClick={() => mediaPath && safe(() => api.revealBookmarkMedia(mediaPath))} />
         <SelectionBarAction label="Move to board" text="Move" icon={<IconFolderSymlink />} onClick={onMove} />
@@ -212,7 +213,7 @@ function BookmarkDetails({ bookmark, media, dimensions, onEdit }: { bookmark: Bo
         {date && <DetailsRow label="Clipped">{date}</DetailsRow>}
         {source && <DetailsRow label="Source">
           <button type="button" title={source.href} className="max-w-full break-all text-left text-primary underline underline-offset-2"
-            onClick={() => void api.openExternal(source.href).catch((error) => toast.error(errorText(error)))}>{source.hostname}</button>
+            onClick={() => void openLink(source.href).catch((error) => toast.error(errorText(error)))}>{source.hostname}</button>
         </DetailsRow>}
         {bookmark.description && <DetailsRow label="Description">{bookmark.description}</DetailsRow>}
         {bookmark.author && <DetailsRow label="Author">{bookmark.author}</DetailsRow>}

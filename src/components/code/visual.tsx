@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { framePage } from "@/lib/frame-page";
 import { IconChartDots3, IconCopy, IconDots, IconFileCode, IconPhoto } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openLink } from "@/browser/links";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import type { AgentToolItem } from "@/agent/types";
@@ -195,7 +195,7 @@ export function Visual({ item }: { item: AgentToolItem }) {
       const m = e.data as { relayVisual?: number; height?: unknown; open?: unknown; png?: unknown; captureError?: unknown } | null;
       if (!m || m.relayVisual !== 1) return;
       if (typeof m.height === "number" && m.height > 0) setHeight(Math.ceil(m.height));
-      if (typeof m.open === "string" && /^https?:\/\//i.test(m.open)) void openUrl(m.open).catch(() => window.open(m.open as string, "_blank"));
+      if (typeof m.open === "string" && /^https?:\/\//i.test(m.open)) void openLink(m.open);
       if (typeof m.png === "string") capture.current?.resolve(m.png);
       if (typeof m.captureError === "string") capture.current?.reject(new Error(m.captureError));
       if (typeof m.png === "string" || typeof m.captureError === "string") capture.current = null;

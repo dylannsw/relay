@@ -658,6 +658,15 @@ export default function App() {
     openCommandBar();
   }, [barSeq]);
 
+  // A link from mail, chats, Code and so on opened a tab: show it. Where you were stays as it was.
+  const showSeq = useBrowserSelect((s) => s.showSeq);
+  const lastShowSeq = useRef(showSeq);
+  useEffect(() => {
+    if (showSeq === lastShowSeq.current) return;
+    lastShowSeq.current = showSeq;
+    setView({ kind: "browser" });
+  }, [showSeq]);
+
   /** Searches the current view, the same way the list does. */
   const searchMessages = (q: string) =>
     api.listMessages({

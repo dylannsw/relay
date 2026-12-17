@@ -9,6 +9,7 @@ import { api, errorText } from "@/api";
 import { quick } from "@/lib/motion";
 import { setStatus } from "@/telegram/store";
 import type { TgStatus } from "@/telegram/types";
+import { openLink } from "@/browser/links";
 
 const STEPS = ["keys", "phone", "code"] as const;
 
@@ -140,7 +141,7 @@ function KeysStep({ busy, error, onSubmit }: { busy: boolean; error: string | nu
         <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-muted-foreground marker:text-muted-foreground">
           <li>
             Open{" "}
-            <button type="button" className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4 hover:text-primary" onClick={() => void api.openExternal("https://my.telegram.org/apps")}>
+            <button type="button" className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4 hover:text-primary" onClick={() => void openLink("https://my.telegram.org/apps")}>
               <span>my.telegram.org</span>
               <IconExternalLink className="size-3.5" />
             </button>{" "}
