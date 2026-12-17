@@ -95,6 +95,8 @@ export interface CaptureRequest {
   url: string | null;
   files: string[];
   boardId: string | null;
+  /** A picture on the page at `url` (right-click in a tab): saved as the bookmark's media, with the page's link. */
+  image?: string | null;
 }
 
 export type CaptureStage = "reading" | "downloading" | "capturing" | "saving";

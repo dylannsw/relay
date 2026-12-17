@@ -26,6 +26,26 @@ impl Remote {
     }
 }
 
+/// A picture saved from a page (right-click in a tab): the full-size copy where the site serves
+/// smaller ones in its feeds (X's `name=small`, Pinterest's `/236x/`), with the picture as shown to
+/// fall back on.
+pub fn full_size(image: Url) -> Remote {
+    static PIN_SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/(\d+x\d*)/").unwrap());
+    let host = image.host_str().unwrap_or_default();
+    let mut original = image.clone();
+    if host == "pbs.twimg.com" && image.path().starts_with("/media/") {
+        let pairs: Vec<(String, String)> = image.query_pairs().filter(|(k, _)| k != "name").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        original.query_pairs_mut().clear().extend_pairs(pairs).append_pair("name", "orig");
+    } else if host == "i.pinimg.com" && PIN_SIZE.is_match(image.path()) {
+        original.set_path(&PIN_SIZE.replace(image.path(), "/originals/"));
+    }
+    if original == image {
+        Remote::image(image)
+    } else {
+        Remote { url: original, fallback: Some(image), video: false }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Found {
     pub title: Option<String>,
@@ -397,6 +417,19 @@ mod tests {
         let token = syndication_token("1712345678901234567");
         assert!(!token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric()));
         assert_eq!(token, syndication_token("1712345678901234567"));
+    }
+
+    #[test]
+    fn saved_pictures_use_full_size_copies() {
+        let x = full_size(Url::parse("https://pbs.twimg.com/media/GabcXYZ?format=jpg&name=small").unwrap());
+        assert_eq!(x.url.as_str(), "https://pbs.twimg.com/media/GabcXYZ?format=jpg&name=orig");
+        assert_eq!(x.fallback.unwrap().as_str(), "https://pbs.twimg.com/media/GabcXYZ?format=jpg&name=small");
+        let pin = full_size(Url::parse("https://i.pinimg.com/236x/ab/cd/ef/abcdef.jpg").unwrap());
+        assert_eq!(pin.url.as_str(), "https://i.pinimg.com/originals/ab/cd/ef/abcdef.jpg");
+        assert!(pin.fallback.is_some());
+        let other = full_size(Url::parse("https://example.com/236x/photo.jpg").unwrap());
+        assert_eq!(other.url.as_str(), "https://example.com/236x/photo.jpg");
+        assert!(other.fallback.is_none());
     }
 
     #[test]

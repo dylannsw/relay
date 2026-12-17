@@ -3,7 +3,7 @@
 // keep running when you leave the Browser page; this store outlives the page too.
 
 import { useSyncExternalStore } from "react";
-import { api, errorText, type BrowserKey, type BrowserTabInfo } from "@/api";
+import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
 import { toast } from "sonner";
 
 export interface BrowserState {
@@ -19,9 +19,16 @@ export interface BrowserState {
   barTarget: "current" | "new";
   /** Bumped to bring the Browser page to the front (a link from Relay opened a tab). */
   showSeq: number;
+  /** A page's right-click menu, drawn in Relay's style. */
+  menu: BrowserMenu | null;
+  /**
+   * A still of the page, drawn in its place while something of Relay's is over it (the live page is a
+   * native layer above Relay's HTML). Kept after the menu closes while a dialog it opened is up.
+   */
+  still: string | null;
 }
 
-let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barTarget: "current", showSeq: 0 };
+let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barTarget: "current", showSeq: 0, menu: null, still: null };
 const listeners = new Set<() => void>();
 let started = false;
 
@@ -68,6 +75,22 @@ export function go(input: string, target: "current" | "new") {
 export function newTab() {
   set({ drafting: true, barTarget: "new", barSeq: state.barSeq + 1 });
 }
+
+/** Answers the page's menu: the row chosen, or null when it closed. */
+export function closeMenu(command: number | null) {
+  const menu = state.menu;
+  if (!menu) return;
+  set({ menu: null });
+  void api.browser.menuChoose(menu.request, command).catch(fail);
+}
+
+/** The page is back on top: its still goes. */
+export const dropStill = () => state.still && set({ still: null });
+
+/** Covering and uncovering, in the order asked (each waits for the one before). */
+let covering: Promise<unknown> = Promise.resolve();
+export const coverPage = (covered: boolean) =>
+  (covering = covering.then(() => api.browser.cover(covered)).catch(() => {}));
 
 /** Brings the Browser page to the front, from wherever Relay is. */
 export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
@@ -138,6 +161,7 @@ function onKey(action: BrowserKey) {
     case "prevTab": return step(-1);
     case "commandBar": return replay("k", false);
     case "addTask": return replay("K", true);
+    case "bookmark": return void import("./bookmark").then((m) => m.bookmarkPage());
   }
 }
 
@@ -200,6 +224,11 @@ function start() {
   });
   void api.browser.onClosed((id) => closeTab(id));
   void api.browser.onKey(onKey);
+  void api.browser.onMenu((menu) => {
+    // A menu still open from before is answered first: WebView2 waits on each one.
+    if (state.menu) void api.browser.menuChoose(state.menu.request, null).catch(() => {});
+    set({ menu, still: menu.snapshot });
+  });
 }
 
 const sameTab = (a: BrowserTabInfo, b: BrowserTabInfo) =>

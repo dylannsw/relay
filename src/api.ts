@@ -46,8 +46,34 @@ export interface BrowserTabInfo {
   unloaded?: boolean;
 }
 
+/** One row of a page's right-click menu, as WebView2 offers it. */
+export interface BrowserMenuItem {
+  id: number;
+  /** WebView2's name for the row (`back`, `copyImage`...). */
+  name: string;
+  label: string;
+  kind: "command" | "check" | "radio" | "separator" | "submenu";
+  enabled: boolean;
+  checked: boolean;
+  shortcut: string;
+  children: BrowserMenuItem[];
+}
+
+/** A page's right-click menu, for Relay to draw in its own style over a still of the page. */
+export interface BrowserMenu {
+  request: number;
+  tab: number;
+  /** Physical pixels of the window's client area. */
+  x: number;
+  y: number;
+  items: BrowserMenuItem[];
+  saveImage: { image: string; page: string; link: string | null } | null;
+  /** The page as it looked (a JPEG data URL). */
+  snapshot: string | null;
+}
+
 /** A Relay shortcut pressed while a page had focus. */
-export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask";
+export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark";
 
 /** True inside the Tauri window; false when the UI runs in a plain browser (`npm run dev`). */
 export const isTauri = "__TAURI_INTERNALS__" in window;
@@ -234,6 +260,12 @@ export const api = {
     onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
     onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
+    /** A page's right-click menu, to draw in Relay's style. */
+    onMenu: (cb: (m: BrowserMenu) => void) => listen<BrowserMenu>("browser-menu", (e) => cb(e.payload)),
+    /** Something of Relay's is over the page (it goes beneath Relay, still rendered), or no longer is. */
+    cover: (covered: boolean) => invoke<void>("browser_cover", { covered }),
+    /** The row chosen in a page's menu, or null when it closed without one. */
+    menuChoose: (request: number, command: number | null) => invoke<void>("browser_menu_choose", { request, command }),
     /** A tab was unloaded after a long time out of sight. */
     onUnloaded: (cb: (id: number) => void) => listen<number>("browser-unloaded", (e) => cb(e.payload)),
     /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */

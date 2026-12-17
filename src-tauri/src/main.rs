@@ -115,6 +115,8 @@ fn main() {
             browser::browser_close,
             browser::browser_layout,
             browser::browser_set_sleep,
+            browser::browser_menu_choose,
+            browser::browser_cover,
             browser::browser_top_color,
             taskbar::set_taskbar_icon,
             dictation::dictation_start,

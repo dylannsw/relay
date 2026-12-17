@@ -41,6 +41,10 @@ pub struct CaptureRequest {
     #[serde(default)]
     files: Vec<String>,
     board_id: Option<String>,
+    /// A picture on the page at `url` (right-click in a tab): it is the bookmark's media, and the
+    /// page gives the link and details.
+    #[serde(default)]
+    image: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -379,6 +383,13 @@ pub async fn capture(app: AppHandle, state: Arc<AppState>, vault: String, captur
         },
         None => None,
     };
+    let image = match request.image.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(raw) => match Url::parse(raw) {
+            Ok(image) if fetch::web_url(&image) && url.is_some() => Some(image),
+            _ => return Ok(CaptureOutcome::failed("That picture can't be saved from here.", false)),
+        },
+        None => None,
+    };
     if url.is_none() && request.files.is_empty() {
         return Ok(CaptureOutcome::failed("Add a link or choose a file to save.", false));
     }
@@ -387,14 +398,30 @@ pub async fn capture(app: AppHandle, state: Arc<AppState>, vault: String, captur
     let source = match &url {
         Some(url) => match read_source(url.clone()).await {
             Ok(source) => Some(source),
-            // Chosen files can still be saved under the link when the page can't be read.
-            Err(e) if !request.files.is_empty() => {
+            // Chosen files, or a picture from the page, can still be saved under the link when the
+            // page can't be read (it may need a sign-in the capture doesn't have).
+            Err(e) if !request.files.is_empty() || image.is_some() => {
                 warnings.push(format!("The page details couldn't be read: {}", e.message()));
                 Some(Source { submitted: url.clone(), key: page::capture_key(url), found: Found::default(), direct: None, screenshot: false })
             }
             Err(e) => return Ok(e.into()),
         },
         None => None,
+    };
+
+    // A picture from the page: that picture is the media (each one its own bookmark), and the page
+    // keeps the link, title and author.
+    let source = match (source, &image) {
+        (Some(mut source), Some(image)) => {
+            source.key = page::capture_key(image);
+            source.found.media = vec![sites::full_size(image.clone())];
+            source.found.poster = None;
+            source.found.video_missing = false;
+            source.direct = None;
+            source.screenshot = false;
+            Some(source)
+        }
+        (source, _) => source,
     };
 
     let reservations = &state.bookmark_captures;

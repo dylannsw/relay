@@ -10,7 +10,8 @@
 //!
 //! Events to the interface: `browser-tab` (a tab's title, address, icon, loading and history),
 //! `browser-opened` (a page opened a new tab), `browser-closed` (a page closed itself) and
-//! `browser-key` (a Relay shortcut pressed while a page had focus) and `browser-unloaded` (a tab out of
+//! `browser-key` (a Relay shortcut pressed while a page had focus), `browser-menu` (a page's right-click
+//! menu, for Relay to draw in its own style) and `browser-unloaded` (a tab out of
 //! sight long enough was unloaded; showing it again reloads its page).
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,55 @@ pub struct TabInfo {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+}
+
+/// One row of a page's right-click menu, as WebView2 offers it (Back, Copy image, Inspect...).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuItem {
+    pub id: i32,
+    /// WebView2's name for the row (`back`, `copyImage`...): Relay picks its icon from it.
+    pub name: String,
+    pub label: String,
+    /// `command`, `check`, `radio`, `separator` or `submenu`.
+    pub kind: &'static str,
+    pub enabled: bool,
+    pub checked: bool,
+    pub shortcut: String,
+    pub children: Vec<MenuItem>,
+}
+
+/// A page's right-click menu, for the interface to draw in Relay's own style over a still of the page
+/// (the live page is a native layer above Relay's HTML, so the menu can't be drawn over it).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabMenu {
+    pub request: u32,
+    pub tab: u32,
+    /// Where it was asked for, in physical pixels of the window's client area.
+    pub x: i32,
+    pub y: i32,
+    pub items: Vec<MenuItem>,
+    /// Set on a picture with a web address: Save Image to Bookmarks.
+    pub save_image: Option<SaveImage>,
+    /// The page as it looked (a JPEG data URL), drawn in its place while the menu is open.
+    pub snapshot: Option<String>,
+}
+
+/// The interface's answer to `browser-menu`: the row chosen, or `None` when the menu closed.
+#[tauri::command]
+pub async fn browser_menu_choose(app: AppHandle, request: u32, command: Option<i32>) -> Result<()> {
+    imp::run(&app, move |_| imp::menu_choose(request, command))
+}
+
+/// Save Image to Bookmarks, chosen on a picture in a page: the picture, the page it's on, and where
+/// the picture links to (a post in a feed), if anywhere.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveImage {
+    pub image: String,
+    pub page: String,
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +187,14 @@ pub(crate) fn common_color(picture: &[u8], rows: u32) -> Option<TopColor> {
     Some(TopColor { rgb: [(r / n) as u8, (g / n) as u8, (b / n) as u8], share: n as f32 / total as f32 })
 }
 
+/// Something of Relay's (a menu, a dialog) is over the page, or no longer is. The page then goes
+/// beneath Relay's webview rather than being hidden: it stays rendered, so it comes back without a blank
+/// frame, and Relay can draw a still of it in its place first so the swap can't be seen.
+#[tauri::command]
+pub async fn browser_cover(app: AppHandle, covered: bool) -> Result<()> {
+    imp::run(&app, move |app| imp::cover(app, covered))
+}
+
 /// How long a tab out of sight waits before it's put to sleep (suspended) and before it's unloaded,
 /// in minutes; `None` for never (Settings > Browser).
 #[tauri::command]
@@ -194,7 +252,7 @@ mod imp {
     use windows::core::{Interface, BOOL, HSTRING, PWSTR};
     use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 
-    use super::{Bounds, Opened, TabInfo};
+    use super::{Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
     use crate::error::{msg, Result};
 
     /// Until Settings says otherwise: a tab out of sight 5 minutes is suspended (its scripts stop and
@@ -230,6 +288,8 @@ mod imp {
         tabs: HashMap<u32, Tab>,
         active: Option<u32>,
         bounds: Option<Bounds>,
+        /// Something of Relay's is over the page: it sits beneath Relay's webview (`cover`).
+        covered: bool,
         /// Unloaded tabs: their page is gone and only the address is kept, to load again on showing.
         unloaded: HashMap<u32, String>,
         /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
@@ -491,6 +551,23 @@ mod imp {
             &mut token,
         )?;
 
+        // The page's right-click menu is drawn by Relay, in its own style, with Save Image to Bookmarks
+        // on pictures. Read from WebView2's own menu event: nothing is put in the page.
+        if let Ok(w11) = webview.cast::<ICoreWebView2_11>() {
+            let handle = app.clone();
+            w11.add_ContextMenuRequested(
+                &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    // Never loses the menu: if Relay can't take it, WebView2's own one shows.
+                    if let Err(e) = hand_menu(&handle, id, &args) {
+                        eprintln!("browser: couldn't show the page's menu in Relay's style: {e}");
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
         // window.close(): the interface drops the tab.
         let handle = app.clone();
         webview.add_WindowCloseRequested(
@@ -517,12 +594,7 @@ mod imp {
                 args.SetHandled(true)?;
                 // Shortcuts that type into Relay take the keyboard back from the page.
                 if matches!(action, "newTab" | "address" | "commandBar" | "addTask") {
-                    if let Some(main) = handle.get_webview_window("main") {
-                        let _ = main.with_webview(|w| {
-                            // SAFETY: on the webview's own thread, as `with_webview` guarantees.
-                            let _ = unsafe { w.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
-                        });
-                    }
+                    focus_relay(&handle);
                 }
                 let _ = handle.emit("browser-key", action);
                 Ok(())
@@ -530,6 +602,151 @@ mod imp {
             &mut token,
         )?;
         Ok(())
+    }
+
+    /// The picture a right-click was on, when it has a web address on a web page (a data: or blob:
+    /// picture can't be fetched again).
+    unsafe fn picture(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<Option<SaveImage>> {
+        let target = args.ContextMenuTarget()?;
+        let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND::default();
+        target.Kind(&mut kind)?;
+        if kind != COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
+            return Ok(None);
+        }
+        let mut has_source = BOOL::default();
+        target.HasSourceUri(&mut has_source)?;
+        let image = if has_source.as_bool() { read(|s| target.SourceUri(s)) } else { String::new() };
+        let page = read(|s| target.PageUri(s));
+        if !image.starts_with("http") || !page.starts_with("http") {
+            let scheme = |u: &str| u.split(':').next().unwrap_or("").to_string();
+            eprintln!("browser: no Save Image to Bookmarks for a {} picture on a {} page", scheme(&image), scheme(&page));
+            return Ok(None);
+        }
+        let mut has_link = BOOL::default();
+        let link = (target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool())
+            .then(|| read(|s| target.LinkUri(s)))
+            .filter(|l| l.starts_with("http"));
+        Ok(Some(SaveImage { image, page, link }))
+    }
+
+    /// The rows of a WebView2 menu (and their submenus), with the mnemonic `&`s taken out.
+    unsafe fn menu_items(list: &ICoreWebView2ContextMenuItemCollection) -> windows::core::Result<Vec<MenuItem>> {
+        let mut count = 0u32;
+        list.Count(&mut count)?;
+        let mut items = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let item = list.GetValueAtIndex(i)?;
+            let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+            item.Kind(&mut kind)?;
+            let (mut id, mut enabled, mut checked) = (0i32, BOOL::default(), BOOL::default());
+            item.CommandId(&mut id)?;
+            item.IsEnabled(&mut enabled)?;
+            item.IsChecked(&mut checked)?;
+            let label = read(|s| item.Label(s)).replace("&&", "\u{0}").replace('&', "").replace('\u{0}', "&");
+            let kind = match kind {
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR => "separator",
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU => "submenu",
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_CHECK_BOX => "check",
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_RADIO => "radio",
+                _ => "command",
+            };
+            let children = if kind == "submenu" { menu_items(&item.Children()?)? } else { Vec::new() };
+            items.push(MenuItem {
+                id,
+                name: read(|s| item.Name(s)),
+                label,
+                kind,
+                enabled: enabled.as_bool(),
+                checked: checked.as_bool(),
+                shortcut: read(|s| item.ShortcutKeyDescription(s)),
+                children,
+            });
+        }
+        Ok(items)
+    }
+
+    thread_local! {
+        /// Page menus Relay is showing, until the interface answers: WebView2 waits on the deferral.
+        static MENUS: RefCell<HashMap<u32, (ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2Deferral)>> = RefCell::default();
+    }
+    static NEXT_MENU: AtomicU32 = AtomicU32::new(1);
+
+    /// Takes a page's right-click menu from WebView2 and hands it to the interface (`browser-menu`),
+    /// with a still of the page to draw in its place while the menu is open.
+    unsafe fn hand_menu(app: &AppHandle, tab: u32, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<()> {
+        let Some(bounds) = with(|b| b.bounds) else { return Ok(()) };
+        let items = menu_items(&args.MenuItems()?)?;
+        let save_image = picture(args).unwrap_or(None);
+        let mut at = windows::Win32::Foundation::POINT::default();
+        args.Location(&mut at)?;
+        let deferral = args.GetDeferral()?;
+        args.SetHandled(true)?;
+        let request = NEXT_MENU.fetch_add(1, Ordering::Relaxed);
+        MENUS.with(|m| m.borrow_mut().insert(request, (args.clone(), deferral)));
+        let menu = TabMenu { request, tab, x: bounds.x + at.x, y: bounds.y + at.y, items, save_image, snapshot: None };
+        let handle = app.clone();
+        let send = move |menu: TabMenu| {
+            let params = serde_json::json!({ "format": "jpeg", "quality": 85, "optimizeForSpeed": true });
+            devtools(tab, "Page.captureScreenshot", params, move |shot| {
+                let snapshot = shot
+                    .as_ref()
+                    .and_then(|s| s.get("data"))
+                    .and_then(|d| d.as_str())
+                    .map(|d| format!("data:image/jpeg;base64,{d}"));
+                let _ = handle.emit("browser-menu", TabMenu { snapshot, ..menu });
+            });
+        };
+        if menu.save_image.is_some() {
+            send(menu);
+            return Ok(());
+        }
+        // WebView2 saw no picture, but sites often lay a clear link or box over theirs (Pinterest's
+        // grid, Instagram): look under the click for one.
+        let params = serde_json::json!({ "expression": under_click(at.x, at.y), "returnByValue": true });
+        devtools(tab, "Runtime.evaluate", params, move |found| {
+            let value = found.as_ref().and_then(|f| f.pointer("/result/value"));
+            let text = |k: &str| value.and_then(|v| v.get(k)).and_then(|v| v.as_str()).filter(|u| u.starts_with("http")).map(str::to_string);
+            let save_image = match (text("image"), text("page")) {
+                (Some(image), Some(page)) => Some(SaveImage { image, page, link: text("link") }),
+                _ => None,
+            };
+            send(TabMenu { save_image, ..menu });
+        });
+        Ok(())
+    }
+
+    /// A script for the page: the topmost picture (an <img> or a CSS background) at a point in the
+    /// tab's physical pixels, and the link it sits in or under. Reads only; returns null if none.
+    fn under_click(x: i32, y: i32) -> String {
+        format!(
+            r#"(() => {{
+  const r = window.devicePixelRatio || 1, stack = document.elementsFromPoint({x} / r, {y} / r);
+  const link = (el) => (el.closest("a[href]") || stack.find((e) => e.closest("a[href]"))?.closest("a[href]"))?.href || null;
+  for (const el of stack) {{
+    if (el instanceof HTMLImageElement && /^https?:/.test(el.currentSrc || el.src)) return {{ image: el.currentSrc || el.src, page: location.href, link: link(el) }};
+    const bg = /url\(["']?(https?:[^"')]+)/.exec(getComputedStyle(el).backgroundImage);
+    if (bg && el !== document.body && el !== document.documentElement) return {{ image: bg[1], page: location.href, link: link(el) }};
+  }}
+  return null;
+}})()"#
+        )
+    }
+
+    /// The interface chose a row of a page's menu, or closed it.
+    pub fn menu_choose(request: u32, command: Option<i32>) -> Result<()> {
+        let Some((args, deferral)) = MENUS.with(|m| m.borrow_mut().remove(&request)) else { return Ok(()) };
+        // SAFETY: main thread.
+        unsafe {
+            if let Some(command) = command {
+                let _ = args.SetSelectedCommandId(command);
+            }
+            deferral.Complete().map_err(|e| msg(e.to_string()))?;
+            // The keyboard goes back to the page, as it would after the page's own menu.
+            if let Some((controller, _)) = with(|b| b.active).and_then(tab_parts) {
+                let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            Ok(())
+        }
     }
 
     /// The Relay action for a key pressed in a page, if it's one of Relay's.
@@ -555,6 +772,7 @@ mod imp {
             (k, true) if k == VK_TAB as u32 => "prevTab",
             (k, false) if k == b'K' as u32 => "commandBar",
             (k, true) if k == b'K' as u32 => "addTask",
+            (k, false) if k == b'D' as u32 => "bookmark",
             _ => return None,
         })
     }
@@ -675,15 +893,42 @@ mod imp {
     }
 
     pub fn layout(bounds: Option<Bounds>) -> Result<()> {
-        with(|b| b.bounds = bounds);
+        // Hidden is hidden: the next showing starts uncovered (the interface covers it again if needed).
+        with(|b| {
+            b.covered &= bounds.is_some();
+            b.bounds = bounds;
+        });
         apply();
         Ok(())
     }
 
+    pub fn cover(app: &AppHandle, covered: bool) -> Result<()> {
+        if with(|b| std::mem::replace(&mut b.covered, covered)) == covered {
+            return Ok(());
+        }
+        apply();
+        // The keyboard follows: to Relay's menu or dialog (the page beneath would otherwise keep it).
+        if covered {
+            focus_relay(app);
+        }
+        Ok(())
+    }
+
+    /// Gives the keyboard to Relay's own webview.
+    fn focus_relay(app: &AppHandle) {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.with_webview(|w| {
+                // SAFETY: on the webview's own thread, as `with_webview` guarantees.
+                let _ = unsafe { w.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+            });
+        }
+    }
+
     /// Shows the active tab where the interface asked and hides the rest.
     fn apply() {
-        let (bounds, changes) = with(|b| {
+        let (bounds, covered, changes) = with(|b| {
             let bounds = b.bounds;
+            let covered = b.covered;
             let active = b.active;
             let changes: Vec<_> = b
                 .tabs
@@ -706,15 +951,17 @@ mod imp {
                 })
                 .collect();
             super::TAB_SHOWN.store(b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
-            (bounds, changes)
+            (bounds, covered, changes)
         });
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE};
         for (host, controller, webview, show, changed, to_front) in changes {
             // SAFETY: main thread.
             unsafe {
                 if let (true, Some(r)) = (show, bounds) {
-                    // On top of Relay's webview, every time: nothing else keeps it there.
-                    SetWindowPos(host.0 as _, HWND_TOP, r.x, r.y, r.width, r.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    // On top of Relay's webview, every time: nothing else keeps it there. Covered, it goes
+                    // beneath instead, still shown and rendering, so raising it again is instant.
+                    let place = if covered { HWND_BOTTOM } else { HWND_TOP };
+                    SetWindowPos(host.0 as _, place, r.x, r.y, r.width, r.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     let _ = controller.SetBounds(RECT { left: 0, top: 0, right: r.width, bottom: r.height });
                 }
                 if changed {
@@ -948,6 +1195,8 @@ mod imp {
     pub fn command(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }
     pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> { Ok(()) }
     pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> { Ok(()) }
+    pub fn menu_choose(_: u32, _: Option<i32>) -> Result<()> { Ok(()) }
+    pub fn cover(_: &AppHandle, _: bool) -> Result<()> { Ok(()) }
     pub fn close(_: u32) -> Result<()> { Ok(()) }
     pub fn layout(_: Option<Bounds>) -> Result<()> { Ok(()) }
     pub fn moved() -> Result<()> { Ok(()) }

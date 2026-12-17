@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 
 export type BookmarkDialog =
-  | { kind: "add"; url?: string; files?: string[]; boardId?: string | null }
+  | { kind: "add"; url?: string; files?: string[]; boardId?: string | null; /** A picture on the page at `url`. */ image?: string }
   | { kind: "board" };
 
 /** Open Bookmarks on a board (null = Home), optionally focusing or opening one bookmark. */

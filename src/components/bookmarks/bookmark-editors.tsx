@@ -118,11 +118,13 @@ function useSave() {
   return { busy, save };
 }
 
-export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", initialFiles = [], onClose }: EditorProps & {
-  initialBoard: string | null; initialUrl?: string; initialFiles?: string[];
+export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", initialFiles = [], initialImage, onClose }: EditorProps & {
+  initialBoard: string | null; initialUrl?: string; initialFiles?: string[]; initialImage?: string;
 }) {
   const [url, setUrl] = useState(initialUrl);
   const [files, setFiles] = useState(initialFiles);
+  // A picture from a tab: saved as the bookmark, with the link as its source. Removing it saves the page.
+  const [image, setImage] = useState(initialImage);
   const [destination, setDestination] = useState(initialBoard);
   const link = url.trim();
   const invalid = !!link && !isWebUrl(link);
@@ -131,7 +133,7 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
     e.preventDefault();
     if (!ready) return;
     // With a link, chosen files become that bookmark's media; on their own, each is a bookmark.
-    if (link) startCapture(snapshot.vaultPath, { url: link, files, boardId: destination });
+    if (link) startCapture(snapshot.vaultPath, { url: link, files, boardId: destination, image: image && !files.length ? image : null });
     else captureFiles(snapshot.vaultPath, files, destination);
     onClose();
   }
@@ -139,7 +141,14 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
     <Editor title="Add bookmark" description="Save a page, a picture or video link, or files from this PC." onClose={onClose} busy={false}>
       <form onSubmit={submit}>
         <div className="grid gap-3">
-          <Label htmlFor="bookmark-url">Link</Label>
+          {image && (
+            <div className="relative justify-self-start">
+              <img src={image} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-full rounded-md border object-contain" />
+              <Button type="button" variant="secondary" size="icon-xs" className="absolute top-1.5 right-1.5" aria-label="Save the page instead"
+                title="Save the page instead" onClick={() => setImage(undefined)}><IconX /></Button>
+            </div>
+          )}
+          <Label htmlFor="bookmark-url">{image ? "Source" : "Link"}</Label>
           <Input id="bookmark-url" type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" autoFocus
             aria-invalid={invalid || undefined} />
           {invalid && <p className="-mt-1 text-sm text-destructive">Enter an HTTP or HTTPS address.</p>}

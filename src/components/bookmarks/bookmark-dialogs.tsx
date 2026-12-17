@@ -20,7 +20,7 @@ export function BookmarkDialogs() {
 
   if (snapshot?.vaultPath && !failure) {
     return dialog.kind === "add" ? (
-      <AddBookmarkDialog snapshot={snapshot} initialBoard={dialog.boardId ?? null} initialUrl={dialog.url} initialFiles={dialog.files}
+      <AddBookmarkDialog snapshot={snapshot} initialBoard={dialog.boardId ?? null} initialUrl={dialog.url} initialFiles={dialog.files} initialImage={dialog.image}
         onClose={closeBookmarkDialog} />
     ) : (
       <NewBoardDialog snapshot={snapshot} onClose={closeBookmarkDialog} onCreated={(board) => showBookmarks(board)} />
