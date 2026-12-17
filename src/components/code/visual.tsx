@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { framePage } from "@/lib/frame-page";
 import { IconChartDots3, IconCopy, IconDots, IconFileCode, IconPhoto } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -247,7 +248,7 @@ export function Visual({ item }: { item: AgentToolItem }) {
               className="block w-full border-0"
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
-              srcDoc={doc}
+              {...framePage(doc)}
               style={{ height }}
             />
           )}

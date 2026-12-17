@@ -3,6 +3,7 @@ import { IconBrowser, IconCode, IconEye, IconPhoto, IconSitemap } from "@tabler/
 import { useTheme } from "next-themes";
 import { useIsCodeFenceIncomplete } from "streamdown";
 import { Button } from "@/components/ui/button";
+import { framePage } from "@/lib/frame-page";
 import { CodeSection } from "./code-view";
 
 /**
@@ -86,7 +87,7 @@ function HtmlPreview({ html }: { html: string }) {
       className="code-preview-frame"
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
-      srcDoc={html + SIZE_SCRIPT}
+      {...framePage(html + SIZE_SCRIPT)}
       style={{ height }}
     />
   );

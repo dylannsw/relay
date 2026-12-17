@@ -16,6 +16,7 @@ mod db;
 mod dictation;
 mod error;
 mod feeds;
+mod frames;
 mod gcal;
 mod gmail;
 mod graph;
@@ -55,6 +56,8 @@ fn main() {
     builder
         .manage(bookmark_handoff::PendingHandoffs::default())
         .register_asynchronous_uri_scheme_protocol(bookmarks::MEDIA_SCHEME, bookmarks::respond)
+        // The Code page's previews and visuals, in an origin of their own (see frames.rs).
+        .register_uri_scheme_protocol(frames::SCHEME, frames::respond)
         .plugin(tauri_plugin_opener::init())
         // Self-updates: checks the endpoint in tauri.conf.json, verifies the signature, installs.
         .plugin(tauri_plugin_updater::Builder::new().build())

@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main Relay window",
-  "windows": ["main"],
+  "description": "Relay's own interface: the main window's webview only. Browser tabs are bare WebView2 controllers with no route to these, and remote pages anywhere are refused (no remote URLs here).",
+  "webviews": ["main"],
   "permissions": [
+    "relay-ui",
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",

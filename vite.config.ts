@@ -1,7 +1,21 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+/**
+ * Relay's CSP (tauri.conf.json), which Tauri only applies to built assets, also served by the dev
+ * server so a page that breaks it shows up in `npm run app`. Dev adds what Vite itself needs:
+ * React Refresh's inline preamble and the hot-reload socket.
+ */
+function devCsp(): string {
+  const conf = JSON.parse(readFileSync(new URL("./src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  const csp: Record<string, string> = { ...conf.app.security.csp };
+  csp["script-src"] += " 'unsafe-inline'";
+  csp["connect-src"] += " ws://localhost:1420";
+  return Object.entries(csp).map(([k, v]) => `${k} ${v}`).join("; ");
+}
 
 // Tauri expects a fixed dev-server port and doesn't want Vite clearing the terminal.
 export default defineConfig({
@@ -14,6 +28,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: { ignored: ["**/src-tauri/**"] },
+    headers: { "Content-Security-Policy": devCsp() },
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   build: {
