@@ -35,7 +35,7 @@ fn only_relays_interface_webview_gets_capabilities() {
         let webviews = &cap["webviews"];
         if webviews == &serde_json::json!(["page-menu"]) {
             // The menu layer, Relay's own page over a tab: only the commands its menu needs.
-            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose"];
+            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose", "allow-browser-hover-card-frame", "allow-browser-hover-card-event"];
             for permission in cap["permissions"].as_array().unwrap() {
                 assert!(allowed.iter().any(|a| permission == a), "{name}: the menu layer gets only its menu's commands, not {permission}");
             }
@@ -104,13 +104,27 @@ fn browser_layer_has_no_click_replay_or_general_event_emission() {
 }
 
 #[test]
-fn no_renderer_disables_smartscreen_or_fetches_remote_tab_icons() {
+fn no_privileged_renderer_disables_smartscreen_or_fetches_remote_tab_icons() {
     for file in ["src/browser.rs", "src/bookmarks/capture/screenshot.rs", "tauri.conf.json"] {
         assert!(!read(file).contains("msSmartScreenProtection"), "{file}");
     }
     let browser = read("src/browser.rs");
     assert!(browser.contains("GetFavicon("));
-    assert!(!browser.contains(".FaviconUri("));
+    // The selected URI is a local match against an observed WebView2 response;
+    // recovery is scoped to the page's isolated renderer, not the desktop UI.
+    assert_eq!(browser.matches(".FaviconUri(").count(), 1);
+    assert!(browser.contains("response.uri == self.icon_uri"));
+    assert!(browser.contains("add_WebResourceResponseReceived("));
+    assert!(browser.contains("i.icon.as_ref().map(|icon| icon.data.clone())"));
+    let icons = read("src/browser/favicon.rs");
+    let recovery = read("src/browser/favicon_recovery.js");
+    assert!(browser.contains("Page.createIsolatedWorld") && !browser.contains("grantUniveralAccess") && !browser.contains("grantUniversalAccess"));
+    assert!(recovery.contains("mode: \"cors\"") && recovery.contains("credentials: \"same-origin\"") && recovery.contains("redirect: \"error\""));
+    assert!(!recovery.contains("__TAURI") && recovery.contains("toDataURL(\"image/png\")"));
+    assert!(icons.contains("data:image/png;base64,"));
+    for code in [&browser, &icons] {
+        assert!(!code.contains("reqwest::") && !code.contains("chrome://favicon") && !code.contains("google.com/s2/favicons"));
+    }
     let capture = read("src/bookmarks/capture/screenshot.rs");
     assert!(capture.contains(".data_directory(") && capture.contains(".incognito(true)"));
 }

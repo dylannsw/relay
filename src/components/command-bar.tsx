@@ -54,7 +54,8 @@ import { useBookmarks } from "@/bookmarks/store";
 import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
 import { pageLabel, toUrl } from "@/browser/address";
-import { barClosed, browserState, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront } from "@/browser/store";
+import { BrowserFavicon } from "@/components/browser/favicon";
+import { barClosed, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront } from "@/browser/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
 import { ChatAvatar } from "@/components/chats/chat-avatar";
@@ -296,8 +297,6 @@ export function CommandBar(p: Props) {
   const [results, setResults] = useState<MessageSummary[]>([]);
   /** The web page in front, when the Browser page is showing one. */
   const page = usePageInFront(p.browsing);
-  /** Where a web address typed in the bar goes: the page in front, or a new tab. Fixed as the bar opens. */
-  const [webTarget, setWebTarget] = useState<"current" | "new">("new");
   /** A web row was chosen: closing doesn't keep the text or go back from the new tab page. */
   const wentWeb = useRef(false);
   const wasOpen = useRef(false);
@@ -321,7 +320,7 @@ export function CommandBar(p: Props) {
   /** The body's height for glideHeight (-1 while closed). */
   const bodyHeight = useRef(-1);
   const bodyRef = useCallback((el: HTMLDivElement | null) => glideHeight(el, bodyHeight), []);
-  /** Where the shockwave leaves from: the middle of the whole bar (always the window's middle, as it's centred). */
+  /** Where the shockwave leaves from: the middle of the whole bar. */
   const barBox = () => panel.current?.getBoundingClientRect();
 
   // Start with the applied search or a fresh task before painting the newly opened bar.
@@ -331,18 +330,15 @@ export function CommandBar(p: Props) {
       if (wasOpen.current) {
         wasOpen.current = false;
         // Typed for the web and not used: kept a few seconds, in case the bar opens again.
-        if (p.browsing && mode === "search" && !wentWeb.current && query !== page?.url) keepTyped(query);
+        if (p.browsing && mode === "search" && !wentWeb.current) keepTyped(query);
         barClosed(wentWeb.current);
       }
       return;
     }
     wasOpen.current = true;
     wentWeb.current = false;
-    const target = browserState().barTarget === "new" || !page ? "new" : "current";
-    setWebTarget(target);
-    // On a page the bar starts with its whole address, selected; a new tab starts with what you'd
-    // just typed (within a few seconds) or nothing.
-    const start = !p.browsing ? p.search : target === "current" ? page!.url : keptTyped();
+    // Browser searches begin fresh (or restore a recently cancelled query), never with the current URL.
+    const start = p.browsing ? keptTyped() : p.search;
     setQuery(mode === "search" ? start : "");
     if (p.browsing) requestAnimationFrame(() => inputRef.current?.select());
     setChosen(undefined);
@@ -655,8 +651,7 @@ export function CommandBar(p: Props) {
   const placeholder = p.browsing ? "Search or enter address…" : "Search mail, chats or type a command…";
 
   /**
-   * The web row: open what's typed (an address as is, anything else as a Google search), in the page
-   * in front or a new tab. First on the Browser page; elsewhere after the mail search, opening a tab.
+   * The web row always opens a new tab. Browser views put it first; other views put it after mail search.
    */
   const webUrl = q && !commandsOnly ? toUrl(q) : "";
   const isSearch = webUrl?.startsWith("https://www.google.com/search?");
@@ -666,7 +661,8 @@ export function CommandBar(p: Props) {
         value="web"
         onSelect={run(() => {
           wentWeb.current = true;
-          go(q, webTarget);
+          keepTyped("");
+          go(q);
           if (!p.browsing) p.onNavigate({ kind: "browser" });
         })}
         className={ROW}
@@ -675,7 +671,7 @@ export function CommandBar(p: Props) {
         <span data-label className="truncate">
           {isSearch ? <>Search Google for “<span className="font-medium">{q}</span>”</> : <>Open <span className="font-medium">{q}</span></>}
         </span>
-        {webTarget === "new" && <span className="cb-muted shrink-0 text-sm">New tab</span>}
+        <span className="cb-muted shrink-0 text-sm">New tab</span>
         <CommandShortcut className="tracking-normal">
           <Kbd>Enter</Kbd>
         </CommandShortcut>
@@ -699,7 +695,7 @@ export function CommandBar(p: Props) {
         >
           {docked ? (
             <>
-              {!switching && page.favicon ? <img src={page.favicon} alt="" className="size-4 shrink-0 rounded-[3px]" /> : <IconWorld className="size-4 shrink-0" />}
+              <BrowserFavicon page={switching ? null : page} />
               <span className="flex min-w-0 flex-1 items-center justify-center gap-1">
                 {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
                 <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-medium text-foreground">
@@ -845,7 +841,7 @@ export function CommandBar(p: Props) {
             <CommandList
               ref={scrollFades}
               className={cn("cb-list px-1 pt-1 pb-3.5", swaps > 0 && "cb-swap")}
-              style={{ maxHeight: "min(25rem, 52svh)", scrollPaddingBlock: "8px 24px" }}
+              style={{ maxHeight: "var(--cb-list-max-height)", scrollPaddingBlock: "8px 24px" }}
             >
               <CommandEmpty className="cb-muted py-10">Nothing matches “{q}”.</CommandEmpty>
 

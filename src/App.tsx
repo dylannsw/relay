@@ -649,7 +649,7 @@ export default function App() {
   useEffect(() => {
     if (barSeq === lastBarSeq.current) return;
     lastBarSeq.current = barSeq;
-    if (browserState().barTarget === "new") setView({ kind: "browser" });
+    if (browserState().barRequest === "new-tab") setView({ kind: "browser" });
     openCommandBar();
   }, [barSeq]);
 

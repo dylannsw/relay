@@ -6,9 +6,12 @@ use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-    NavigationCompletedEventHandler, TrySuspendCompletedHandler,
+    FaviconChangedEventHandler, GetFaviconCompletedHandler, NavigationCompletedEventHandler, TrySuspendCompletedHandler,
+    WebResourceResponseReceivedEventHandler, WebResourceResponseViewGetContentCompletedHandler, take_pwstr,
 };
-use windows::core::{Interface, HSTRING};
+use windows::core::{Interface, HSTRING, PWSTR};
+#[path = "support/favicon_fixture.rs"]
+mod favicon_fixture;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -30,6 +33,63 @@ fn pump<T>(rx: Receiver<T>) -> T {
             }
         }
     }
+}
+
+/// Exercise the actual WebView2 favicon API with a known, high-resolution source.
+unsafe fn favicon_probe(w: &ICoreWebView2) -> windows::core::Result<()> {
+    let site = favicon_fixture::Site::start();
+    let core = w.cast::<ICoreWebView2_15>()?;
+    let mut token = 0;
+    let (tx, rx) = channel();
+    core.add_FaviconChanged(&FaviconChangedEventHandler::create(Box::new(move |w, _| {
+        let Some(w) = w else { return Ok(()) };
+        let core = w.cast::<ICoreWebView2_15>()?;
+        let tx = tx.clone();
+        core.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+            if let Some(s) = stream.filter(|_| result.is_ok()) {
+                let mut bytes = vec![0u8; 65537];
+                let mut n = 0;
+                if s.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut n)).is_ok() {
+                    if let Ok(img) = image::load_from_memory(&bytes[..n as usize]) {
+                        let _ = tx.send((img.width(), img.height()));
+                    }
+                }
+            }
+            Ok(())
+        })))
+    })), &mut token)?;
+    // Find out whether the existing browser network session exposes the original icon response.
+    let w2 = w.cast::<ICoreWebView2_2>()?;
+    let mut response_token = 0;
+    let (original_tx, original_rx) = channel();
+    w2.add_WebResourceResponseReceived(&WebResourceResponseReceivedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut uri = PWSTR::null();
+        args.Request()?.Uri(&mut uri)?;
+        if !take_pwstr(uri).ends_with("/icon.png") { return Ok(()) }
+        let tx = original_tx.clone();
+        args.Response()?.GetContent(&WebResourceResponseViewGetContentCompletedHandler::create(Box::new(move |result, stream| {
+            if let Some(s) = stream.filter(|_| result.is_ok()) {
+                let mut bytes = vec![0u8; 65537];
+                let mut n = 0;
+                if s.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut n)).is_ok() {
+                    if let Ok(img) = image::load_from_memory(&bytes[..n as usize]) {
+                        let _ = tx.send((img.width(), img.height()));
+                    }
+                }
+            }
+            Ok(())
+        })))
+    })), &mut response_token)?;
+    w.Navigate(&HSTRING::from(site.url.as_str()))?;
+    let size = pump(rx);
+    let original = pump(original_rx);
+    assert_eq!(original, (64, 64));
+    assert_eq!(site.hits(), 1);
+    println!("WebView2 GetFavicon: {size:?}; original response: {original:?}");
+    core.remove_FaviconChanged(token)?;
+    w2.remove_WebResourceResponseReceived(response_token)?;
+    Ok(())
 }
 
 #[test]
@@ -79,6 +139,7 @@ fn isolated_webview_controllers() -> windows::core::Result<()> {
             settings.SetAreHostObjectsAllowed(false)?;
             settings.SetIsWebMessageEnabled(false)?;
             w.cast::<ICoreWebView2_18>()?;
+            if i == 0 { favicon_probe(&w)?; }
             let (tx, rx) = channel();
             let mut token = 0;
             w.add_NavigationCompleted(

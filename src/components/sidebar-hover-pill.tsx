@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 
 import { cn } from "@/lib/utils";
 
-const ROW = '[data-sidebar="menu-button"], [data-sidebar="menu-sub-button"]';
+const ROW = '[data-sidebar="menu-button"]:not(.browser-tab-button), [data-sidebar="menu-sub-button"]';
 const MENU = '[data-sidebar="menu"], [data-sidebar="menu-sub"]';
 
 /**
@@ -75,7 +75,7 @@ export function SidebarHoverPill({
       if (!el || !host.contains(el) || el.matches(":disabled, [aria-disabled='true']")) {
         // Keep the slide across gaps inside the same sidebar menu, but clear it over headers
         // and their actions. They aren't part of the menu below them.
-        if (rows === ROW && row && (el || e.target.closest(MENU) !== row.closest(MENU))) onLeave();
+        if (rows === ROW && row && (el || e.target.closest("[data-browser-tab]") || e.target.closest(MENU) !== row.closest(MENU))) onLeave();
         return;
       }
       if (el === row) return;

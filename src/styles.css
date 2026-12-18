@@ -1070,12 +1070,14 @@ html.menu-layer #root {
   --cb-radius: 36px;
   --cb-squircle: superellipse(2.3);
 }
-/* The panel: 810px (90vw at most), centred in the window at any height (it re-centres as the
-   list's height glides). Its surface comes from .menu-glass. */
+/* The panel: horizontally centred, with a stable top edge. Only its body grows downward. */
 .cmdbar {
   display: block;
-  top: 50%;
-  translate: -50% -50%;
+  --cb-top: clamp(12px, 25svh, calc(100svh - 260px));
+  --cb-list-max-height: max(0px, min(25rem, 52svh, calc(100svh - var(--cb-top) - 140px)));
+  top: var(--cb-top);
+  translate: -50% 0;
+  transform-origin: top center;
   width: min(810px, 90vw);
   max-width: none;
   padding: 0;
@@ -1879,3 +1881,63 @@ html.menu-layer #root {
 [data-site-tint] [data-strip-pill] .text-foreground {
   color: var(--site-ink);
 }
+
+/* Browser tabs respond individually; Relay's other sidebar rows still share their sliding pill.
+   Like Zen, tabs grow subtly on hover using scale independently of Motion's layout transform. */
+[data-browser-tab] {
+  --tab-hover-scale: 1.03;
+  --tab-close-inset: 4px;
+  --tab-close-size: 28px;
+  --tab-selected-fill: color-mix(in srgb, var(--sidebar-accent) 94%, white);
+  transition: scale 100ms ease-out;
+}
+@media (hover: hover) {
+  [data-browser-tab]:hover:not([data-tab-exiting]) { scale: var(--tab-hover-scale); z-index: 2; }
+  [data-browser-tab]:has(.browser-tab-button:active):not([data-tab-exiting]) { scale: 0.98; }
+}
+[data-browser-tab][data-tab-exiting] { pointer-events: none; }
+[data-browser-tab] .browser-tab-button {
+  padding-right: 8px;
+  transition: padding-right 150ms var(--ease-out-soft), color 150ms var(--ease-out-soft), background-color 150ms var(--ease-out-soft);
+}
+[data-browser-tab] .browser-tab-button > svg { width: 16px; height: 16px; }
+.hover-pill-host [data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-button,
+[data-browser-tab] .browser-tab-button[data-active="true"] {
+  background-color: var(--sidebar-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sidebar-foreground) 10%, transparent);
+  color: var(--sidebar-accent-foreground);
+}
+/* Selection stays distinct from hover, including while the selected tab is hovered. */
+.hover-pill-host [data-browser-tab] .browser-tab-button[data-active="true"] {
+  background-color: var(--tab-selected-fill);
+}
+[data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
+.browser-tab-unloaded > :is(img, svg, span) { transition: opacity 200ms var(--ease-out-soft); }
+.browser-tab-unloaded > :is(img, svg) { opacity: .5; }
+.browser-tab-unloaded > span { opacity: .6; }
+[data-browser-tab] .browser-tab-close {
+  opacity: 0;
+  pointer-events: none;
+  width: var(--tab-close-size);
+  height: var(--tab-close-size);
+  right: var(--tab-close-inset);
+  top: 50%;
+  translate: 0 -50%;
+  background-color: transparent;
+  transition: opacity 250ms var(--ease-out-soft), background-color 150ms var(--ease-out-soft);
+}
+[data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-close { opacity: .4; pointer-events: auto; }
+[data-browser-tab] .browser-tab-close > svg { width: 16px; height: 16px; transition: scale 100ms var(--ease-out-soft); }
+[data-browser-tab] .browser-tab-close:is(:hover, :focus-visible) { opacity: 1; background-color: color-mix(in srgb, var(--sidebar-foreground) 10%, transparent); }
+[data-browser-tab] .browser-tab-close:is(:hover, :focus-visible) > svg { scale: 1.12; }
+@media (prefers-reduced-motion: reduce) {
+  [data-browser-tab] { --tab-hover-scale: 1; transition: none; }
+  [data-browser-tab]:has(.browser-tab-button:active):not([data-tab-exiting]) { scale: none; }
+  [data-browser-tab] .browser-tab-close > svg { scale: 1; transition: none; }
+}
+@media (hover: none) {
+  [data-browser-tab] .browser-tab-close { opacity: .7; pointer-events: auto; }
+  [data-browser-tab] .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
+}
+/* The native card's frost is supplied by the compositor, just like the page menu. */
+.menu-layer [data-tab-hover-card] { backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--border); }

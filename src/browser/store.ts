@@ -17,15 +17,16 @@ export interface BrowserState {
   drafting: boolean;
   /**
    * Bumped to ask for the bar at the top (the command bar, which is also the address bar), and what
-   * it's for: `current` goes to the tab in front, `new` opens a new tab.
+   * invoked it: `new-tab` brings the Browser view to the front, `address` opens it in place.
+   * All web submissions open a new tab regardless of the request.
    */
   barSeq: number;
-  barTarget: "current" | "new";
+  barRequest: "address" | "new-tab";
   /** Bumped to bring the Browser page to the front (a link from Relay opened a tab). */
   showSeq: number;
 }
 
-let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barTarget: "current", showSeq: 0 };
+let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barRequest: "address", showSeq: 0 };
 const listeners = new Set<() => void>();
 let started = false;
 
@@ -77,24 +78,18 @@ export function openTab(url: string) {
   });
 }
 
-/** The bar's Enter on a web row: `current` sends the tab in front there, `new` opens a tab. */
-export function go(input: string, target: "current" | "new") {
+/** The command bar always opens a new tab. Never navigate the existing document from here. */
+export function go(input: string) {
   if (!input.trim()) return;
   const url = toUrl(input);
   if (!url) return toast.error("Enter a valid web address or start a search with ? and a space.");
-  if (target === "new" || state.drafting || state.activeId === null) return void openTab(url);
-  const id = state.activeId;
-  const request = ++selection;
-  void ordered(async () => {
-    await api.browser.navigate(id, url);
-    if (selection === request) await selectController(id, true, request);
-  });
+  return void openTab(url);
 }
 
 /** Ctrl+T or New Tab: the new tab page, with the bar open for an address. */
 export function newTab() {
   selection++;
-  set({ drafting: true, barTarget: "new", barSeq: state.barSeq + 1 });
+  set({ drafting: true, barRequest: "new-tab", barSeq: state.barSeq + 1 });
 }
 
 /** Covering and uncovering, in the order asked (each waits for the one before). */
@@ -103,15 +98,15 @@ export const coverPage = (covered: boolean) => ordered(() => api.browser.cover(c
 /** Brings the Browser page to the front, from wherever Relay is. */
 export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
 
-/** Ctrl+L: the bar, for the tab in front. */
+/** Ctrl+L: opens the command bar without changing the current page. */
 export function focusAddress() {
-  set({ barTarget: "current", barSeq: state.barSeq + 1 });
+  set({ barRequest: "address", barSeq: state.barSeq + 1 });
 }
 
 /** The bar closed: a new tab page left without an address goes back to the tab you were on. */
 export function barClosed(opened: boolean) {
   const back = !opened && state.drafting && state.activeId !== null && state.tabs.some((t) => t.id === state.activeId);
-  set({ barTarget: "current", ...(back && { drafting: false }) });
+  set({ barRequest: "address", ...(back && { drafting: false }) });
   if (back) activate(state.activeId!, true);
 }
 
@@ -250,7 +245,8 @@ function start() {
     // An unloaded tab loading again keeps its title and icon until the page has its own, and stays
     // faded until it has loaded.
     if (was.unloaded) {
-      info = { ...info, title: info.title || was.title, favicon: info.favicon ?? was.favicon, unloaded: info.loading || !info.url.startsWith("http") };
+      info = { ...info, title: info.title || was.title, favicon: info.favicon ?? was.favicon,
+        faviconVariants: info.favicon ? info.faviconVariants : was.faviconVariants, unloaded: info.loading || !info.url.startsWith("http") };
     }
     // (WebView2 often reports the same state twice: nothing to redraw then.)
     if (sameTab(was, info)) return;
@@ -283,6 +279,8 @@ function start() {
 
 const sameTab = (a: BrowserTabInfo, b: BrowserTabInfo) =>
   a.failed === b.failed && a.url === b.url && a.title === b.title && a.favicon === b.favicon && a.loading === b.loading &&
+  a.faviconVariants?.native === b.faviconVariants?.native && a.faviconVariants?.nativeSize === b.faviconVariants?.nativeSize &&
+  a.faviconVariants?.originalSize === b.faviconVariants?.originalSize &&
   a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward && !!a.unloaded === !!b.unloaded;
 
 function subscribe(l: () => void) {

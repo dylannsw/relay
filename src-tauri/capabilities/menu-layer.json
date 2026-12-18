@@ -8,6 +8,8 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "allow-browser-hover-card-event",
+    "allow-browser-hover-card-frame",
     "allow-browser-menu-layer-ready",
     "allow-browser-menu-reveal",
     "allow-browser-menu-frost",

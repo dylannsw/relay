@@ -6,6 +6,7 @@
 //! Relay's window (always above it, hidden while it's minimized) and laid over its client area.
 //! - Idle, its window region is empty: nothing of it shows and every click goes to what's beneath.
 //! - With a menu open, its region is the menus, and it's in front with the keyboard.
+//! - A sidebar hover card uses the same clipped window, without taking keyboard focus.
 //!   Everywhere else the page and Relay take clicks themselves, as beside a browser's own menu: a
 //!   right-click on the page asks for the page's menu there, from the real click at the real pointer, and
 //!   any click away closes the menu through focus loss. Windows owns all outside input.
@@ -44,6 +45,69 @@ pub struct Frame {
 pub async fn browser_menu_layer_ready() -> Result<()> {
     imp::set_ready();
     Ok(())
+}
+
+/// The trusted main webview sends tab details to the layer only when its native window and listener
+/// are ready. Returning false lets the hovered row try again while the layer is starting.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoverCard {
+    id: u32,
+    title: String,
+    url: String,
+    keep_loaded: bool,
+    failed: bool,
+    x: f32,
+    center: f32,
+    width: f32,
+    dpr: f32,
+}
+
+#[tauri::command]
+pub async fn browser_hover_card_show(app: tauri::AppHandle, card: Option<HoverCard>) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        use tauri::Emitter;
+        let handle = app.clone();
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let result = if imp::is_ready() && (card.is_none() || imp::hover_available()) {
+                handle.emit_to(LABEL, "relay-tab-hover-card", &card)
+                    .map(|_| true).map_err(|e| crate::error::msg(e.to_string()))
+            } else {
+                if card.is_some() && !imp::is_ready() { imp::ensure(&handle); }
+                Ok(card.is_none())
+            };
+            let _ = done.send(result);
+        }).map_err(|e| crate::error::msg(e.to_string()))?;
+        return wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
+    }
+    #[cfg(not(windows))]
+    { let _ = (app, card); Ok(false) }
+}
+
+/// A sidebar hover card is drawn in the same native layer, without taking focus or covering the page.
+#[tauri::command]
+pub async fn browser_hover_card_frame(app: tauri::AppHandle, frame: Option<Frame>) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || { imp::hover_card(frame); let _ = done.send(()); })
+            .map_err(|e| crate::error::msg(e.to_string()))?;
+        wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
+    }
+    #[cfg(not(windows))]
+    let _ = (app, frame);
+    Ok(())
+}
+
+/// Only the card's three interaction events go back to the main interface.
+#[tauri::command]
+pub async fn browser_hover_card_event(app: tauri::AppHandle, id: u32, action: String, keep: Option<bool>) -> Result<()> {
+    use tauri::Emitter;
+    if !matches!(action.as_str(), "enter" | "leave" | "pin") { return Err(crate::error::msg("Invalid hover card action")); }
+    app.emit_to("main", "relay-tab-hover-event", serde_json::json!({ "id": id, "action": action, "keep": keep }))
+        .map_err(|e| crate::error::msg(e.to_string()))
 }
 
 #[cfg(windows)]
@@ -103,6 +167,7 @@ mod imp {
         static FROST: RefCell<Option<Frost>> = const { RefCell::new(None) };
         /// A menu is showing: the layer is whole and in front.
         static OPEN: Cell<bool> = const { Cell::new(false) };
+        static HOVER: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Makes the layer, once, in the background.
@@ -144,6 +209,7 @@ mod imp {
                 MADE.store(false, Ordering::SeqCst);
                 let _ = handle.run_on_main_thread(|| {
                     OPEN.set(false);
+                    HOVER.set(false);
                     LAYER.set(std::ptr::null_mut());
                     FROST.with(|f| f.borrow_mut().take());
                     crate::browser::cancel_layer();
@@ -241,6 +307,8 @@ mod imp {
         READY.load(Ordering::SeqCst) && !LAYER.get().is_null()
     }
 
+    pub fn hover_available() -> bool { !OPEN.get() }
+
     /// Relay's window moved or changed size: the idle layer follows, ready for the next menu.
     pub fn sync() {
         if !OPEN.get() {
@@ -304,6 +372,36 @@ mod imp {
         }
     }
 
+    /// The hover card uses only its animated visible rectangle for the native hit region.
+    /// A real context menu always takes priority. No focus transfer on hover.
+    pub fn hover_card(frame: Option<Frame>) {
+        let (layer, owner) = (LAYER.get(), OWNER.get());
+        if layer.is_null() || OPEN.get() { return; }
+        if let Some(mut f) = frame {
+            if ![f.x, f.y, f.width, f.height, f.radius].iter().all(|v| v.is_finite())
+                || f.width <= 0.0 || f.height <= 0.0 || f.radius < 0.0 { return; }
+            let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if unsafe { GetClientRect(owner, &mut area) } == 0 { return; }
+            // The animated card can overshoot its final bounds by a pixel or two. Clip it
+            // to the owner client area instead of dropping the entire frame.
+            let right = (f.x + f.width).min(area.right as f32);
+            let bottom = (f.y + f.height).min(area.bottom as f32);
+            f.x = f.x.max(0.0); f.y = f.y.max(0.0);
+            f.width = right - f.x; f.height = bottom - f.y;
+            if f.width <= 0.0 || f.height <= 0.0 { return; }
+            f.radius = f.radius.min(f.width / 2.0).min(f.height / 2.0);
+            if !HOVER.replace(true) { place(); }
+            cover(layer, &[f]);
+            draw_frost(&[f]);
+        } else if HOVER.replace(false) {
+            cover(layer, &[]);
+            draw_frost(&[]);
+            unsafe {
+                if GetForegroundWindow() == layer { SetForegroundWindow(owner); }
+            }
+        }
+    }
+
     /// The menu has drawn in the layer: the frost goes under its boxes, the layer covers the boxes
     /// and comes to the front, and takes the keyboard. (The webview takes it from the
     /// window by itself: moving it there as well made the tab's page take it back a frame later, which
@@ -313,6 +411,7 @@ mod imp {
         if layer.is_null() {
             return;
         }
+        HOVER.set(false);
         place();
         draw_frost(&frames);
         cover(layer, &frames);

@@ -16,6 +16,11 @@
 
 #[cfg(windows)]
 mod policy;
+#[cfg(windows)]
+mod favicon;
+#[cfg(all(test, windows))]
+#[path = "../tests/support/favicon_fixture.rs"]
+mod favicon_fixture;
 
 #[tauri::command]
 pub async fn browser_clear(app: AppHandle, permissions_only: bool) -> Result<()> {
@@ -54,9 +59,19 @@ pub struct TabInfo {
     pub url: String,
     pub title: String,
     pub favicon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon_variants: Option<FaviconVariants>,
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaviconVariants {
+    pub native: String,
+    pub native_size: u32,
+    pub original_size: u32,
 }
 
 /// One row of a page's right-click menu, as WebView2 offers it (Back, Copy image, Inspect...).
@@ -290,7 +305,8 @@ static TAB_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 #[cfg(windows)]
 mod imp {
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
@@ -300,7 +316,7 @@ mod imp {
     use windows::core::{Interface, BOOL, HSTRING, PWSTR};
     use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 
-    use super::{Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
+    use super::{favicon, Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
     use crate::error::{msg, Result};
 
     // Discarding loses history and may lose work. Only discard after explicit opt-in.
@@ -325,6 +341,14 @@ mod imp {
         safe_at_sleep: bool,
     }
 
+    /// Short-lived candidate from the controller's own network response stream.
+    struct IconResponse {
+        uri: String,
+        response: Option<ICoreWebView2WebResourceResponseView>,
+        expires: Option<Instant>,
+        seen: Instant,
+    }
+
     /// One entry for each live or starting controller. The generation survives navigations
     /// but changes on every wake. Dropping this entry invalidates all its callbacks.
     struct Instance {
@@ -332,8 +356,19 @@ mod imp {
         url: String,
         navigation: Option<u64>,
         queued: Option<String>,
-        icon: Option<String>,
+        icon: Option<Arc<favicon::Icon>>,
+        icon_native: Option<Arc<favicon::Icon>>,
         icon_version: u32,
+        icon_uri: String,
+        icon_site: String,
+        icon_selected: bool,
+        icon_requested: bool,
+        icon_recovery: bool,
+        icon_recovery_reading: bool,
+        icon_original_verified: bool,
+        icon_cached: bool,
+        icon_cache_until: Option<Instant>,
+        icon_responses: VecDeque<IconResponse>,
         downloads: Vec<ICoreWebView2DownloadOperation>,
     }
 
@@ -342,6 +377,52 @@ mod imp {
             if self.navigation == Some(navigation) {
                 self.navigation = None;
             }
+        }
+
+        fn reset_icon_navigation(&mut self) {
+            // Invalidate work from the previous document but leave its displayed
+            // icon until the browser identifies the new document's favicon.
+            self.icon_version = self.icon_version.wrapping_add(1);
+            self.icon_uri.clear();
+            self.icon_site.clear();
+            self.icon_selected = false;
+            self.icon_requested = false;
+            self.icon_recovery = false;
+            self.icon_recovery_reading = false;
+            self.icon_original_verified = false;
+            self.icon_cached = false;
+            self.icon_cache_until = None;
+            self.icon_responses.clear();
+        }
+
+        fn original_icon_response(&mut self) -> Option<(Option<ICoreWebView2WebResourceResponseView>, bool)> {
+            if self.icon_uri.is_empty() || self.icon_requested { return None; }
+            self.prune_icon_responses();
+            let index = self.icon_responses.iter().rposition(|response| response.uri == self.icon_uri)?;
+            self.icon_requested = true;
+            let candidate = self.icon_responses.remove(index)?;
+            self.icon_cache_until = candidate.expires;
+            // A new observed response overrides any previously remembered frame,
+            // even if the URI or smaller raster happens to be identical.
+            favicon::forget_original(&self.icon_site, &self.icon_uri);
+            let invalidated = self.icon_cached;
+            if invalidated {
+                self.icon = self.icon_native.clone();
+                self.icon_cached = false;
+            }
+            Some((candidate.response, invalidated))
+        }
+
+        fn prune_icon_responses(&mut self) {
+            self.icon_responses.retain(|r| r.seen.elapsed() < Duration::from_secs(10));
+        }
+
+        fn icon_variants(&self) -> Option<super::FaviconVariants> {
+            let best = self.icon.as_ref()?;
+            let native = self.icon_native.as_ref()?;
+            (native.size >= 16 && native.size < best.size).then(|| super::FaviconVariants {
+                native: native.data.clone(), native_size: native.size, original_size: best.size,
+            })
         }
     }
 
@@ -373,7 +454,7 @@ mod imp {
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             self.instances.insert(
                 id,
-                Instance { generation, url, navigation: None, queued: None, icon: None, icon_version: 0, downloads: Vec::new() },
+                Instance { generation, url, navigation: None, queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new() },
             );
             generation
         }
@@ -581,6 +662,7 @@ mod imp {
                             profile.ClearBrowsingData(
                                 kinds,
                                 &ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                                    if result.is_ok() && !permissions_only { favicon::clear_cache(); }
                                     let _ = tx.send(result.map_err(|e| msg(e.to_string())));
                                     drop(guard);
                                     Ok(())
@@ -823,6 +905,7 @@ mod imp {
                 cancel_menu(Some(id));
                 with(|b| {
                     if let Some(i) = b.instances.get_mut(&id) {
+                        if i.navigation != Some(nav) { i.reset_icon_navigation(); }
                         i.navigation = Some(nav);
                     }
                     if let Some(t) = b.tabs.get_mut(&id) {
@@ -834,6 +917,7 @@ mod imp {
             &mut token,
         )?;
         let on = changed(app);
+        let handle_favicon = app.clone();
         webview.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -847,57 +931,38 @@ mod imp {
                         i.complete(nav);
                     }
                 });
+                // A navigation can keep the previous favicon URI without a
+                // FaviconChanged event (e.g. two pages of the same site).
+                if let Some(webview) = &w {
+                    if with(|b| b.instances.get(&id).is_some_and(|i| i.navigation.is_none() && !i.icon_selected)) {
+                        if let Ok(core) = webview.cast::<ICoreWebView2_15>() {
+                            let _ = refresh_favicon(&handle_favicon, id, generation, &core);
+                        }
+                    }
+                }
+                schedule_icon_recovery(&handle_favicon, id, generation);
                 Ok(on(w))
             })),
             &mut token,
         )?;
         if let Ok(w15) = webview.cast::<ICoreWebView2_15>() {
+            // Keep a small rolling set of eligible response *handles*, not image
+            // bodies. Only read the exact URI selected by WebView2 as a favicon.
+            if let Ok(w2) = webview.cast::<ICoreWebView2_2>() {
+                let handle = app.clone();
+                w2.add_WebResourceResponseReceived(
+                    &WebResourceResponseReceivedEventHandler::create(Box::new(move |_, args| {
+                        if let Some(args) = args { observe_icon_response(&handle, id, generation, &args); }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+            }
             let handle = app.clone();
             w15.add_FaviconChanged(
                 &FaviconChangedEventHandler::create(Box::new(move |w, _| {
                     let Some(w) = w else { return Ok(()) };
-                    let Some(version) = with(|b| {
-                        let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
-                        i.icon = None;
-                        i.icon_version = i.icon_version.wrapping_add(1);
-                        Some(i.icon_version)
-                    }) else {
-                        return Ok(());
-                    };
-                    let app = handle.clone();
-                    w.cast::<ICoreWebView2_15>()?.GetFavicon(
-                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-                        &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
-                            use base64::{engine::general_purpose::STANDARD, Engine};
-                            let mut bytes = vec![0u8; 65537];
-                            let mut n = 0;
-                            let icon = stream.filter(|_| result.is_ok()).and_then(|s| {
-                                s.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut n)).ok().ok()?;
-                                let data = bytes.get(..n as usize)?;
-                                let (width, height) = image::ImageReader::new(std::io::Cursor::new(data))
-                                    .with_guessed_format()
-                                    .ok()?
-                                    .into_dimensions()
-                                    .ok()?;
-                                (n <= 65536 && width <= 256 && height <= 256 && data.starts_with(b"\x89PNG"))
-                                    .then(|| format!("data:image/png;base64,{}", STANDARD.encode(data)))
-                            });
-                            let updated = with(|b| {
-                                let Some(i) = b.instances.get_mut(&id) else { return false };
-                                if i.generation != generation || i.icon_version != version {
-                                    return false;
-                                }
-                                i.icon = icon;
-                                true
-                            });
-                            if updated {
-                                if let Some((_, w)) = tab_parts(id) {
-                                    report(&app, id, &w);
-                                }
-                            }
-                            Ok(())
-                        })),
-                    )
+                    refresh_favicon(&handle, id, generation, &w.cast::<ICoreWebView2_15>()?)
                 })),
                 &mut token,
             )?;
@@ -1293,6 +1358,267 @@ mod imp {
         }
     }
 
+    const ICON_RESPONSE_LIMIT: usize = 32;
+    // Don't let a page changing its icon repeatedly queue arbitrary numbers of
+    // response reads or image decodes. The browser-supplied PNG remains usable.
+    static ICON_JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+    fn icon_http_uri(uri: &str) -> bool {
+        uri.len() <= 4096 && (uri.starts_with("https://") || uri.starts_with("http://"))
+    }
+
+    // WebView2 splits comma-separated headers into separate values; GetHeader
+    // returns only the first. Read every value so no-store/private directives
+    // and content encodings cannot be missed.
+    unsafe fn icon_header(headers: &ICoreWebView2HttpResponseHeaders, name: windows::core::PCWSTR) -> Option<String> {
+        let mut present = BOOL::default();
+        headers.Contains(name, &mut present).ok()?;
+        if !present.as_bool() { return Some(String::new()); }
+        let values = headers.GetHeaders(name).ok()?;
+        let mut current = BOOL::default();
+        values.HasCurrentHeader(&mut current).ok()?;
+        let mut result = String::new();
+        for _ in 0..32 {
+            if !current.as_bool() { return Some(result); }
+            let (mut key, mut value) = (PWSTR::null(), PWSTR::null());
+            values.GetCurrentHeader(&mut key, &mut value).ok()?;
+            let _ = take_pwstr(key);
+            let value = take_pwstr(value);
+            if result.len() + value.len() > 4096 { return None; }
+            if !result.is_empty() { result.push(','); }
+            result.push_str(&value);
+            values.MoveNext(&mut current).ok()?;
+        }
+        (!current.as_bool()).then_some(result)
+    }
+
+    unsafe fn observe_icon_response(app: &AppHandle, id: u32, generation: u32, args: &ICoreWebView2WebResourceResponseReceivedEventArgs) {
+        if !with(|b| b.current(id, generation)) { return; }
+        let Ok(response) = args.Response() else { return };
+        let mut status = 0;
+        if response.StatusCode(&mut status).is_err() || status != 200 { return; }
+        let Ok(headers) = response.Headers() else { return };
+        let mime = read(|s| headers.GetHeader(windows::core::w!("Content-Type"), s));
+        let mime = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if !mime.starts_with("image/") && mime != "application/octet-stream" { return; }
+        let raster = matches!(mime.as_str(), "image/png" | "image/x-icon" | "image/vnd.microsoft.icon" | "image/ico" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/x-ms-bmp" | "application/octet-stream");
+        // GetContent can materialize a response before we can read its stream.
+        // Only consider small declared bodies; unknown/large lengths use the fallback.
+        let length = icon_header(&headers, windows::core::w!("Content-Length"));
+        let encoding = icon_header(&headers, windows::core::w!("Content-Encoding"));
+        let eligible = raster && length.is_some_and(|s| s.trim().parse::<usize>().is_ok_and(|n| n > 0 && n <= favicon::MAX_SOURCE))
+            && encoding.is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("identity"));
+        let expires = if eligible || mime == "image/svg+xml" {
+            (|| favicon::cache_expiry(&icon_header(&headers, windows::core::w!("Cache-Control"))?,
+                &icon_header(&headers, windows::core::w!("Age"))?, &icon_header(&headers, windows::core::w!("Vary"))?))()
+        } else { None };
+        let Ok(request) = args.Request() else { return };
+        let uri = read(|s| request.Uri(s));
+        if !icon_http_uri(&uri) { return; }
+        let original = with(|b| {
+            let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
+            if i.icon_requested && i.icon_uri == uri {
+                if i.icon_recovery_reading { i.icon_cache_until = expires; }
+                return None;
+            }
+            i.prune_icon_responses();
+            i.icon_responses.retain(|r| r.uri != uri);
+            if i.icon_responses.len() >= ICON_RESPONSE_LIMIT { i.icon_responses.pop_front(); }
+            i.icon_responses.push_back(IconResponse { uri, response: eligible.then_some(response), expires, seen: Instant::now() });
+            i.original_icon_response().map(|(r, invalidated)| (i.icon_version, r, invalidated))
+        });
+        if let Some((version, response, invalidated)) = original {
+            if invalidated { if let Some((_, w)) = tab_parts(id) { report(app, id, &w); } }
+            if let Some(response) = response { read_original_icon(app, id, generation, version, response); }
+        }
+    }
+
+    unsafe fn bounded_icon_stream(stream: &windows::Win32::System::Com::IStream, limit: usize) -> Option<Vec<u8>> {
+        let mut bytes = vec![0; limit + 1];
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let mut n = 0;
+            stream.Read(bytes[offset..].as_mut_ptr().cast(), (bytes.len() - offset) as u32, Some(&mut n)).ok().ok()?;
+            if n == 0 { break; }
+            offset += n as usize;
+            if offset > limit { return None; }
+        }
+        bytes.truncate(offset);
+        Some(bytes)
+    }
+
+    fn publish_icon(app: &AppHandle, id: u32, generation: u32, version: u32, icon: Option<Arc<favicon::Icon>>, native: bool) {
+        let updated = with(|b| {
+            let Some(i) = b.instances.get_mut(&id).filter(|i| i.generation == generation && i.icon_version == version) else { return false };
+            if !native && icon.is_some() { i.icon_original_verified = true; }
+            // An asynchronous native fallback must never replace an already
+            // published higher-resolution original, or vice versa.
+            if native {
+                i.icon_native = icon.clone();
+                // If Chromium didn't expose an original body (its own favicon
+                // cache hit), only restore a frame whose native PNG matches.
+                if !i.icon_requested {
+                    if let Some(cached) = icon.as_ref().and_then(|n| favicon::cached_original(&i.icon_site, &i.icon_uri, n)) {
+                        i.icon = Some(cached);
+                        i.icon_cached = true;
+                        return true;
+                    }
+                }
+            }
+            if i.icon.as_ref().is_some_and(|old| icon.as_ref().is_none_or(|new| new.size <= old.size)) {
+                if native {
+                    if let (Some(n), Some(best), Some(expires)) = (&i.icon_native, &i.icon, i.icon_cache_until) {
+                        favicon::remember_original(&i.icon_site, &i.icon_uri, n, best, expires);
+                    }
+                }
+                return native && icon.is_some();
+            }
+            i.icon = icon;
+            if let (Some(n), Some(best), Some(expires)) = (&i.icon_native, &i.icon, i.icon_cache_until) {
+                favicon::remember_original(&i.icon_site, &i.icon_uri, n, best, expires);
+            }
+            true
+        });
+        if updated {
+            if let Some((_, w)) = tab_parts(id) { report(app, id, &w); }
+        }
+    }
+
+    unsafe fn read_original_icon(app: &AppHandle, id: u32, generation: u32, version: u32, response: ICoreWebView2WebResourceResponseView) {
+        let Ok(permit) = ICON_JOBS.try_acquire() else { return };
+        let epoch = favicon::cache_epoch();
+        let app = app.clone();
+        let _ = response.GetContent(&WebResourceResponseViewGetContentCompletedHandler::create(Box::new(move |result, stream| {
+            if !with(|b| b.instances.get(&id).is_some_and(|i| i.generation == generation && i.icon_version == version)) { return Ok(()); }
+            let Some(stream) = stream.filter(|_| result.is_ok()) else { return Ok(()) };
+            // Marshal the response stream, not the controller. Reading its
+            // content may block; both the bounded read and decode run off UI.
+            let Ok(stream) = windows::core::AgileReference::new(&stream) else { return Ok(()) };
+            tauri::async_runtime::spawn_blocking(move || {
+                use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+                let bytes = unsafe {
+                    if CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() {
+                        let bytes = stream.resolve().ok().and_then(|s| bounded_icon_stream(&s, favicon::MAX_SOURCE));
+                        CoUninitialize();
+                        bytes
+                    } else { None }
+                };
+                let icon = bytes.as_deref().and_then(|bytes| favicon::decode_for_epoch(bytes, epoch));
+                let _ = run(&app, move |app| {
+                    if icon.is_some() { publish_icon(app, id, generation, version, icon, false); }
+                    Ok(())
+                });
+                drop(permit);
+            });
+            Ok(())
+        })));
+    }
+
+    static ICON_RECOVERY_JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+    fn schedule_icon_recovery(app: &AppHandle, id: u32, generation: u32) {
+        let version = with(|b| {
+            let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
+            if i.navigation.is_some() || i.icon_recovery || i.icon_original_verified || i.icon_uri.is_empty()
+                || i.icon.as_ref().is_none_or(|icon| icon.size >= 32) { return None; }
+            i.icon_recovery = true;
+            Some(i.icon_version)
+        });
+        let Some(version) = version else { return };
+        let app = app.clone();
+        // Give the normal response/decoder path a chance first. Most new
+        // navigations already have their original pixels and need no recovery.
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let _ = run(&app, move |app| {
+                recover_icon(app, id, generation, version);
+                Ok(())
+            });
+        });
+    }
+
+    fn recover_icon(app: &AppHandle, id: u32, generation: u32, version: u32) {
+        let valid = move || with(|b| b.instances.get(&id).is_some_and(|i| i.generation == generation
+            && i.icon_version == version && i.navigation.is_none() && !i.icon_original_verified
+            && i.icon.as_ref().is_some_and(|icon| icon.size < 32)));
+        if !valid() { return; }
+        let Some((uri, site)) = with(|b| b.instances.get(&id).map(|i| (i.icon_uri.clone(), i.icon_site.clone()))) else { return };
+        if site.is_empty() || super::web_url(&uri).is_err() { return; }
+        let Ok(permit) = ICON_RECOVERY_JOBS.try_acquire() else { return };
+        let app = app.clone();
+        // Only the tab's own renderer can load a cached original. A fresh
+        // isolated world has no page-overridden builtins and no Relay IPC.
+        devtools(id, "Page.getFrameTree", serde_json::json!({}), move |tree| {
+            if !valid() { return; }
+            let Some(frame) = tree.as_ref().and_then(|tree| tree.pointer("/frameTree/frame")) else { return };
+            let Some(frame_id) = frame.get("id").and_then(|v| v.as_str()) else { return };
+            let origin = frame.get("url").and_then(|v| v.as_str()).and_then(|url| super::web_url(url).ok()).map(|u| u.origin().ascii_serialization());
+            if origin.as_deref() != Some(site.as_str()) { return; }
+            devtools(id, "Page.createIsolatedWorld", serde_json::json!({"frameId": frame_id, "worldName": "RelayFavicon"}), move |world| {
+                if !valid() { return; }
+                let Some(context) = world.as_ref().and_then(|v| v.get("executionContextId")).and_then(|v| v.as_i64()) else { return };
+                // Exact selected URL only; no universal access, no raw remote
+                // URLs or bytes passed into the privileged app webview.
+                let expression = format!("({})({})", include_str!("browser/favicon_recovery.js"), serde_json::to_string(&uri).unwrap());
+                with(|b| {
+                    if let Some(i) = b.instances.get_mut(&id) { i.icon_requested = true; i.icon_recovery_reading = true; }
+                });
+                devtools(id, "Runtime.evaluate", serde_json::json!({"expression": expression, "contextId": context, "awaitPromise": true, "returnByValue": true}), move |result| {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    with(|b| {
+                        if let Some(i) = b.instances.get_mut(&id).filter(|i| i.generation == generation && i.icon_version == version) {
+                            i.icon_recovery_reading = false;
+                        }
+                    });
+                    if valid() {
+                        let icon = result.as_ref().and_then(|v| v.pointer("/result/value")).and_then(|v| v.as_str())
+                            .and_then(|s| s.strip_prefix("data:image/png;base64,")).filter(|s| s.len() <= 32768)
+                            .and_then(|s| STANDARD.decode(s).ok()).and_then(|bytes| favicon::native_png(&bytes))
+                            .filter(|icon| icon.size <= 64);
+                        if icon.is_some() { publish_icon(&app, id, generation, version, icon, false); }
+                    }
+                    drop(permit);
+                });
+            });
+        });
+    }
+
+    unsafe fn refresh_favicon(app: &AppHandle, id: u32, generation: u32, core: &ICoreWebView2_15) -> windows::core::Result<()> {
+        // The browser-selected URI is never exposed to Relay's privileged UI.
+        // A low-resolution cache hit can recover it inside the tab's own sandbox.
+        let uri = read(|s| core.FaviconUri(s));
+        let site = core.cast::<ICoreWebView2>().ok().and_then(|w| super::web_url(&read(|s| w.Source(s))).ok())
+            .map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+        let Some((version, original)) = with(|b| {
+            let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
+            // NavigationCompleted can race FaviconChanged for the same icon.
+            // Avoid discarding a finished or in-flight enhancement in that case.
+            if i.icon_selected && !i.icon_uri.is_empty() && i.icon_uri == uri { return None; }
+            i.icon = None;
+            i.icon_native = None;
+            i.icon_uri = if icon_http_uri(&uri) { uri } else { String::new() };
+            i.icon_site = site;
+            i.icon_selected = true;
+            i.icon_requested = false;
+            i.icon_recovery = false;
+            i.icon_recovery_reading = false;
+            i.icon_original_verified = false;
+            i.icon_cached = false;
+            i.icon_cache_until = None;
+            i.icon_version = i.icon_version.wrapping_add(1);
+            Some((i.icon_version, i.original_icon_response()))
+        }) else { return Ok(()) };
+        let handle = app.clone();
+        let fallback = core.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+            let icon = stream.filter(|_| result.is_ok()).and_then(|s| bounded_icon_stream(&s, 65536)).and_then(|bytes| favicon::native_png(&bytes));
+            publish_icon(&handle, id, generation, version, icon, true);
+            schedule_icon_recovery(&handle, id, generation);
+            Ok(())
+        })));
+        if let Some((Some(response), _)) = original { read_original_icon(app, id, generation, version, response); }
+        fallback
+    }
+
     /// Sends tab `id`'s current state to the interface.
     fn report(app: &AppHandle, id: u32, webview: &ICoreWebView2) {
         // SAFETY: main thread.
@@ -1301,7 +1627,7 @@ mod imp {
             let mut forward = BOOL::default();
             let _ = webview.CanGoBack(&mut back);
             let _ = webview.CanGoForward(&mut forward);
-            let favicon = with(|b| b.instances.get(&id).and_then(|i| i.icon.clone()));
+            let (favicon, favicon_variants) = with(|b| b.instances.get(&id).map(|i| (i.icon.as_ref().map(|icon| icon.data.clone()), i.icon_variants())).unwrap_or_default());
             // WebView2 has no "is loading" property: a navigation is in flight until it completes.
             let url = read(|s| webview.Source(s));
             let loading = with(|b| {
@@ -1316,6 +1642,7 @@ mod imp {
                 url,
                 title: read(|s| webview.DocumentTitle(s)),
                 favicon,
+                favicon_variants,
                 loading,
                 can_go_back: back.as_bool(),
                 can_go_forward: forward.as_bool(),
@@ -1761,6 +2088,9 @@ mod imp {
 
     pub fn sleep_idle(app: &AppHandle) -> Result<()> {
         let jobs = with(|b| {
+            // Release short-lived response references even on pages that go
+            // quiet, without adding a separate polling timer.
+            for i in b.instances.values_mut() { i.prune_icon_responses(); }
             let sleep = b.sleep_after.unwrap_or(Some(SLEEP_AFTER));
             let unload = b.unload_after.flatten();
             b.tabs
@@ -1891,6 +2221,76 @@ mod imp {
             for id in 1..=11 {
                 close(id).unwrap();
             }
+            // A real local HTTP favicon is returned by GetFavicon at a much
+            // smaller resolution than its original network payload. Verify the
+            // production controller pipeline publishes the full 64px instead.
+            let site = super::super::favicon_fixture::Site::start();
+            create_tab(&handle, 12, site.url.clone(), None).unwrap();
+            activate(&handle, 12, false).unwrap();
+            pump(&mut app, &|| with(|b| b.instances[&12].icon.as_ref().is_some_and(|i| i.size == 64) && b.instances[&12].icon_native.is_some()));
+            let (high, version, generation) = with(|b| {
+                let i = &b.instances[&12];
+                (i.icon.clone().unwrap(), i.icon_version, i.generation)
+            });
+            assert_eq!(site.hits(), 1, "Relay must not make a second request for the original icon");
+            // The browser can use the native 1x frame at 100% scaling and the
+            // original higher-density image instead on high-DPI monitors.
+            if with(|b| b.instances[&12].icon_native.as_ref().unwrap().size) == 16 {
+                let variants = with(|b| b.instances[&12].icon_variants().unwrap());
+                assert_eq!((variants.native_size, variants.original_size), (16, 64));
+            }
+            println!("Relay preserved the original {}px favicon with one browser request", high.size);
+            create_tab(&handle, 13, site.url.clone(), None).unwrap();
+            activate(&handle, 13, false).unwrap();
+            pump(&mut app, &|| with(|b| b.instances[&13].icon.is_some() && b.instances[&13].navigation.is_none()));
+            pump(&mut app, &|| with(|b| b.instances[&13].icon.as_ref().is_some_and(|i| i.size == 64)));
+            assert!(with(|b| Arc::ptr_eq(&high, b.instances[&13].icon.as_ref().unwrap())), "identical observed content should share the cached icon");
+            close(13).unwrap();
+            // Simulate restarting Relay while WebView2 retains its disk cache.
+            favicon::clear_cache();
+            create_tab(&handle, 14, site.url.clone(), None).unwrap();
+            activate(&handle, 14, false).unwrap();
+            pump(&mut app, &|| with(|b| b.instances[&14].icon.as_ref().is_some_and(|i| i.size == 64)));
+            println!("Existing WebView2 favicon cache recovered at 64px ({} browser requests)", site.hits());
+            close(14).unwrap();
+            activate(&handle, 12, false).unwrap();
+            navigate(&handle, 12, &format!("{}low", site.url)).unwrap();
+            pump(&mut app, &|| with(|b| b.instances[&12].icon.as_ref().is_some_and(|i| i.size == 16) && b.instances[&12].navigation.is_none()));
+            publish_icon(&handle, 12, generation, version, Some(high), false);
+            assert_eq!(with(|b| b.instances[&12].icon.as_ref().unwrap().size), 16, "stale original cannot overwrite a newer navigation");
+            navigate(&handle, 12, &format!("{}fallback", site.url)).unwrap();
+            pump(&mut app, &|| with(|b| {
+                let i = &b.instances[&12];
+                i.icon_uri.ends_with("/unknown.png") && i.icon.is_some() && i.navigation.is_none()
+            }));
+            assert!(with(|b| b.instances[&12].icon_cache_until.is_none() && !b.instances[&12].icon_cached), "unbounded response must use the browser PNG fallback");
+            pump(&mut app, &|| with(|b| b.instances[&12].icon.as_ref().is_some_and(|i| i.size == 64)));
+            navigate(&handle, 12, &format!("{}vector", site.url)).unwrap();
+            pump(&mut app, &|| with(|b| {
+                let i = &b.instances[&12];
+                i.icon_uri.ends_with("/vector.svg") && i.icon.as_ref().is_some_and(|i| i.size == 64) && i.navigation.is_none()
+            }));
+            println!("Unbounded PNG and vector favicon recovered through the sandboxed renderer");
+            // The isolated recovery world must not bypass CORS. Exercise the
+            // exact recovery script from this document against another origin
+            // whose image response has no Access-Control-Allow-Origin header.
+            let foreign = super::super::favicon_fixture::Site::start();
+            let answer = std::rc::Rc::new(RefCell::new(None));
+            let result = answer.clone();
+            let uri = format!("{}icon.png", foreign.url);
+            devtools(12, "Page.getFrameTree", serde_json::json!({}), move |tree| {
+                let frame = tree.unwrap().pointer("/frameTree/frame/id").unwrap().as_str().unwrap().to_string();
+                devtools(12, "Page.createIsolatedWorld", serde_json::json!({"frameId":frame,"worldName":"RelayFavicon"}), move |world| {
+                    let context = world.unwrap()["executionContextId"].as_i64().unwrap();
+                    let expression = format!("({})({})", include_str!("browser/favicon_recovery.js"), serde_json::to_string(&uri).unwrap());
+                    devtools(12, "Runtime.evaluate", serde_json::json!({"expression":expression,"contextId":context,"awaitPromise":true,"returnByValue":true}), move |value| {
+                        *result.borrow_mut() = Some(value);
+                    });
+                });
+            });
+            pump(&mut app, &|| answer.borrow().is_some());
+            assert_eq!(answer.borrow_mut().take().unwrap().unwrap().pointer("/result/value"), Some(&serde_json::Value::Null), "recovery must respect CORS");
+            close(12).unwrap();
             assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty()));
             with(|b| b.env = None);
             window.destroy().unwrap();

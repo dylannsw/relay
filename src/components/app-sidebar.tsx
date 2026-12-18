@@ -9,7 +9,6 @@ import {
   IconMilitaryRank,
   IconUsers,
   IconBookmark,
-  IconWorld,
   IconPlus,
   IconX,
   IconChecklist,
@@ -55,10 +54,13 @@ import { unreadChats, useTelegram } from "@/telegram/store";
 import { startAgent, useAgent, waitingSessions } from "@/agent/store";
 import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { LayoutGroup, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion, useIsPresent } from "motion/react";
 import { glide } from "@/lib/motion";
 import { Spinner } from "@/components/ui/spinner";
 import { activate as activateTab, closeTab, newTab, useBrowser } from "@/browser/store";
+import type { BrowserTabInfo } from "@/api";
+import { TabHoverCards, tabTitle } from "@/components/browser/tab-hover-card";
+import { BrowserFavicon } from "@/components/browser/favicon";
 
 /**
  * Home, or the Tasks list (optionally filtered to a section). Mail: all inboxes and groups show
@@ -564,51 +566,45 @@ function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
  * Open web pages, under the divider: New tab, then a row per tab (its icon, title, and a close
  * button on hover). Clicking one shows it on the Browser page.
  */
+const MotionTabRow = motion.create(SidebarMenuItem);
+
+function BrowserTabRow({ tab: t, active, onOpen }: { tab: BrowserTabInfo; active: boolean; onOpen: () => void }) {
+  const present = useIsPresent();
+  return (
+    <MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
+      layout="position" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.85 }} transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}>
+      <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} aria-label={tabTitle(t)}
+        onClick={onOpen} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } }}
+        className={cn("browser-tab-button text-meta", t.unloaded && "browser-tab-unloaded")}>
+        {t.loading ? <Spinner /> : <BrowserFavicon page={t} />}
+        <span className="min-w-0 flex-1 truncate">{tabTitle(t)}</span>
+      </SidebarMenuButton>
+      <SidebarMenuAction aria-label={`Close ${tabTitle(t)}`} className="browser-tab-close rounded-sm" onClick={() => closeTab(t.id)}>
+        <IconX />
+      </SidebarMenuAction>
+    </MotionTabRow>
+  );
+}
+
 function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
   const { tabs, activeId, drafting } = useBrowser();
   const browsing = view.kind === "browser";
+  const [host, setHost] = useState<HTMLUListElement | null>(null);
   return (
-    <SidebarMenu>
+    <SidebarMenu ref={setHost}>
       <SidebarMenuItem>
-        <SidebarMenuButton
-          isActive={browsing && drafting}
-          {...stop({ kind: "browser" })}
-          onClick={() => {
-            newTab();
-            onView({ kind: "browser" });
-          }}
-        >
+        <SidebarMenuButton isActive={browsing && drafting} {...stop({ kind: "browser" })}
+          onClick={() => { newTab(); onView({ kind: "browser" }); }}>
           <IconPlus />
           <span>New Tab</span>
         </SidebarMenuButton>
       </SidebarMenuItem>
-      {tabs.map((t) => (
-        <SidebarMenuItem key={t.id}>
-          <SidebarMenuButton
-            isActive={browsing && !drafting && t.id === activeId}
-            title={t.title || t.url}
-            onClick={() => {
-              activateTab(t.id, true);
-              onView({ kind: "browser" });
-            }}
-            onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
-            // An unloaded tab is faded, as in Zen: clicking it loads the page again.
-            className={cn("pr-8", t.unloaded && "[&>img]:opacity-50 [&>span]:opacity-60 [&>svg]:opacity-50")}
-          >
-            {t.loading ? (
-              <Spinner />
-            ) : t.favicon ? (
-              <img src={t.favicon} alt="" className="size-4.5 shrink-0 rounded-[3px]" />
-            ) : (
-              <IconWorld />
-            )}
-            <span className="min-w-0 flex-1 truncate">{t.title || t.url.replace(/^https?:\/\//, "") || "New Tab"}</span>
-          </SidebarMenuButton>
-          <SidebarMenuAction showOnHover aria-label="Close tab" onClick={() => closeTab(t.id)}>
-            <IconX />
-          </SidebarMenuAction>
-        </SidebarMenuItem>
-      ))}
+      <AnimatePresence initial={false}>
+        {tabs.map(t => <BrowserTabRow key={t.id} tab={t} active={browsing && !drafting && t.id === activeId}
+          onOpen={() => { activateTab(t.id, true); onView({ kind: "browser" }); }} />)}
+      </AnimatePresence>
+      <TabHoverCards host={host} enabled={view.kind !== "code"} activeId={browsing && !drafting ? activeId : null} />
     </SidebarMenu>
   );
 }

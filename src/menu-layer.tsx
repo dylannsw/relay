@@ -5,6 +5,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "next-themes";
+import { NativeTabHoverCard } from "@/components/browser/tab-card";
 import { PageMenu } from "@/components/browser/browser-menu";
 import { initAppearance } from "./appearance";
 import "./styles.css";
@@ -20,6 +21,7 @@ window.addEventListener("contextmenu", (e) => e.preventDefault());
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider attribute="class" themes={["light", "dark", "mixed"]} defaultTheme="mixed" enableSystem={false} disableTransitionOnChange>
+      <NativeTabHoverCard />
       <PageMenu />
     </ThemeProvider>
   </StrictMode>,

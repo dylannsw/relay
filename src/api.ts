@@ -39,6 +39,8 @@ export interface BrowserTabInfo {
   url: string;
   title: string;
   favicon: string | null;
+  /** Optional smaller native frame and higher-resolution source for display-density selection. */
+  faviconVariants?: { native: string; nativeSize: number; originalSize: number };
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
