@@ -5,12 +5,10 @@
 //! The menu layer (`LABEL`) is a transparent webview of Relay's own interface (menu.html), owned by
 //! Relay's window (always above it, hidden while it's minimized) and laid over its client area.
 //! - Idle, its window region is empty: nothing of it shows and every click goes to what's beneath.
-//! - With a menu open, its region is the menus and their shadows, and it's in front with the keyboard.
+//! - With a menu open, its region is the menus, and it's in front with the keyboard.
 //!   Everywhere else the page and Relay take clicks themselves, as beside a browser's own menu: a
 //!   right-click on the page asks for the page's menu there, from the real click at the real pointer, and
-//!   any click away from the layer makes it lose the keyboard, which closes the menu. A click on a menu's
-//!   shadow closes it and is passed on to the window beneath (`repost`), as Chrome passes on a click
-//!   outside its menus on Windows.
+//!   any click away closes the menu through focus loss. Windows owns all outside input.
 //! - The frost: beneath the webview, in the same window, the compositor's own blur of what's behind the
 //!   window (a host backdrop brush, Windows.UI.Composition), cut to each menu's rounded box. The menu's
 //!   tint draws over it from the webview. Windows' older blur for a whole window (the accent policy)
@@ -59,7 +57,7 @@ pub async fn browser_menu_layer_ready() -> Result<()> {
 }
 
 #[cfg(windows)]
-pub use imp::{dismiss, ensure, frost, is_ready, repost, reveal, sync};
+pub use imp::{dismiss, ensure, frost, is_ready, reveal, sync};
 
 #[cfg(windows)]
 mod imp {
@@ -80,11 +78,10 @@ mod imp {
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE,
         DWMWCP_DONOTROUND,
     };
-    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, MapWindowPoints, SetWindowRgn, RGN_OR};
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        ChildWindowFromPointEx, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, PostMessageW, SetForegroundWindow,
-        CWP_SKIPDISABLED, CWP_SKIPINVISIBLE,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+        GetClientRect, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
         GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_CAPTION, WS_EX_TOOLWINDOW,
         WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
@@ -149,6 +146,19 @@ mod imp {
             .additional_browser_args(crate::browser::WEBVIEW_ARGS)
             .build()
             .map_err(|e| msg(e.to_string()))?;
+        let handle = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                READY.store(false, Ordering::SeqCst);
+                MADE.store(false, Ordering::SeqCst);
+                let _ = handle.run_on_main_thread(|| {
+                    OPEN.set(false);
+                    LAYER.set(std::ptr::null_mut());
+                    FROST.with(|f| f.borrow_mut().take());
+                    crate::browser::cancel_layer();
+                });
+            }
+        });
         let layer = window.hwnd().map_err(|e| msg(e.to_string()))?.0 as usize;
         let owner = main.hwnd().map_err(|e| msg(e.to_string()))?.0 as usize;
         app.run_on_main_thread(move || {
@@ -274,11 +284,6 @@ mod imp {
         });
     }
 
-    /// The button held, in a mouse message's wParam (MK_LBUTTON, MK_MBUTTON, MK_RBUTTON).
-    const MK_LBUTTON: u32 = 0x1;
-    const MK_MBUTTON: u32 = 0x10;
-    const MK_RBUTTON: u32 = 0x2;
-
     /// The layer's window region: the rectangles given, joined.
     fn cover(layer: HWND, area: &[Area]) {
         // SAFETY: main thread; Relay's own window. The parts are combined into the first region, which the
@@ -295,7 +300,7 @@ mod imp {
     }
 
     /// The menu has drawn in the layer: the frost goes under its boxes, the layer covers `area` (the menus
-    /// and their shadows) and comes to the front, and takes the keyboard. (The webview takes it from the
+    ///) and comes to the front, and takes the keyboard. (The webview takes it from the
     /// window by itself: moving it there as well made the tab's page take it back a frame later, which
     /// closed the menu.)
     pub fn reveal(frames: Vec<Frame>, area: Vec<Area>) {
@@ -322,41 +327,6 @@ mod imp {
         if OPEN.get() {
             cover(LAYER.get(), &area);
             draw_frost(&frames);
-        }
-    }
-
-    /// Passes a click in the layer outside its menus on to the window of Relay's beneath it at `x`, `y`
-    /// (physical pixels of Relay's client area), as Chrome does on Windows: the button pressed and let go
-    /// (`button` as in a DOM event: 0 left, 1 middle, 2 right; the layer took the whole click). The window
-    /// is found among Relay's window's own (a page, Relay's interface), so the click goes nowhere else
-    /// whatever is on screen.
-    pub fn repost(x: i32, y: i32, button: u8) {
-        let owner = OWNER.get();
-        let (down, up, held) = match button {
-            0 => (WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON),
-            1 => (WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON),
-            2 => (WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON),
-            _ => return,
-        };
-        if owner.is_null() {
-            return;
-        }
-        // SAFETY: main thread; walks down from Relay's window to the deepest shown window of its at the
-        // point, and posts only to that.
-        unsafe {
-            let (mut under, mut at) = (owner, POINT { x, y });
-            loop {
-                let next = ChildWindowFromPointEx(under, at, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
-                if next.is_null() || next == under {
-                    break;
-                }
-                MapWindowPoints(under, next, &mut at, 1);
-                under = next;
-            }
-            let point = (((at.y as u32 & 0xFFFF) << 16) | (at.x as u32 & 0xFFFF)) as isize;
-            PostMessageW(under, WM_MOUSEMOVE, 0, point);
-            PostMessageW(under, down, held as usize, point);
-            PostMessageW(under, up, 0, point);
         }
     }
 

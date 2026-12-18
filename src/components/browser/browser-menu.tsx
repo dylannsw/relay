@@ -1,13 +1,13 @@
 // A browser tab's right-click menu, drawn in Relay's style in the menu layer: a transparent window of
 // its own above the page (src-tauri/src/menu_layer.rs, its page menu.html). The page beneath stays live
 // the whole time; the menu's frost is the compositor's blur of what's on screen now, drawn by the layer's
-// window beneath this page, cut to each menu's box (`frameOf`). The layer covers only the menus and their
-// shadows (`areaOf`): everywhere else, clicks reach the page and Relay themselves, as beside a browser's own
+// window beneath this page, cut to each menu's box (`frameOf`). The layer covers only the menus
+// themselves (`areaOf`): everywhere else, clicks reach the page and Relay themselves, as beside a browser's own
 // menu, so a right-click on the page opens the page's menu from the real click, at the real pointer.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { emitTo, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import {
   IconAdjustmentsHorizontal,
   IconArrowBackUp,
@@ -211,9 +211,12 @@ async function start() {
   if (started) return;
   started = true;
   await listen<BrowserMenu>("browser-menu", (e) => {
+    if (menu && e.payload.request <= menu.request) return;
     closing = null;
-    outside = null;
     set(e.payload);
+  });
+  await listen<[number, BrowserMenu["saveImage"]]>("browser-menu-image", ({ payload: [request, saveImage] }) => {
+    if (menu?.request === request && closing !== request) set({ ...menu, saveImage });
   });
   await invoke("browser_menu_layer_ready");
 }
@@ -222,69 +225,24 @@ async function start() {
  * Answers the menu: the row chosen, or null when it closed. Rust empties the layer and hides the frost
  * before the call returns; only then does the menu go from the page, so it never shows without its frost.
  */
-function closeMenu(command: number | null) {
-  const open = menu;
-  if (!open || closing === open.request) return;
-  closing = open.request;
-  void finish(open, command);
+function closeMenu(command: number | null, save = false, restore = false) {
+  const request = menu?.request;
+  if (request === undefined || closing === request) return;
+  closing = request;
+  void invoke("browser_menu_choose", { request, command, save, restore }).catch(() => {}).finally(() => {
+    if (menu?.request === request) set(null);
+  });
 }
 
-async function finish(open: BrowserMenu, command: number | null) {
-  await invoke("browser_menu_choose", { request: open.request, command }).catch(() => {});
-  if (menu === open) set(null);
-}
-
-/**
- * A press in the layer outside its menus (on a shadow: the layer covers nothing else), passed on once it's
- * let go (`passOn`). A press on another of the menus (the menu, outside its open submenu) is Radix's.
- */
-let outside: { request: number; x: number; y: number; button: number } | null = null;
-
-function pressOutside(press: PointerEvent) {
-  const open = menu;
-  if (!open || closing === open.request || (press.target instanceof Element && press.target.closest(PAGE_MENU))) return;
-  // Radix never sees it: it would close the menu itself, and the click would go nowhere.
-  press.preventDefault();
-  press.stopPropagation();
-  const dpr = window.devicePixelRatio;
-  outside = { request: open.request, x: Math.round(press.clientX * dpr), y: Math.round(press.clientY * dpr), button: press.button };
-}
-
-/**
- * The press outside the menus was let go: the menu closes and the click goes on to the window beneath (a
- * right-click on the page there opens the page's menu for it), as Chrome passes on a click outside its menus.
- * The layer took the whole click, so it's passed on whole.
- */
-async function passOn() {
-  const click = outside;
-  outside = null;
-  if (!click || menu?.request !== click.request || closing === click.request) return;
-  closing = click.request;
-  await invoke("browser_menu_repost", click).catch(() => {});
-  if (menu?.request === click.request) set(null);
-}
-
-/**
- * How far a menu's shadow reaches past its box, in CSS pixels: --menu-shadow's 32px blur, 12px down (a 1px
- * ring as well in dark). The layer covers the box and this much round it, so the shadow is never cut off.
- */
-const SHADOW = { top: 22, side: 34, bottom: 46 };
-
-/** A menu's box and its shadow, in physical pixels of the layer: what the layer covers for it. */
+// Keep the input region exactly on the interactive boxes. Windows handles clicks
+// outside this region, including drags, modifiers, pen and touch.
 function areaOf(el: Element) {
   const r = el.getBoundingClientRect();
   const dpr = window.devicePixelRatio;
-  const [left, top] = [Math.floor((r.left - SHADOW.side) * dpr), Math.floor((r.top - SHADOW.top) * dpr)];
-  const [right, bottom] = [Math.ceil((r.right + SHADOW.side) * dpr), Math.ceil((r.bottom + SHADOW.bottom) * dpr)];
-  return { x: left, y: top, width: right - left, height: bottom - top };
+  const x = Math.round(r.left * dpr), y = Math.round(r.top * dpr);
+  return { x, y, width: Math.round(r.right * dpr) - x, height: Math.round(r.bottom * dpr) - y };
 }
 
-/**
- * A menu's box in physical pixels of the layer (which is Relay's client area), and the radius of the round
- * corner its frost is cut to. The menus' corners are superellipses (corner-shape), fuller than a circle: a
- * round corner that meets the drawn one on the diagonal stays inside it everywhere but a sliver under the
- * rim, so the frost never shows past the menu and leaves no clear wedge in its corners.
- */
 function frameOf(el: Element) {
   const r = el.getBoundingClientRect();
   const style = getComputedStyle(el);
@@ -340,8 +298,8 @@ function Rows({ items }: { items: BrowserMenuItem[] }) {
  * The layer's page: the menu, opened at the pointer's tip to its bottom right. Once it has drawn, Rust
  * brings the layer to the front with the frost under it (`browser_menu_reveal`); as submenus open and
  * close the frost and the area the layer covers follow (`browser_menu_frost`). A click away from the layer
- * (the page, Relay) makes it lose the keyboard, which closes the menu; a click on a menu's shadow closes it
- * and is passed on (`passOn`); so does leaving the window (Alt+Tab).
+ * (the page, Relay) makes it lose the keyboard, which closes the menu
+ * and returns to the page on Escape.
  */
 export function PageMenu() {
   const open = useMenu();
@@ -358,15 +316,10 @@ export function PageMenu() {
       const request = menu?.request;
       timer = window.setTimeout(() => !document.hasFocus() && menu?.request === request && closing !== request && closeMenu(null), 100);
     };
-    const up = () => void passOn();
     window.addEventListener("blur", away);
-    window.addEventListener("pointerdown", pressOutside, true);
-    window.addEventListener("pointerup", up, true);
     return () => {
       clearTimeout(timer);
       window.removeEventListener("blur", away);
-      window.removeEventListener("pointerdown", pressOutside, true);
-      window.removeEventListener("pointerup", up, true);
     };
   }, []);
 
@@ -377,7 +330,7 @@ export function PageMenu() {
     trigger.current.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: open.x / dpr, clientY: open.y / dpr }));
   }, [open?.request]);
 
-  // Shown once drawn (two frames after Radix has placed it); then the frost and the area covered follow
+  // Shown once drawn (a frame after Radix has placed it); then the frost and the area covered follow
   // the menus. A submenu shows once the layer covers it (`data-covered`), so none is ever cut off.
   useEffect(() => {
     if (!open) return;
@@ -398,13 +351,12 @@ export function PageMenu() {
         revealed = true;
         void invoke("browser_menu_reveal", { request, frames, region }).then(covered, covered);
       } else {
-        void invoke("browser_menu_frost", { frames, region }).then(covered, covered);
+        void invoke("browser_menu_frost", { request, frames, region }).then(covered, covered);
       }
     };
     const changed = () => {
       cancelAnimationFrame(frame);
-      const wait = (n: number) => (frame = requestAnimationFrame(() => (n > 1 ? wait(n - 1) : send())));
-      wait(revealed ? 1 : 2);
+      frame = requestAnimationFrame(send);
     };
     const observer = new MutationObserver(changed);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "data-state", "data-side"] });
@@ -419,26 +371,15 @@ export function PageMenu() {
   const save = open.saveImage;
   return (
     <ContextMenu key={open.request} onOpenChange={(isOpen) => (isOpen ? setOpened(open.request) : closeMenu(null))}>
-      {/* Opened only by `browser-menu` (an untrusted event, from the effect above): a real right-click
-          on a shadow is passed on (`pressOutside`), and Radix would otherwise move the menu to it. */}
       <ContextMenuTrigger asChild onContextMenu={(e) => e.isTrusted && e.preventDefault()}>
         <div ref={trigger} className="fixed inset-0" />
       </ContextMenuTrigger>
-      <ContextMenuContent forceMount={opened === open.request || undefined} data-page-menu="">
-        {save && (
-          <>
-            <ContextMenuItem
-              onSelect={() => {
-                closeMenu(null);
-                void emitTo("main", "browser-save-image", save);
-              }}
-            >
-              <IconBookmark />
-              Save Image to Bookmarks
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        )}
+      <ContextMenuContent forceMount={opened === open.request || undefined} data-page-menu="" onEscapeKeyDown={() => closeMenu(null, false, true)}>
+        <ContextMenuItem disabled={!save} onSelect={() => closeMenu(null, true)}>
+          <IconBookmark />
+          Save Image to Bookmarks
+        </ContextMenuItem>
+        <ContextMenuSeparator />
         <Rows items={open.items} />
       </ContextMenuContent>
     </ContextMenu>

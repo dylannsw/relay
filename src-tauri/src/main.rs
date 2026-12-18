@@ -117,7 +117,6 @@ fn main() {
             browser::browser_layout,
             browser::browser_set_sleep,
             browser::browser_menu_choose,
-            browser::browser_menu_repost,
             browser::browser_cover,
             browser::browser_menu_reveal,
             browser::browser_menu_frost,

@@ -929,8 +929,9 @@
 /* A page's right-click menu (browser-menu.tsx), in the menu layer: a transparent window of its own above the
    live page (menu_layer.rs, menu.html). Its frost is the compositor's live blur, in a window beneath cut to the
    menu's shape, so no backdrop-filter here (there's nothing behind it in this page to blur), and no entrance
-   animation: the blur is the menu's full shape from its first frame. Its tint, rim and shadow are the usual ones. */
+   animation: the blur is the menu's full shape from its first frame. Keep the border inside the hit box. */
 [data-page-menu] {
+  box-shadow: inset 0 0 0 1px var(--border) !important;
   animation: none !important;
   backdrop-filter: none !important;
 }

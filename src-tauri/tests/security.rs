@@ -35,7 +35,7 @@ fn only_relays_interface_webview_gets_capabilities() {
         let webviews = &cap["webviews"];
         if webviews == &serde_json::json!(["page-menu"]) {
             // The menu layer, Relay's own page over a tab: only the commands its menu needs.
-            let allowed = ["core:event:default", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose", "allow-browser-menu-repost"];
+            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose"];
             for permission in cap["permissions"].as_array().unwrap() {
                 assert!(allowed.iter().any(|a| permission == a), "{name}: the menu layer gets only its menu's commands, not {permission}");
             }
@@ -88,4 +88,17 @@ fn tabs_have_no_route_to_relay() {
     assert!(browser.contains("data_dir().join(\"browser\")"), "tabs need their own WebView2 data folder");
     // Only Relay's interface may ask for frames.
     assert!(read("src/frames.rs").contains("webview_label() != \"main\""));
+}
+
+#[test]
+fn browser_layer_has_no_click_replay_or_general_event_emission() {
+    let layer = read("src/menu_layer.rs");
+    assert!(!layer.contains("PostMessageW"));
+    let browser = read("src/browser.rs");
+    assert!(!browser.contains("Input.dispatchMouseEvent"));
+    assert!(!browser.contains("GetCursorPos"));
+    assert!(!browser.contains("UNSENT"));
+    assert!(browser.contains("SetAreHostObjectsAllowed(false)"));
+    assert!(browser.contains("SetIsWebMessageEnabled(false)"));
+    assert!(!read("capabilities/menu-layer.json").contains("core:event:default"));
 }
