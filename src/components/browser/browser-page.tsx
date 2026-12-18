@@ -50,7 +50,7 @@ export function BrowserPage() {
   const area = useRef<HTMLDivElement>(null);
 
   // Places the page over the area, in physical pixels, and follows it as the window resizes.
-  const showing = !!active;
+  const showing = !!active && !active.failed;
   useLayoutEffect(() => {
     if (!isTauri) return;
     const el = area.current;

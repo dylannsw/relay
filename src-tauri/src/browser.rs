@@ -98,20 +98,22 @@ pub async fn browser_menu_choose(app: AppHandle, request: u32, command: Option<i
 }
 
 #[cfg(windows)]
-pub fn cancel_layer() { imp::cancel_menu(None); }
+pub fn cancel_layer() {
+    imp::cancel_menu(None);
+}
 
 /// The menu layer has drawn menu `request`: it comes to the front over the page, with the frost under the
-/// menus' boxes and the layer covering only `region`, the menu boxes (physical pixels of the
+/// menus' boxes and the layer covering only the menu boxes (physical pixels of the
 /// window's client area). Answers once it's done, so the layer can show what it covers.
 #[tauri::command]
-pub async fn browser_menu_reveal(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::menu_reveal(request, frames, region)).await
+pub async fn browser_menu_reveal(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_reveal(request, frames)).await
 }
 
 /// The open menus' boxes changed (a submenu opened or closed): the frost and the layer's area follow.
 #[tauri::command]
-pub async fn browser_menu_frost(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::menu_frost(request, frames, region)).await
+pub async fn browser_menu_frost(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_frost(request, frames)).await
 }
 
 /// Save Image to Bookmarks, chosen on a picture in a page: the picture, the page it's on, and where
@@ -185,7 +187,7 @@ pub async fn browser_layout(app: AppHandle, bounds: Option<Bounds>) -> Result<()
 /// `--force-color-profile=srgb` draws colours as they are, not converted for the screen's colour profile,
 /// as Firefox does and as web pages in tabs show: on a wide-gamut screen the window strip in a site's
 /// colour then matches the site.
-pub const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-color-profile=srgb";
+pub const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --force-color-profile=srgb";
 
 /// A colour reading: the most common colour and how much of the strip it covers (0–1).
 #[derive(Serialize)]
@@ -369,7 +371,10 @@ mod imp {
         fn start(&mut self, id: u32, url: String) -> u32 {
             static NEXT: AtomicU32 = AtomicU32::new(1);
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
-            self.instances.insert(id, Instance { generation, url, navigation: None, queued: None, icon: None, icon_version: 0, downloads: Vec::new() });
+            self.instances.insert(
+                id,
+                Instance { generation, url, navigation: None, queued: None, icon: None, icon_version: 0, downloads: Vec::new() },
+            );
             generation
         }
 
@@ -462,6 +467,10 @@ mod imp {
     fn create_env(app: &AppHandle) -> Result<()> {
         let state = app.state::<std::sync::Arc<crate::state::AppState>>();
         let folder = state.data_dir().join("browser");
+        create_env_in(app, folder)
+    }
+
+    fn create_env_in(app: &AppHandle, folder: std::path::PathBuf) -> Result<()> {
         std::fs::create_dir_all(&folder)?;
         let handle = app.clone();
         let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |code, env| {
@@ -478,7 +487,7 @@ mod imp {
             }
             Ok(())
         }));
-        // Unlike Relay's own webview, SmartScreen stays on for web pages. Colours as they are, as in
+        // Keep SmartScreen enabled. Use the same colour profile as in
         // Relay's window (WEBVIEW_ARGS), so the strip matches the page.
         let options = CoreWebView2EnvironmentOptions::default();
         // SAFETY: plain setter on an options object we own.
@@ -507,7 +516,8 @@ mod imp {
         // SAFETY: main thread; registering twice just fails, which is fine.
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
-            let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            let wc =
+                WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
             RegisterClassW(&wc);
             let host = CreateWindowExW(
                 0,
@@ -537,8 +547,10 @@ mod imp {
         impl Drop for Hidden {
             fn drop(&mut self) {
                 unsafe {
-                    if let Some(c) = self.1.take() { let _ = c.Close(); }
-                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0.0 as _);
+                    if let Some(c) = self.1.take() {
+                        let _ = c.Close();
+                    }
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0 .0 as _);
                 }
             }
         }
@@ -547,29 +559,42 @@ mod imp {
             if with(|b| !b.instances.is_empty() || !b.unloaded.is_empty()) {
                 return Err(msg("Close your browser tabs before clearing browser data."));
             }
-            with_env(app, Box::new(move |app, env| {
-                let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
-                let hidden = Hidden(hwnd, None);
-                let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
-                    let mut guard = hidden;
-                    result?;
-                    let Some(controller) = controller else { return Err(E_POINTER.into()) };
-                    guard.1 = Some(controller.clone());
-                    let kinds = if permissions_only { COREWEBVIEW2_BROWSING_DATA_KINDS_SETTINGS } else { COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE };
-                    unsafe {
-                        controller.SetIsVisible(false)?;
-                        let profile = controller.CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?;
-                        profile.ClearBrowsingData(kinds, &ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
-                            let _ = tx.send(result.map_err(|e| msg(e.to_string())));
-                            drop(guard);
-                            Ok(())
-                        })))
-                    }
-                }));
-                let _ = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) };
-            }))
-        }).await?;
-        tokio::time::timeout(Duration::from_secs(60), rx).await
+            with_env(
+                app,
+                Box::new(move |app, env| {
+                    let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
+                    let hidden = Hidden(hwnd, None);
+                    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
+                        let mut guard = hidden;
+                        result?;
+                        let Some(controller) = controller else { return Err(E_POINTER.into()) };
+                        guard.1 = Some(controller.clone());
+                        let kinds = if permissions_only {
+                            COREWEBVIEW2_BROWSING_DATA_KINDS_SETTINGS
+                        } else {
+                            COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE
+                        };
+                        unsafe {
+                            controller.SetIsVisible(false)?;
+                            let profile =
+                                controller.CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?;
+                            profile.ClearBrowsingData(
+                                kinds,
+                                &ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                                    let _ = tx.send(result.map_err(|e| msg(e.to_string())));
+                                    drop(guard);
+                                    Ok(())
+                                })),
+                            )
+                        }
+                    }));
+                    let _ = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) };
+                }),
+            )
+        })
+        .await?;
+        tokio::time::timeout(Duration::from_secs(60), rx)
+            .await
             .map_err(|_| msg("Clearing the browser profile timed out."))?
             .map_err(|_| msg("Could not clear the browser profile."))?
     }
@@ -580,7 +605,8 @@ mod imp {
         run_wait(app, move |_| {
             with(|b| b.unloaded.insert(id, url));
             Ok(())
-        }).await?;
+        })
+        .await?;
         Ok(id)
     }
 
@@ -596,9 +622,13 @@ mod imp {
 
     impl Drop for Creating {
         fn drop(&mut self) {
-            if self.accepted { return; }
+            if self.accepted {
+                return;
+            }
             if let Some(host) = self.host.take() {
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(host.0 as _); }
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(host.0 as _);
+                }
             }
             failed(&self.app, self.id, self.generation);
         }
@@ -606,15 +636,21 @@ mod imp {
 
     fn failed(app: &AppHandle, id: u32, generation: u32) {
         let Some(url) = with(|b| {
-            if !b.current(id, generation) { return None; }
+            if !b.current(id, generation) {
+                return None;
+            }
             let instance = b.instances.get(&id)?;
             Some(instance.queued.clone().unwrap_or_else(|| instance.url.clone()))
-        }) else { return };
+        }) else {
+            return;
+        };
         let selected = with(|b| b.active == Some(id));
         let _ = close(id);
         with(|b| {
-            if selected { b.active = Some(id); }
-            if super::web_url(&url).is_ok() { b.unloaded.insert(id, url.clone()); }
+            if selected {
+                b.active = Some(id);
+            }
+            b.unloaded.insert(id, if super::web_url(&url).is_ok() { url.clone() } else { "about:blank".into() });
         });
         let _ = app.emit_to("main", "browser-failed", (id, url));
     }
@@ -622,65 +658,93 @@ mod imp {
     struct Popup(ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral);
     impl Drop for Popup {
         fn drop(&mut self) {
-            unsafe { let _ = self.1.Complete(); }
+            unsafe {
+                let _ = self.1.Complete();
+            }
         }
     }
 
     fn create_tab(app: &AppHandle, id: u32, url: String, popup: Option<Popup>) -> Result<()> {
         let generation = with(|b| b.start(id, url.clone()));
         let mut creating = Creating { app: app.clone(), id, generation, host: None, accepted: false };
-        crate::menu_layer::ensure(app);
-        with_env(app, Box::new(move |app, env| {
-            if !with(|b| b.current(id, generation)) { return; }
-            let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
-            creating.host = Some(hwnd);
-            let handle = app.clone();
-            let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
-                let mut guard = creating;
-                code?;
-                let Some(controller) = controller else { return Err(E_POINTER.into()) };
+        if !cfg!(test) {
+            crate::menu_layer::ensure(app);
+        }
+        with_env(
+            app,
+            Box::new(move |app, env| {
                 if !with(|b| b.current(id, generation)) {
-                    return unsafe { controller.Close() };
+                    return;
                 }
-                let setup = unsafe {
-                    controller.SetIsVisible(false)
-                        .and_then(|_| controller.CoreWebView2())
-                        .and_then(|webview| {
+                let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
+                creating.host = Some(hwnd);
+                let handle = app.clone();
+                let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
+                    let mut guard = creating;
+                    code?;
+                    let Some(controller) = controller else { return Err(E_POINTER.into()) };
+                    if !with(|b| b.current(id, generation)) {
+                        return unsafe { controller.Close() };
+                    }
+                    let setup = unsafe {
+                        controller.SetIsVisible(false).and_then(|_| controller.CoreWebView2()).and_then(|webview| {
                             wire(&handle, id, generation, &controller, &webview)?;
                             Ok(webview)
                         })
-                };
-                let webview = match setup {
-                    Ok(w) => w,
-                    Err(e) => { let _ = unsafe { controller.Close() }; return Err(e); }
-                };
-                let queued = with(|b| {
-                    let queued = b.instances.get_mut(&id).and_then(|i| i.queued.take());
-                    let tab = Tab { host: hwnd, controller, webview: webview.clone(), visible: false, foreground: false, hidden_since: Some(Instant::now()), asleep: false, checking: false, safe_at_sleep: false };
-                    b.tabs.insert(id, tab);
-                    queued
-                });
-                guard.host = None;
-                if let Some(popup) = popup {
-                    unsafe { popup.0.SetNewWindow(&webview)? };
-                    drop(popup);
-                    if let Some(url) = queued { unsafe { webview.Navigate(&HSTRING::from(url))? }; }
-                } else {
-                    unsafe { webview.Navigate(&HSTRING::from(queued.unwrap_or(url)))? };
+                    };
+                    let webview = match setup {
+                        Ok(w) => w,
+                        Err(e) => {
+                            let _ = unsafe { controller.Close() };
+                            return Err(e);
+                        }
+                    };
+                    let queued = with(|b| {
+                        let queued = b.instances.get_mut(&id).and_then(|i| i.queued.take());
+                        let tab = Tab {
+                            host: hwnd,
+                            controller,
+                            webview: webview.clone(),
+                            visible: false,
+                            foreground: false,
+                            hidden_since: Some(Instant::now()),
+                            asleep: false,
+                            checking: false,
+                            safe_at_sleep: false,
+                        };
+                        b.tabs.insert(id, tab);
+                        queued
+                    });
+                    guard.host = None;
+                    if let Some(popup) = popup {
+                        unsafe { popup.0.SetNewWindow(&webview)? };
+                        drop(popup);
+                        if let Some(url) = queued {
+                            unsafe { webview.Navigate(&HSTRING::from(url))? };
+                        }
+                    } else {
+                        unsafe { webview.Navigate(&HSTRING::from(queued.unwrap_or(url)))? };
+                    }
+                    guard.accepted = true;
+                    apply();
+                    report(&handle, id, &webview);
+                    Ok(())
+                }));
+                if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
+                    eprintln!("browser: couldn't open a tab: {e}");
                 }
-                guard.accepted = true;
-                apply();
-                report(&handle, id, &webview);
-                Ok(())
-            }));
-            if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
-                eprintln!("browser: couldn't open a tab: {e}");
-            }
-        }))
+            }),
+        )
     }
 
     /// Hooks up a new tab's events.
-    unsafe fn wire(app: &AppHandle, id: u32, generation: u32, controller: &ICoreWebView2Controller, webview: &ICoreWebView2) -> windows::core::Result<()> {
+    unsafe fn wire(
+        app: &AppHandle,
+        id: u32,
+        generation: u32,
+        controller: &ICoreWebView2Controller,
+        webview: &ICoreWebView2,
+    ) -> windows::core::Result<()> {
         let mut token = 0i64;
 
         let settings = webview.Settings()?;
@@ -688,34 +752,45 @@ mod imp {
         settings.SetIsWebMessageEnabled(false)?;
         super::policy::wire(app, id, generation, webview)?;
         let handle = app.clone();
-        webview.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-            args.ProcessFailedKind(&mut kind)?;
-            let all = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
-            if all || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                let app = handle.clone();
-                // Leave the COM event before closing controllers.
-                tauri::async_runtime::spawn(async move {
-                    let _ = run(&app, move |app| {
-                        let lost = with(|b| {
-                            if !b.current(id, generation) { return Vec::new(); }
-                            if !all { return vec![(id, generation)]; }
-                            b.env = None;
-                            b.instances.iter().map(|(&k, i)| (k, i.generation)).collect()
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                let all = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                if all || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    let app = handle.clone();
+                    // Leave the COM event before closing controllers.
+                    tauri::async_runtime::spawn(async move {
+                        let _ = run(&app, move |app| {
+                            let lost = with(|b| {
+                                if !b.current(id, generation) {
+                                    return Vec::new();
+                                }
+                                if !all {
+                                    return vec![(id, generation)];
+                                }
+                                b.env = None;
+                                b.instances.iter().map(|(&k, i)| (k, i.generation)).collect()
+                            });
+                            for (tab, instance) in lost {
+                                failed(app, tab, instance);
+                            }
+                            Ok(())
                         });
-                        for (tab, instance) in lost { failed(app, tab, instance); }
-                        Ok(())
                     });
-                });
-            }
-            Ok(())
-        })), &mut token)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
 
         let changed = |app: &AppHandle| {
             let app = app.clone();
             move |webview: Option<ICoreWebView2>| {
-                if !with(|b| b.current(id, generation)) { return; }
+                if !with(|b| b.current(id, generation)) {
+                    return;
+                }
                 if let Some(webview) = webview {
                     report(&app, id, &webview);
                 }
@@ -724,19 +799,36 @@ mod imp {
         let on = changed(app);
         webview.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |w, _| Ok(on(w)))), &mut token)?;
         let on = changed(app);
-        webview.add_SourceChanged(&SourceChangedEventHandler::create(Box::new(move |w, _| Ok(on(w)))), &mut token)?;
+        webview.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |w, _| {
+                if with(|b| b.current(id, generation)) {
+                    cancel_menu(Some(id));
+                }
+                Ok(on(w))
+            })),
+            &mut token,
+        )?;
         let on = changed(app);
         webview.add_HistoryChanged(&HistoryChangedEventHandler::create(Box::new(move |w, _| Ok(on(w)))), &mut token)?;
         let on = changed(app);
         webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |w, args| {
                 let Some(args) = args else { return Ok(()) };
-                if !with(|b| b.current(id, generation)) { return args.SetCancel(true); }
+                if !with(|b| b.current(id, generation)) || !super::policy::can_navigate(&read(|s| args.Uri(s))) {
+                    return args.SetCancel(true);
+                }
                 let mut nav = 0;
                 args.NavigationId(&mut nav)?;
                 super::policy::cancel(Some(id));
                 cancel_menu(Some(id));
-                with(|b| if let Some(i) = b.instances.get_mut(&id) { i.navigation = Some(nav); });
+                with(|b| {
+                    if let Some(i) = b.instances.get_mut(&id) {
+                        i.navigation = Some(nav);
+                    }
+                    if let Some(t) = b.tabs.get_mut(&id) {
+                        t.safe_at_sleep = false;
+                    }
+                });
                 Ok(on(w))
             })),
             &mut token,
@@ -745,50 +837,70 @@ mod imp {
         webview.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let Some(args) = args else { return Ok(()) };
-                if !with(|b| b.current(id, generation)) { return Ok(()); }
+                if !with(|b| b.current(id, generation)) {
+                    return Ok(());
+                }
                 let mut nav = 0;
                 args.NavigationId(&mut nav)?;
-                with(|b| if let Some(i) = b.instances.get_mut(&id) { i.complete(nav); });
+                with(|b| {
+                    if let Some(i) = b.instances.get_mut(&id) {
+                        i.complete(nav);
+                    }
+                });
                 Ok(on(w))
             })),
             &mut token,
         )?;
         if let Ok(w15) = webview.cast::<ICoreWebView2_15>() {
             let handle = app.clone();
-            w15.add_FaviconChanged(&FaviconChangedEventHandler::create(Box::new(move |w, _| {
-                let Some(w) = w else { return Ok(()) };
-                let Some(version) = with(|b| {
-                    let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
-                    i.icon = None;
-                    i.icon_version = i.icon_version.wrapping_add(1);
-                    Some(i.icon_version)
-                }) else { return Ok(()) };
-                let app = handle.clone();
-                w.cast::<ICoreWebView2_15>()?.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-                    &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
-                        use base64::{Engine, engine::general_purpose::STANDARD};
-                        let mut bytes = vec![0u8; 65537];
-                        let mut n = 0;
-                        let icon = stream.filter(|_| result.is_ok()).and_then(|s| {
-                            s.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut n)).ok().ok()?;
-                            let data = bytes.get(..n as usize)?;
-                            let (width, height) = image::ImageReader::new(std::io::Cursor::new(data))
-                                .with_guessed_format().ok()?.into_dimensions().ok()?;
-                            (n <= 65536 && width <= 256 && height <= 256 && data.starts_with(b"\x89PNG"))
-                                .then(|| format!("data:image/png;base64,{}", STANDARD.encode(data)))
-                        });
-                        let updated = with(|b| {
-                            let Some(i) = b.instances.get_mut(&id) else { return false };
-                            if i.generation != generation || i.icon_version != version { return false; }
-                            i.icon = icon;
-                            true
-                        });
-                        if updated {
-                            if let Some((_, w)) = tab_parts(id) { report(&app, id, &w); }
-                        }
-                        Ok(())
-                    })))
-            })), &mut token)?;
+            w15.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |w, _| {
+                    let Some(w) = w else { return Ok(()) };
+                    let Some(version) = with(|b| {
+                        let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
+                        i.icon = None;
+                        i.icon_version = i.icon_version.wrapping_add(1);
+                        Some(i.icon_version)
+                    }) else {
+                        return Ok(());
+                    };
+                    let app = handle.clone();
+                    w.cast::<ICoreWebView2_15>()?.GetFavicon(
+                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                        &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                            use base64::{engine::general_purpose::STANDARD, Engine};
+                            let mut bytes = vec![0u8; 65537];
+                            let mut n = 0;
+                            let icon = stream.filter(|_| result.is_ok()).and_then(|s| {
+                                s.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut n)).ok().ok()?;
+                                let data = bytes.get(..n as usize)?;
+                                let (width, height) = image::ImageReader::new(std::io::Cursor::new(data))
+                                    .with_guessed_format()
+                                    .ok()?
+                                    .into_dimensions()
+                                    .ok()?;
+                                (n <= 65536 && width <= 256 && height <= 256 && data.starts_with(b"\x89PNG"))
+                                    .then(|| format!("data:image/png;base64,{}", STANDARD.encode(data)))
+                            });
+                            let updated = with(|b| {
+                                let Some(i) = b.instances.get_mut(&id) else { return false };
+                                if i.generation != generation || i.icon_version != version {
+                                    return false;
+                                }
+                                i.icon = icon;
+                                true
+                            });
+                            if updated {
+                                if let Some((_, w)) = tab_parts(id) {
+                                    report(&app, id, &w);
+                                }
+                            }
+                            Ok(())
+                        })),
+                    )
+                })),
+                &mut token,
+            )?;
         }
 
         // window.open and target=_blank: a new tab, with `window.opener` kept so sign-in pop-ups
@@ -803,9 +915,13 @@ mod imp {
                     return args.SetHandled(true);
                 }
                 args.SetHandled(true)?;
-                if !with(|b| b.current(id, generation) && b.active == Some(id)) { return Ok(()); }
+                if !foreground(id, generation, false) {
+                    return Ok(());
+                }
                 let url = read(|s| args.Uri(s));
-                if !url.is_empty() && url != "about:blank" && super::web_url(&url).is_err() { return Ok(()); }
+                if !url.is_empty() && url != "about:blank" && super::web_url(&url).is_err() {
+                    return Ok(());
+                }
                 let popup = Popup(args.clone(), args.GetDeferral()?);
                 let new_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                 if handle.emit_to("main", "browser-opened", Opened { id: new_id, opener: id }).is_ok() {
@@ -824,7 +940,9 @@ mod imp {
             w11.add_ContextMenuRequested(
                 &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
-                    if !with(|b| b.current(id, generation)) { return args.SetHandled(true); }
+                    if !with(|b| b.current(id, generation)) {
+                        return args.SetHandled(true);
+                    }
                     // Never loses the menu: if Relay can't take it, WebView2's own one shows.
                     if let Err(e) = hand_menu(&handle, id, &args) {
                         eprintln!("browser: couldn't show the page's menu in Relay's style: {e}");
@@ -839,7 +957,9 @@ mod imp {
         let handle = app.clone();
         webview.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-                if with(|b| b.current(id, generation)) { let _ = handle.emit_to("main", "browser-closed", id); }
+                if with(|b| b.current(id, generation)) {
+                    let _ = handle.emit_to("main", "browser-closed", id);
+                }
                 Ok(())
             })),
             &mut token,
@@ -858,6 +978,9 @@ mod imp {
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
                 let Some(action) = shortcut(key) else { return Ok(()) };
+                if !foreground(id, generation, false) {
+                    return Ok(());
+                }
                 args.SetHandled(true)?;
                 // Shortcuts that type into Relay take the keyboard back from the page.
                 if matches!(action, "newTab" | "address" | "commandBar" | "addTask") {
@@ -894,9 +1017,8 @@ mod imp {
             return Ok(None);
         }
         let mut has_link = BOOL::default();
-        let link = (target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool())
-            .then(|| read(|s| target.LinkUri(s)))
-            .filter(|l| valid_url(l));
+        let link =
+            (target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool()).then(|| read(|s| target.LinkUri(s))).filter(|l| valid_url(l));
         Ok(Some(SaveImage { image, page, link }))
     }
 
@@ -943,12 +1065,16 @@ mod imp {
         deferral: ICoreWebView2Deferral,
         image: Option<SaveImage>,
         revealed: bool,
+        lifetime: Option<tokio::sync::oneshot::Sender<()>>,
     }
 
     impl Drop for PageMenu {
         fn drop(&mut self) {
+            self.lifetime.take();
             // Complete on cancellation, delivery failure and successful selection alike.
-            unsafe { let _ = self.deferral.Complete(); }
+            unsafe {
+                let _ = self.deferral.Complete();
+            }
         }
     }
 
@@ -963,7 +1089,9 @@ mod imp {
 
     pub(super) fn cancel_menu(tab: Option<u32>) {
         let old = MENU.with(|m| m.borrow_mut().take_if(|p| tab.is_none_or(|id| p.tab == id)));
-        if old.is_some() { crate::menu_layer::dismiss(); }
+        if old.is_some() {
+            crate::menu_layer::dismiss();
+        }
         drop(old);
     }
 
@@ -971,13 +1099,24 @@ mod imp {
         let Some(bounds) = with(|b| b.bounds.filter(|_| b.active == Some(tab) && !b.covered)) else {
             return args.SetHandled(true);
         };
-        if !crate::menu_layer::is_ready() { return Ok(()); }
+        if !crate::menu_layer::is_ready() {
+            return Ok(());
+        }
         let items = menu_items(&args.MenuItems()?)?;
         let save_image = picture(args).unwrap_or(None);
         let (x, y) = click_point(tab, bounds, args)?;
         cancel_menu(None);
         let request = NEXT_MENU.fetch_add(1, Ordering::Relaxed);
-        let pending = PageMenu { request, tab, args: args.clone(), deferral: args.GetDeferral()?, image: save_image.clone(), revealed: false };
+        let (lifetime, mut closed) = tokio::sync::oneshot::channel();
+        let pending = PageMenu {
+            lifetime: Some(lifetime),
+            request,
+            tab,
+            args: args.clone(),
+            deferral: args.GetDeferral()?,
+            image: save_image.clone(),
+            revealed: false,
+        };
         args.SetHandled(true)?;
         MENU.with(|m| m.replace(Some(pending)));
         let menu = TabMenu { request, tab, x, y, items, save_image };
@@ -990,7 +1129,9 @@ mod imp {
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
             for (seconds, force) in [(3, false), (117, true)] {
-                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                if tokio::time::timeout(Duration::from_secs(seconds), &mut closed).await.is_ok() {
+                    return;
+                }
                 let _ = run(&handle, move |_| {
                     if MENU.with(|m| m.borrow().as_ref().is_some_and(|p| p.request == request && (force || !p.revealed))) {
                         cancel_menu(Some(tab));
@@ -999,23 +1140,35 @@ mod imp {
                 });
             }
         });
-        if menu.save_image.is_some() { return Ok(()); }
+        if menu.save_image.is_some() {
+            return Ok(());
+        }
         // The optional image row is already laid out. Only enable it after validating the
         // result against the native document and still-open menu.
         let Some((_, w)) = tab_parts(tab) else { return Ok(()) };
         let page = read(|s| w.Source(s));
-        if !valid_url(&page) { return Ok(()); }
+        if !valid_url(&page) {
+            return Ok(());
+        }
         let params = serde_json::json!({ "expression": under_click(x - bounds.x, y - bounds.y), "returnByValue": true });
         let handle = app.clone();
         devtools(tab, "Runtime.evaluate", params, move |found| {
-            if !current_menu(request) { return; }
+            if !current_menu(request) {
+                return;
+            }
             let Some((_, w)) = tab_parts(tab) else { return };
-            if read(|s| w.Source(s)) != page { return; }
+            if read(|s| w.Source(s)) != page {
+                return;
+            }
             let value = found.as_ref().and_then(|f| f.pointer("/result/value"));
             let text = |k: &str| value?.get(k)?.as_str().filter(|u| valid_url(u)).map(str::to_owned);
             let Some(image) = text("image") else { return };
             let save = SaveImage { image, page, link: text("link") };
-            MENU.with(|m| if let Some(p) = m.borrow_mut().as_mut() { p.image = Some(save.clone()); });
+            MENU.with(|m| {
+                if let Some(p) = m.borrow_mut().as_mut() {
+                    p.image = Some(save.clone());
+                }
+            });
             let _ = handle.emit_to(crate::menu_layer::LABEL, "browser-menu-image", (request, save));
         });
         Ok(())
@@ -1023,7 +1176,11 @@ mod imp {
 
     // Use the event anchor, including keyboard invocations. Never sample the pointer
     // after the event. RasterizationScale includes Windows text and display scaling.
-    unsafe fn click_point(tab: u32, bounds: Bounds, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<(i32, i32)> {
+    unsafe fn click_point(
+        tab: u32,
+        bounds: Bounds,
+        args: &ICoreWebView2ContextMenuRequestedEventArgs,
+    ) -> windows::core::Result<(i32, i32)> {
         let Some((controller, _)) = tab_parts(tab) else { return Err(E_POINTER.into()) };
         let mut at = windows::Win32::Foundation::POINT::default();
         args.Location(&mut at)?;
@@ -1054,7 +1211,9 @@ mod imp {
         let tab = p.tab;
         crate::menu_layer::dismiss();
         if save {
-            if let Some(image) = &p.image { let _ = app.emit_to("main", "browser-save-image", image); }
+            if let Some(image) = &p.image {
+                let _ = app.emit_to("main", "browser-save-image", image);
+            }
         } else if let Some(command) = command {
             unsafe { p.args.SetSelectedCommandId(command) }.map_err(|e| msg(e.to_string()))?;
         }
@@ -1067,16 +1226,22 @@ mod imp {
         Ok(())
     }
 
-    pub fn menu_reveal(request: u32, frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
+    pub fn menu_reveal(request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
         if current_menu(request) {
-            MENU.with(|m| if let Some(p) = m.borrow_mut().as_mut() { p.revealed = true; });
-            crate::menu_layer::reveal(frames, region);
+            MENU.with(|m| {
+                if let Some(p) = m.borrow_mut().as_mut() {
+                    p.revealed = true;
+                }
+            });
+            crate::menu_layer::reveal(frames);
         }
         Ok(())
     }
 
-    pub fn menu_frost(request: u32, frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
-        if current_menu(request) { crate::menu_layer::frost(frames, region); }
+    pub fn menu_frost(request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
+        if current_menu(request) {
+            crate::menu_layer::frost(frames);
+        }
         Ok(())
     }
 
@@ -1113,7 +1278,11 @@ mod imp {
     }
 
     pub(super) fn track_download(id: u32, operation: ICoreWebView2DownloadOperation) {
-        with(|b| if let Some(i) = b.instances.get_mut(&id) { i.downloads.push(operation); });
+        with(|b| {
+            if let Some(i) = b.instances.get_mut(&id) {
+                i.downloads.push(operation);
+            }
+        });
     }
 
     pub(super) fn read(f: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
@@ -1137,7 +1306,9 @@ mod imp {
             let url = read(|s| webview.Source(s));
             let loading = with(|b| {
                 let Some(i) = b.instances.get_mut(&id) else { return false };
-                if super::web_url(&url).is_ok() { i.url = url.clone(); }
+                if super::web_url(&url).is_ok() {
+                    i.url = url.clone();
+                }
                 i.navigation.is_some()
             });
             TabInfo {
@@ -1188,7 +1359,10 @@ mod imp {
     }
 
     pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<()> {
-        if with(|b| b.active != Some(id)) { super::policy::cancel(None); cancel_menu(None); }
+        if with(|b| b.active != Some(id)) {
+            super::policy::cancel(None);
+            cancel_menu(None);
+        }
         with(|b| {
             if !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id) {
                 return Err(msg("That tab is closed."));
@@ -1198,7 +1372,9 @@ mod imp {
             Ok(())
         })?;
         apply();
-        if with(|b| b.unloaded.contains_key(&id)) { wake(app, id, None, focus)?; }
+        if with(|b| b.unloaded.contains_key(&id)) {
+            wake(app, id, None, focus)?;
+        }
         Ok(())
     }
 
@@ -1218,7 +1394,10 @@ mod imp {
     }
 
     pub fn layout(bounds: Option<Bounds>) -> Result<()> {
-        if bounds.is_none() { super::policy::cancel(None); cancel_menu(None); }
+        if bounds.is_none() {
+            super::policy::cancel(None);
+            cancel_menu(None);
+        }
         // Hidden is hidden: the next showing starts uncovered (the interface covers it again if needed).
         with(|b| {
             b.covered &= bounds.is_some();
@@ -1229,7 +1408,9 @@ mod imp {
     }
 
     pub fn cover(app: &AppHandle, covered: bool) -> Result<()> {
-        if covered { cancel_menu(None); }
+        if covered {
+            cancel_menu(None);
+        }
         if with(|b| std::mem::replace(&mut b.covered, covered)) == covered {
             return Ok(());
         }
@@ -1282,7 +1463,9 @@ mod imp {
             super::TAB_SHOWN.store(!covered && b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
             (bounds, covered, changes)
         });
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+        };
         for (host, controller, webview, show, changed, to_front) in changes {
             // SAFETY: main thread.
             unsafe {
@@ -1301,16 +1484,21 @@ mod imp {
                 }
                 // Background tabs give memory back; the one in front (even behind a menu) doesn't.
                 if let (Some(foreground), Ok(w19)) = (to_front, webview.cast::<ICoreWebView2_19>()) {
-                    let level = if foreground { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
+                    let level =
+                        if foreground { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
                     let _ = w19.SetMemoryUsageTargetLevel(level);
                 }
             }
         }
         let focus = with(|b| {
-            if b.covered || b.bounds.is_none() { return None; }
+            if b.covered || b.bounds.is_none() {
+                return None;
+            }
             let id = b.focus?;
             let tab = b.tabs.get(&id)?;
-            if !tab.visible { return None; }
+            if !tab.visible {
+                return None;
+            }
             b.focus = None;
             Some(tab.controller.clone())
         });
@@ -1374,24 +1562,32 @@ mod imp {
             let mut scale = 1.0;
             let mut zoom = 1.0;
             unsafe {
-                if let Ok(c) = controller.cast::<ICoreWebView2Controller3>() { let _ = c.RasterizationScale(&mut scale); }
+                if let Ok(c) = controller.cast::<ICoreWebView2Controller3>() {
+                    let _ = c.RasterizationScale(&mut scale);
+                }
                 let _ = controller.ZoomFactor(&mut zoom);
             }
             let rows = (24.0 * scale * zoom).round().max(1.0) as u32;
             // Chromium resizes the viewport for clipped captures. Keep it intact.
             let params = serde_json::json!({ "format": "jpeg", "quality": 80, "optimizeForSpeed": true });
-            devtools_raw(id, "Page.captureScreenshot", params, move |shot| { let _ = tx.send((shot, rows)); });
+            devtools_raw(id, "Page.captureScreenshot", params, move |shot| {
+                let _ = tx.send((shot, rows));
+            });
             Ok(())
         })?;
         let Ok(Ok((Some(json), rows))) = tokio::time::timeout(Duration::from_secs(3), rx).await else { return Ok(None) };
         tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
             #[derive(serde::Deserialize)]
-            struct Shot<'a> { data: &'a str }
+            struct Shot<'a> {
+                data: &'a str,
+            }
             let shot = serde_json::from_str::<Shot>(&json).ok()?;
             let picture = STANDARD.decode(shot.data).ok()?;
             super::common_color(&picture, rows)
-        }).await.map_err(|e| msg(e.to_string()))
+        })
+        .await
+        .map_err(|e| msg(e.to_string()))
     }
 
     thread_local! {
@@ -1449,7 +1645,11 @@ mod imp {
             if !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id) {
                 return Err(msg("That tab is closed."));
             }
-            if keep { b.protected.insert(id); } else { b.protected.remove(&id); }
+            if keep {
+                b.protected.insert(id);
+            } else {
+                b.protected.remove(&id);
+            }
             Ok(())
         })
     }
@@ -1475,7 +1675,8 @@ mod imp {
 
     impl Idle {
         fn valid(self, b: &Browser) -> bool {
-            b.current(self.id, self.generation) && !b.protected.contains(&self.id)
+            b.current(self.id, self.generation)
+                && !b.protected.contains(&self.id)
                 && b.instances[&self.id].navigation.is_none()
                 && b.tabs.get(&self.id).is_some_and(|t| !t.visible && t.hidden_since == Some(self.since))
         }
@@ -1488,7 +1689,11 @@ mod imp {
             unsafe { op.State(&mut state) }.is_ok() && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
         });
         let busy = !downloads.is_empty();
-        with(|b| if let Some(i) = b.instances.get_mut(&id) { i.downloads.extend(downloads); });
+        with(|b| {
+            if let Some(i) = b.instances.get_mut(&id) {
+                i.downloads.extend(downloads);
+            }
+        });
         busy
     }
 
@@ -1496,7 +1701,9 @@ mod imp {
         let id = idle.id;
         let (unload, suspend) = with(|b| {
             if !idle.valid(b) {
-                if let Some(t) = b.tabs.get_mut(&id).filter(|t| t.hidden_since == Some(idle.since)) { t.checking = false; }
+                if let Some(t) = b.tabs.get_mut(&id).filter(|t| t.hidden_since == Some(idle.since)) {
+                    t.checking = false;
+                }
                 return (false, false);
             }
             let t = b.tabs.get_mut(&id).unwrap();
@@ -1506,11 +1713,18 @@ mod imp {
             let sleep = !t.asleep && b.sleep_after.unwrap_or(Some(SLEEP_AFTER)).is_some_and(|n| elapsed >= n);
             (unload, sleep)
         });
+        if !unload && !suspend {
+            return;
+        }
         let Some((_, w)) = tab_parts(id) else { return };
-        if playing_audio(&w) || downloading(id) { return; }
+        if playing_audio(&w) || downloading(id) {
+            return;
+        }
         if unload {
             let url = read(|s| unsafe { w.Source(s) });
-            if super::web_url(&url).is_err() { return; }
+            if super::web_url(&url).is_err() {
+                return;
+            }
             let _ = close(id);
             with(|b| b.unloaded.insert(id, url));
             let _ = app.emit_to("main", "browser-unloaded", id);
@@ -1523,13 +1737,23 @@ mod imp {
                             t.checking = false;
                             t.asleep = result.is_ok() && success;
                             t.safe_at_sleep = t.asleep && safe;
+                        } else if let Some(t) = b.tabs.get_mut(&id).filter(|t| t.hidden_since == Some(idle.since)) {
+                            t.checking = false;
                         }
                     });
                     Ok(())
                 }));
-                with(|b| if let Some(t) = b.tabs.get_mut(&id) { t.checking = true; });
+                with(|b| {
+                    if let Some(t) = b.tabs.get_mut(&id) {
+                        t.checking = true;
+                    }
+                });
                 if unsafe { w3.TrySuspend(&done) }.is_err() {
-                    with(|b| if let Some(t) = b.tabs.get_mut(&id) { t.checking = false; });
+                    with(|b| {
+                        if let Some(t) = b.tabs.get_mut(&id) {
+                            t.checking = false;
+                        }
+                    });
                 }
             }
         }
@@ -1539,16 +1763,23 @@ mod imp {
         let jobs = with(|b| {
             let sleep = b.sleep_after.unwrap_or(Some(SLEEP_AFTER));
             let unload = b.unload_after.flatten();
-            b.tabs.iter_mut().filter_map(|(&id, t)| {
-                let since = t.hidden_since?;
-                let i = b.instances.get(&id)?;
-                if t.checking || b.protected.contains(&id) || i.navigation.is_some() { return None; }
-                let discard = b.active != Some(id) && unload.is_some_and(|d| since.elapsed() >= d);
-                let suspend = !t.asleep && sleep.is_some_and(|d| since.elapsed() >= d);
-                if !(discard || suspend) { return None; }
-                t.checking = true;
-                Some((Idle { id, generation: i.generation, since }, t.asleep, t.safe_at_sleep, unload.is_some()))
-            }).collect::<Vec<_>>()
+            b.tabs
+                .iter_mut()
+                .filter_map(|(&id, t)| {
+                    let since = t.hidden_since?;
+                    let i = b.instances.get(&id)?;
+                    if t.checking || b.protected.contains(&id) || i.navigation.is_some() {
+                        return None;
+                    }
+                    let discard = b.active != Some(id) && unload.is_some_and(|d| since.elapsed() >= d);
+                    let suspend = !t.asleep && sleep.is_some_and(|d| since.elapsed() >= d);
+                    if !(discard || suspend) {
+                        return None;
+                    }
+                    t.checking = true;
+                    Some((Idle { id, generation: i.generation, since }, t.asleep, t.safe_at_sleep, unload.is_some()))
+                })
+                .collect::<Vec<_>>()
         });
         for (idle, asleep, safe, check) in jobs {
             if asleep || !check {
@@ -1556,13 +1787,21 @@ mod imp {
                 continue;
             }
             let handle = app.clone();
-            devtools(idle.id, "Runtime.evaluate", serde_json::json!({"expression": SAFE_TO_DISCARD, "returnByValue": true}), move |result| {
-                let safe = result.as_ref().and_then(|r| r.pointer("/result/value")).and_then(|v| v.as_bool()) == Some(true);
-                // Do not close a controller inside its own WebView2 callback.
-                tauri::async_runtime::spawn(async move {
-                    let _ = run(&handle, move |app| { finish_idle(app, idle, safe); Ok(()) });
-                });
-            });
+            devtools(
+                idle.id,
+                "Runtime.evaluate",
+                serde_json::json!({"expression": SAFE_TO_DISCARD, "returnByValue": true}),
+                move |result| {
+                    let safe = result.as_ref().and_then(|r| r.pointer("/result/value")).and_then(|v| v.as_bool()) == Some(true);
+                    // Do not close a controller inside its own WebView2 callback.
+                    tauri::async_runtime::spawn(async move {
+                        let _ = run(&handle, move |app| {
+                            finish_idle(app, idle, safe);
+                            Ok(())
+                        });
+                    });
+                },
+            );
         }
         Ok(())
     }
@@ -1570,6 +1809,92 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        #[ignore = "requires a Windows desktop and WebView2"]
+        #[allow(deprecated)]
+        fn native_tab_lifecycle() {
+            use tauri::{WebviewUrl, WebviewWindowBuilder};
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = tauri::generate_context!();
+            ctx.config_mut().app.windows.clear();
+            ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
+            let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
+            let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
+                .visible(false)
+                .focused(false)
+                .data_directory(dir.path().join("shell"))
+                .build()
+                .unwrap();
+            let handle = app.handle().clone();
+            let pump = |app: &mut tauri::App, ready: &dyn Fn() -> bool| {
+                let start = Instant::now();
+                while !ready() {
+                    assert!(start.elapsed() < Duration::from_secs(15), "native tab timed out");
+                    app.run_iteration(|_, _| {});
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            create_env_in(&handle, dir.path().join("browser")).unwrap();
+            pump(&mut app, &|| with(|b| b.env.is_some()));
+            layout(Some(Bounds { x: 0, y: 0, width: 800, height: 600 })).unwrap();
+            let start = Instant::now();
+            for id in 1..=11 {
+                create_tab(&handle, id, "about:blank".into(), None).unwrap();
+                activate(&handle, id, false).unwrap();
+                if id == 2 {
+                    close(id).unwrap();
+                }
+            }
+            activate(&handle, 1, false).unwrap();
+            pump(&mut app, &|| with(|b| b.tabs.len() == 10));
+            println!("Ten Relay controllers ready after {:?}", start.elapsed());
+            with(|b| {
+                assert_eq!(b.active, Some(1));
+                assert!(!b.tabs.contains_key(&2));
+                assert_eq!(b.tabs.values().filter(|t| t.visible).count(), 1);
+                assert!(b.tabs[&1].visible);
+            });
+            keep_loaded(3, true).unwrap();
+            set_sleep(Some(1), None).unwrap();
+            with(|b| {
+                for tab in b.tabs.values_mut().filter(|t| !t.visible) {
+                    tab.hidden_since = Some(Instant::now() - Duration::from_secs(90));
+                }
+            });
+            let retry = std::cell::Cell::new(Instant::now());
+            sleep_idle(&handle).unwrap();
+            pump(&mut app, &|| {
+                if retry.get().elapsed() > Duration::from_millis(300) {
+                    retry.set(Instant::now());
+                    // A navigation may still be finishing on the first pass.
+                    sleep_idle(&handle).unwrap();
+                }
+                with(|b| b.tabs.values().filter(|t| t.asleep).count() == 8)
+            });
+            assert!(!with(|b| b.tabs[&3].asleep));
+            activate(&handle, 4, false).unwrap();
+            assert!(with(|b| b.tabs[&4].visible && !b.tabs[&4].asleep));
+            // Exercise the actual page check without exporting any field values.
+            let verify = |app: &mut tauri::App, expression: &str| {
+                let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+                let result = answer.clone();
+                devtools(4, "Runtime.evaluate", serde_json::json!({"expression": expression, "returnByValue": true}), move |value| {
+                    result.set(value.and_then(|v| v.pointer("/result/value").and_then(|n| n.as_bool())));
+                });
+                pump(app, &|| answer.get().is_some());
+                answer.get().unwrap()
+            };
+            assert!(verify(&mut app, SAFE_TO_DISCARD));
+            assert!(verify(&mut app, "document.body.innerHTML = '<textarea></textarea>'; document.body.firstChild.value = 'draft'; true"));
+            assert!(!verify(&mut app, SAFE_TO_DISCARD));
+            for id in 1..=11 {
+                close(id).unwrap();
+            }
+            assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty()));
+            with(|b| b.env = None);
+            window.destroy().unwrap();
+        }
 
         #[test]
         fn retired_controllers_cannot_rejoin_or_select_a_tab() {
@@ -1601,7 +1926,9 @@ mod imp {
     fn wake(app: &AppHandle, id: u32, url: Option<String>, focus: bool) -> Result<()> {
         let Some(kept) = with(|b| b.unloaded.remove(&id)) else { return Ok(()) };
         let url = url.unwrap_or(kept);
-        if focus { with(|b| b.focus = Some(id)); }
+        if focus {
+            with(|b| b.focus = Some(id));
+        }
         create_tab(app, id, url, None)
     }
 }
@@ -1621,19 +1948,49 @@ mod imp {
     pub async fn open(_: &AppHandle, _: &str) -> Result<u32> {
         Err(msg("The browser is only available on Windows."))
     }
-    pub fn navigate(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }
-    pub fn command(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }
-    pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> { Ok(()) }
-    pub fn keep_loaded(_: u32, _: bool) -> Result<()> { Ok(()) }
-    pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> { Ok(()) }
-    pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> { Ok(()) }
-    pub fn menu_reveal(_: u32, _: Vec<crate::menu_layer::Frame>, _: Vec<crate::menu_layer::Area>) -> Result<()> { Ok(()) }
-    pub fn menu_frost(_: u32, _: Vec<crate::menu_layer::Frame>, _: Vec<crate::menu_layer::Area>) -> Result<()> { Ok(()) }
-    pub fn cover(_: &AppHandle, _: bool) -> Result<()> { Ok(()) }
-    pub fn close(_: u32) -> Result<()> { Ok(()) }
-    pub fn layout(_: Option<Bounds>) -> Result<()> { Ok(()) }
-    pub fn moved() -> Result<()> { Ok(()) }
-    pub fn sleep_idle(_: &AppHandle) -> Result<()> { Ok(()) }
-    pub fn watch_scroll(_: &AppHandle) -> Result<()> { Ok(()) }
-    pub async fn top_color(_: &AppHandle, _: u32) -> Result<Option<super::TopColor>> { Ok(None) }
+    pub fn navigate(_: &AppHandle, _: u32, _: &str) -> Result<()> {
+        Ok(())
+    }
+    pub fn command(_: &AppHandle, _: u32, _: &str) -> Result<()> {
+        Ok(())
+    }
+    pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn keep_loaded(_: u32, _: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> {
+        Ok(())
+    }
+    pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn menu_reveal(_: u32, _: Vec<crate::menu_layer::Frame>) -> Result<()> {
+        Ok(())
+    }
+    pub fn menu_frost(_: u32, _: Vec<crate::menu_layer::Frame>) -> Result<()> {
+        Ok(())
+    }
+    pub fn cover(_: &AppHandle, _: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn close(_: u32) -> Result<()> {
+        Ok(())
+    }
+    pub fn layout(_: Option<Bounds>) -> Result<()> {
+        Ok(())
+    }
+    pub fn moved() -> Result<()> {
+        Ok(())
+    }
+    pub fn sleep_idle(_: &AppHandle) -> Result<()> {
+        Ok(())
+    }
+    pub fn watch_scroll(_: &AppHandle) -> Result<()> {
+        Ok(())
+    }
+    pub async fn top_color(_: &AppHandle, _: u32) -> Result<Option<super::TopColor>> {
+        Ok(None)
+    }
 }

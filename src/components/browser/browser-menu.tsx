@@ -2,8 +2,7 @@
 // its own above the page (src-tauri/src/menu_layer.rs, its page menu.html). The page beneath stays live
 // the whole time; the menu's frost is the compositor's blur of what's on screen now, drawn by the layer's
 // window beneath this page, cut to each menu's box (`frameOf`). The layer covers only the menus
-// themselves (`areaOf`): everywhere else, clicks reach the page and Relay themselves, as beside a browser's own
-// menu, so a right-click on the page opens the page's menu from the real click, at the real pointer.
+// themselves. Windows routes every other click to the page or Relay.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -205,13 +204,15 @@ const useMenu = () =>
 /** The menu being answered: still drawn until the layer has emptied, so nothing shows half gone. */
 let closing: number | null = null;
 let started = false;
+let latestRequest = 0;
 
 /** Takes the menus Rust sends (`browser-menu`) and tells it the layer is listening. */
 async function start() {
   if (started) return;
   started = true;
   await listen<BrowserMenu>("browser-menu", (e) => {
-    if (menu && e.payload.request <= menu.request) return;
+    if (e.payload.request <= latestRequest) return;
+    latestRequest = e.payload.request;
     closing = null;
     set(e.payload);
   });
@@ -232,15 +233,6 @@ function closeMenu(command: number | null, save = false, restore = false) {
   void invoke("browser_menu_choose", { request, command, save, restore }).catch(() => {}).finally(() => {
     if (menu?.request === request) set(null);
   });
-}
-
-// Keep the input region exactly on the interactive boxes. Windows handles clicks
-// outside this region, including drags, modifiers, pen and touch.
-function areaOf(el: Element) {
-  const r = el.getBoundingClientRect();
-  const dpr = window.devicePixelRatio;
-  const x = Math.round(r.left * dpr), y = Math.round(r.top * dpr);
-  return { x, y, width: Math.round(r.right * dpr) - x, height: Math.round(r.bottom * dpr) - y };
 }
 
 function frameOf(el: Element) {
@@ -342,16 +334,15 @@ export function PageMenu() {
       const menus = placedMenus();
       if (!menus.length || closing === request) return;
       const frames = menus.map(frameOf);
-      const region = menus.map(areaOf);
       const key = JSON.stringify(frames);
       const covered = () => menus.forEach((m) => m.setAttribute("data-covered", ""));
       if (key === last) return covered();
       last = key;
       if (!revealed) {
         revealed = true;
-        void invoke("browser_menu_reveal", { request, frames, region }).then(covered, covered);
+        void invoke("browser_menu_reveal", { request, frames }).then(covered, covered);
       } else {
-        void invoke("browser_menu_frost", { request, frames, region }).then(covered, covered);
+        void invoke("browser_menu_frost", { request, frames }).then(covered, covered);
       }
     };
     const changed = () => {

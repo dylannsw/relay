@@ -102,3 +102,15 @@ fn browser_layer_has_no_click_replay_or_general_event_emission() {
     assert!(browser.contains("SetIsWebMessageEnabled(false)"));
     assert!(!read("capabilities/menu-layer.json").contains("core:event:default"));
 }
+
+#[test]
+fn no_renderer_disables_smartscreen_or_fetches_remote_tab_icons() {
+    for file in ["src/browser.rs", "src/bookmarks/capture/screenshot.rs", "tauri.conf.json"] {
+        assert!(!read(file).contains("msSmartScreenProtection"), "{file}");
+    }
+    let browser = read("src/browser.rs");
+    assert!(browser.contains("GetFavicon("));
+    assert!(!browser.contains(".FaviconUri("));
+    let capture = read("src/bookmarks/capture/screenshot.rs");
+    assert!(capture.contains(".data_directory(") && capture.contains(".incognito(true)"));
+}

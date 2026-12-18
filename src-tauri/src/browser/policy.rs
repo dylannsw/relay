@@ -28,7 +28,9 @@ struct Request {
 impl Drop for Request {
     fn drop(&mut self) {
         let _ = self.app.emit_to("main", "browser-prompt-closed", self.id);
-        unsafe { let _ = self.deferral.Complete(); }
+        unsafe {
+            let _ = self.deferral.Complete();
+        }
     }
 }
 
@@ -55,7 +57,8 @@ pub fn answer(id: u32, allow: bool) -> crate::error::Result<()> {
                     a.SetCancel(false)
                 }
             }
-        }.map_err(|e| crate::error::msg(e.to_string()))?;
+        }
+        .map_err(|e| crate::error::msg(e.to_string()))?;
     }
     Ok(())
 }
@@ -64,7 +67,9 @@ fn ask(app: &AppHandle, tab: u32, generation: u32, origin: String, description: 
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let request = Request { app: app.clone(), id, tab, generation, action, deferral };
-    if !imp::foreground(tab, generation, false) || PENDING.with(|p| p.borrow().is_some()) { return; }
+    if !imp::foreground(tab, generation, false) || PENDING.with(|p| p.borrow().is_some()) {
+        return;
+    }
     PENDING.with(|p| p.replace(Some(request)));
     if app.emit_to("main", "browser-prompt", (id, tab, origin, description)).is_err() {
         let _ = answer(id, false);
@@ -81,11 +86,24 @@ fn origin(url: &str) -> Option<String> {
     super::web_url(url).ok().map(|u| u.origin().ascii_serialization())
 }
 
+// Only standard web documents, controlled blank windows and known handoffs may
+// replace the top-level document. Browser-generated error pages stay native.
+pub(super) fn can_navigate(uri: &str) -> bool {
+    let Ok(url) = url::Url::parse(uri) else { return false };
+    match url.scheme() {
+        "https" | "http" => super::web_url(uri).is_ok(),
+        "about" => url.path() == "blank",
+        "blob" => matches!(url.origin(), url::Origin::Tuple(ref scheme, _, _) if scheme == "https" || scheme == "http"),
+        _ => external(uri).is_some(),
+    }
+}
+
 fn external(uri: &str) -> Option<String> {
     let url = url::Url::parse(uri).ok()?;
     match url.scheme() {
-        "mailto" | "tel" | "sms" | "zoommtg" | "msteams" | "tg" | "relay-bookmark" | "slack" | "discord" | "spotify" =>
-            Some(format!("open another app using the {} protocol", url.scheme())),
+        "mailto" | "tel" | "sms" | "zoommtg" | "msteams" | "tg" | "relay-bookmark" | "slack" | "discord" | "spotify" => {
+            Some(format!("open another app using the {} protocol", url.scheme()))
+        }
         _ => None,
     }
 }
@@ -93,29 +111,34 @@ fn external(uri: &str) -> Option<String> {
 pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWebView2) -> windows::core::Result<()> {
     let mut token = 0;
     let handle = app.clone();
-    webview.add_PermissionRequested(&PermissionRequestedEventHandler::create(Box::new(move |_, a| {
-        let Some(a) = a else { return Ok(()) };
-        let Ok(options) = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>() else {
-            return a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
-        };
-        options.SetSavesInProfile(false)?;
-        a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
-        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-        a.PermissionKind(&mut kind)?;
-        let description = match kind {
-            COREWEBVIEW2_PERMISSION_KIND_CAMERA => "use your camera",
-            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "use your microphone",
-            COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "access your location",
-            COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "send notifications",
-            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "read your clipboard",
-            COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => return a.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT),
-            _ => return Ok(()),
-        };
-        let Some(origin) = origin(&read(|s| a.Uri(s))) else { return Ok(()) };
-        if !origin.starts_with("https://") { return Ok(()); }
-        ask(&handle, tab, generation, origin, description.into(), Action::Permission(a.clone()), a.GetDeferral()?);
-        Ok(())
-    })), &mut token)?;
+    webview.add_PermissionRequested(
+        &PermissionRequestedEventHandler::create(Box::new(move |_, a| {
+            let Some(a) = a else { return Ok(()) };
+            let Ok(options) = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>() else {
+                return a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            };
+            options.SetSavesInProfile(false)?;
+            a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            a.PermissionKind(&mut kind)?;
+            let description = match kind {
+                COREWEBVIEW2_PERMISSION_KIND_CAMERA => "use your camera",
+                COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "use your microphone",
+                COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "access your location",
+                COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "send notifications",
+                COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "read your clipboard",
+                COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => return a.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT),
+                _ => return Ok(()),
+            };
+            let Some(origin) = origin(&read(|s| a.Uri(s))) else { return Ok(()) };
+            if !origin.starts_with("https://") {
+                return Ok(());
+            }
+            ask(&handle, tab, generation, origin, description.into(), Action::Permission(a.clone()), a.GetDeferral()?);
+            Ok(())
+        })),
+        &mut token,
+    )?;
 
     let handle = app.clone();
     webview.cast::<ICoreWebView2_18>()?.add_LaunchingExternalUriScheme(
@@ -124,12 +147,16 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
             a.SetCancel(true)?;
             let mut clicked = BOOL::default();
             a.IsUserInitiated(&mut clicked)?;
-            if !clicked.as_bool() { return Ok(()); }
+            if !clicked.as_bool() {
+                return Ok(());
+            }
             let Some(origin) = origin(&read(|s| a.InitiatingOrigin(s))) else { return Ok(()) };
             let Some(description) = external(&read(|s| a.Uri(s))) else { return Ok(()) };
             ask(&handle, tab, generation, origin, description, Action::External(a.clone()), a.GetDeferral()?);
             Ok(())
-        })), &mut token)?;
+        })),
+        &mut token,
+    )?;
 
     let handle = app.clone();
     webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
@@ -140,12 +167,15 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
             let Some(origin) = origin(&read(|s| w.Source(s))) else { return Ok(()) };
             let path = read(|s| a.ResultFilePath(s));
             let filename = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("file");
-            let filename: String = filename.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
+            let filename: String =
+                filename.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
             // WebView2 retains its download manager and OS safety checks. Never open the file here.
             a.SetHandled(false)?;
             ask(&handle, tab, generation, origin, format!("download {filename}"), Action::Download(a.clone()), a.GetDeferral()?);
             Ok(())
-        })), &mut token)?;
+        })),
+        &mut token,
+    )?;
 
     let handle = app.clone();
     webview.cast::<ICoreWebView2_14>()?.add_ServerCertificateErrorDetected(
@@ -157,7 +187,9 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
                 }
             }
             Ok(())
-        })), &mut token)?;
+        })),
+        &mut token,
+    )?;
     Ok(())
 }
 
@@ -172,5 +204,11 @@ mod tests {
         assert!(external("mailto:demo@example.org").is_some());
         assert!(external("file:///demo").is_none());
         assert!(external("ms-settings:display").is_none());
+        for uri in ["about:blank", "https://example.org", "blob:https://example.org/id", "mailto:user@example.org"] {
+            assert!(can_navigate(uri), "{uri}");
+        }
+        for uri in ["file:///demo", "about:settings", "https://user:pass@example.org", "data:text/html,test", "relay-frame://frame"] {
+            assert!(!can_navigate(uri), "{uri}");
+        }
     }
 }

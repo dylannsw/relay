@@ -20,3 +20,11 @@ test("identity distinguishes ports, subdomains, HTTP and internationalized hosts
   assert.deepEqual(pageLabel("http://www.example.org:8080/", "Page"), {host:"www.example.org:8080", insecure:true, title:"Page"});
   assert.equal(pageLabel("https://b\u00fccher.example", "").host, "xn--bcher-kva.example");
 });
+
+test("web documents use their own origin and invalid schemes stay local", () => {
+  assert.equal(pageLabel("blob:https://example.org/id", "Document").host, "example.org");
+  assert.equal(pageLabel("about:blank", "Title").host, "about:blank");
+  assert.equal(toUrl("https://example.org/?key=demo#section"), "https://example.org/?key=demo#section");
+  assert.equal(toUrl("javascript:void(0)"), null);
+  assert.equal(toUrl("demo.local:9000/path"), "https://demo.local:9000/path");
+});

@@ -28,9 +28,10 @@ export function toUrl(input: string): string | null {
   }
 }
 
-export function pageLabel(url: string, title: string) {
+export function pageLabel(url: string, title: string): { host: string; title: string; insecure: boolean } {
   try {
     const parsed = new URL(url);
+    if (parsed.protocol === "blob:" && parsed.origin !== "null") return pageLabel(parsed.origin, title);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
       return { host: parsed.host, insecure: parsed.protocol === "http:", title: title !== url ? title : "" };
     }

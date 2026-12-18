@@ -12,6 +12,7 @@ export interface BrowserState {
   tabs: BrowserTabInfo[];
   prompt?: { request: number; tab: number; origin: string; description: string };
   activeId: number | null;
+  switching?: boolean;
   /** The new tab page: no page yet, the address bar waiting for one. */
   drafting: boolean;
   /**
@@ -50,13 +51,28 @@ export const layoutPage = (bounds: Parameters<typeof api.browser.layout>[0]) =>
   ordered(() => api.browser.layout(bounds));
 
 let selection = 0;
+
+// Keep the address label neutral until the native layer has hidden the previous document.
+async function selectController(id: number, focus: boolean, request: number) {
+  if (state.activeId !== id || state.drafting) return;
+  try {
+    await api.browser.activate(id, focus);
+  } catch (error) {
+    if (state.activeId === id && request === selection) {
+      await api.browser.layout(null);
+      set({ switching: false, tabs: state.tabs.map(t => t.id === id ? { ...t, failed: true, loading: false } : t) });
+    }
+    throw error;
+  }
+  if (request === selection && state.activeId === id) set({ switching: false });
+}
 export function openTab(url: string) {
   const request = ++selection;
   return ordered(async () => {
     const id = await api.browser.open(url);
     const front = selection === request;
-    set({ tabs: [...state.tabs, blank(id, url)], ...(front && { activeId: id, drafting: false }) });
-    if (front) await api.browser.activate(id, true);
+    set({ tabs: [...state.tabs, blank(id, url)], ...(front && { activeId: id, drafting: false, switching: true }) });
+    if (front) await selectController(id, true, request);
     else set({ tabs: state.tabs.map(t => t.id === id ? { ...t, unloaded: true, loading: false } : t) });
   });
 }
@@ -71,7 +87,7 @@ export function go(input: string, target: "current" | "new") {
   const request = ++selection;
   void ordered(async () => {
     await api.browser.navigate(id, url);
-    if (selection === request) await api.browser.activate(id, true);
+    if (selection === request) await selectController(id, true, request);
   });
 }
 
@@ -110,9 +126,9 @@ export const pageInFront = (s: BrowserState) => (s.drafting ? undefined : s.tabs
 
 export function activate(id: number, focus = false) {
   if (!state.tabs.some(t => t.id === id)) return;
-  selection++;
-  set({ activeId: id, drafting: false });
-  void ordered(() => api.browser.activate(id, focus));
+  const request = ++selection;
+  set({ activeId: id, drafting: false, switching: true });
+  void ordered(() => selectController(id, focus, request));
 }
 
 const closedListeners = new Set<(id: number) => void>();
@@ -130,7 +146,7 @@ export function closeTab(id: number) {
   void ordered(() => api.browser.close(id));
   if (state.activeId !== id) return set({ tabs });
   const next = tabs[i] ?? tabs[i - 1];
-  set({ tabs, activeId: next?.id ?? null, drafting: !next });
+  set({ tabs, activeId: next?.id ?? null, drafting: !next, switching: !!next });
   if (next) activate(next.id);
 }
 
@@ -252,7 +268,8 @@ function start() {
     activate(id, true);
   });
   void listen<[number, string]>("browser-failed", ({ payload: [id, url] }) => {
-    set({ tabs: state.tabs.map(t => t.id === id ? { ...blank(id, url), failed: true, loading: false } : t) });
+    set({ tabs: state.tabs.map(t => t.id === id ? { ...blank(id, url), failed: true, loading: false } : t),
+      ...(state.activeId === id && { switching: false }) });
   });
   void api.browser.onClosed((id) => closeTab(id));
   void api.browser.onKey(onKey);

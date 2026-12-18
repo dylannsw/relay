@@ -1,6 +1,30 @@
 # Plan: Browsing inside Relay
 
-Status: Stage 1 core merged into main 2026-12-17; security work (Security 1 and 5) done and committed 2026-12-17; links from Relay open in a tab and tab unloading built 2026-12-17; saving from a tab to Bookmarks and Relay's own right-click menu in tabs built and user-checked 2026-12-18; the no-flash fix for menus and dialogs over a page built 2026-12-18; the tab menu's lag and position reworked 2026-12-18, checked in a test build, awaiting the user's test. Stage 1 then done.
+**18 December 2026.** This hardening pass supersedes the earlier implementation notes. The release comparison and interactive desktop checks are still open.
+
+### Current behaviour
+
+- Opening a tab reserves its ID before creating a controller. The address label stays neutral during handoff. Only the selected live generation can take focus. Stale callbacks are ignored and failed tabs can retry.
+- The address bar preserves host and port, identifies HTTP and handles IPs, queries and fragments. Prefix a deliberate search with `? ` for ambiguous internal links. Favicon bytes come from the tab. Bookmark previews use bounded, checked downloads. Media requests omit the referrer across origins and only send an origin on same-origin requests.
+- The page menu uses one native deferral, one request ID and a rounded window region. Windows handles outside clicks. The optional image action stays in a fixed row and becomes available when the image lookup succeeds. The overlay has no click replay or general event emission.
+- New camera, microphone, clipboard-read, location and notification grants are one-time decisions on HTTPS sites. Downloads and selected user-initiated app handoffs require confirmation. Unknown schemes and invalid certificates are blocked. Close all browser tabs before resetting site settings or clearing browser data. The latter also clears saved toolbar colours.
+- Toolbar colour supports load-only, follow scrolling or off. Following scroll checks visible, uncovered pages every 160 ms, limits scrolling captures to two per second and schedules a trailing sample. Idle pages have no periodic screenshots. The capture path admits one image at a time and decodes it on a worker.
+- Suspension defaults to five minutes. Relay checks the completion result and retries failed attempts on later passes. Unloading defaults to Never, with existing explicit timers preserved. The pin keeps a tab awake for this session. Automatic discard avoids detected edits, media, downloads and uncertain editing surfaces. Arbitrary web app state can still be lost. Discarding retains the URL and loses navigation history.
+
+### Verification
+
+Run from the repository root on Windows with WebView2 installed.
+
+```powershell
+npm.cmd run build
+node --experimental-strip-types --test scripts/browser.test.mjs
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+cargo test --manifest-path src-tauri/Cargo.toml --locked --bin relay native_tab_lifecycle -- --ignored --nocapture
+$env:RELAY_SMOKE_TABS = "10"
+cargo test --manifest-path src-tauri/Cargo.toml --locked --test browser_runtime -- --ignored --nocapture
+```
+
+The two opt-in tests create hidden windows with temporary profiles. The first uses Relay's controller manager, closes a pending tab, switches back before completion, verifies the foreground controller, skips a pinned tab, suspends the others and checks a changed text field. The second checks ten standalone local documents with the host bridge disabled. Both passed on 18 December. These fixtures do not measure production page performance.
 
 ## Progress log
 
@@ -29,16 +53,11 @@ Status: Stage 1 core merged into main 2026-12-17; security work (Security 1 and 
 
 ### Where to pick up
 
-Everything so far is on main. The tab UI, one bar and site-coloured strip are done and user-checked.
-Security work (Security 1 and 5) is done: checked in a release-style build (empty data) and in the
-user's dev Relay (chats, chat media, bookmarks, Code frames; no mail account was connected, so real
-mail is unchecked). Security 4's own handlers (permissions, downloads, external schemes, punycode)
-still use WebView2's defaults. Rest of Stage 1, in
-order: the user's test of the reworked tab menu on Pinterest (opens at once, at the cursor's bottom right; close by Esc, clicking away, clicking the page, choosing a row; no flash) and of the no-flash fix for Ctrl+K over a page. Saving from a tab and the frosted tab menu are user-checked. Then Stage 1 is done: suggest a release (minor bump).
-Rule from the user: every new surface uses Relay's frosted menu and glass (`ContextMenu*`, `PopoverContent`), never a native or default menu.
-Later, agreed: blurred page snapshot behind the open bar; pinned tabs and tab folders. Remaining
-Stage 0 checks (speed, 10-tab memory) can run whenever. Run `git status --short --branch` first and
-leave unrelated changes alone.
+Check the signed build on a Windows desktop before release. Test rapid right-clicks on different targets, keyboard menus, modifiers, submenus, dismissal, Ctrl+K, focus transfer, site permission denial and approval, real downloads and OAuth popup sign-in. Use maximized and restored windows, multiple displays, 100/125/150% scale, Windows text size and 80/100/125% zoom. Record frame-by-frame transitions and check that the clicked element matches the menu target.
+
+Compare identical ten-page workloads in release Relay, Edge and Zen. Record a zero-tab baseline, then the summed private memory of each process tree at load, after suspension and after discard. Record whether state survived. Compare CPU, GPU, input-to-paint and switching p50/p95 with each toolbar mode. Do not infer a memory advantage from controller count.
+
+Keep the shared frosted menu and glass design for new surfaces.
 
 ## Goal
 
@@ -47,8 +66,7 @@ Telegram, tasks and bookmarks.
 
 The reason is memory. Measured on 2026-12-16: Zen used about 9.1 GB across 42 processes (36 tab
 processes for about 10 visible tabs), and one tab process alone held 4.6 GB. The memory belongs to
-the pages, not to Zen's frame, so a new frame on any engine doesn't shrink it by itself. **The win
-has to come from tab sleeping** (Stage 1), which keeps memory flat however many tabs are open.
+the pages, not to Zen's frame, so a new frame on any engine doesn't shrink it by itself. Measure the effect of sleeping and optional unloading across the whole process tree.
 
 Relay itself used about 850 MB at the same time: `relay.exe` 30 MB, its WebView2 interface
 renderer 468 MB, GPU 286 MB. Tabs will add to the WebView2 total; they don't replace it.
@@ -185,22 +203,14 @@ engine with no extensions).
   `SetWindowPos(HWND_TOP)` whenever it's placed.
 - **Menus over pages:** a tab's own right-click menu shows in the menu layer, a transparent tool
   window over Relay's (`menu_layer.rs`), so the page stays live under it and the frost is the
-  compositor's live blur. The layer covers only the open menus and their shadows: every other click
-  reaches the page or Relay itself, never re-sent, so a page's next menu comes from a real click at
-  the real pointer. Relay's own menus and dialogs still put the tab beneath Relay with a still
-  in its place (option (a), `HWND_BOTTOM`, not hidden). A see-through Relay webview *inside* Relay's
-  window doesn't show a lower window through it (black); a separate top-level window does. `PrintWindow` ignores child z-order, so
-  check stacking with Windows Graphics Capture frames, not it.
-- **Menu coordinates:** `ContextMenuRequested`'s `Location` is in CSS pixels; physical = Location ×
-  `ICoreWebView2Controller3::RasterizationScale` (display scale × text size, 1.65 here).
+  compositor's live blur. Its hit region follows the rounded menu boxes. The main command bar and
+  dialogs lower the live tab behind the opaque Relay interface. No still is shown.
+- **Menu coordinates.** Use the event location and controller rasterization scale. Verify the
+  anchor at different display scales and browser zoom levels before release.
 - **Shortcuts with page focus: work.** Ctrl+T/L/W/Tab/K/Shift+K and F6 come back through
   `AcceleratorKeyPressed`; ones that type move focus to Relay's webview, and Ctrl+K/Shift+K are
   replayed on `document.body` (not `window`: App's handler reads the target element).
-- **Site colour (Zen's zia-urlbar.uc.js):** a clipped `Page.captureScreenshot` resizes the page's
-  viewport to the clip, and an overlapping one leaves it shrunk: always capture the full viewport,
-  one reading at a time per tab. Scroll can't be reported from the page without DevTools'
-  `Runtime` domain (bot checks detect it), so Rust polls `Page.getLayoutMetrics` (about 0.3ms)
-  every 50ms while a tab shows. Relay's webview converted colours for the wide-gamut screen while
-  pages didn't: both now run `--force-color-profile=srgb`; any window on Relay's webview data must
-  use `browser::WEBVIEW_ARGS` (the bookmark capture window does) or WebView2 won't open it.
+- **Site colour.** Avoid clipped DevTools captures because they previously resized the viewport.
+  Use the current sampling policy above. The menu and shell share launch arguments. Browser tabs
+  and bookmark screenshots have separate data directories.
 - Not yet measured: speed (Speedometer, heavy sites), 10-tab memory.

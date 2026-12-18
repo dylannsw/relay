@@ -39,16 +39,6 @@ pub struct Frame {
     pub radius: f32,
 }
 
-/// A rectangle the layer covers while a menu shows (a menu's box and its shadow), in physical pixels of
-/// Relay's client area.
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub struct Area {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
 /// The layer's page is listening for menus.
 #[tauri::command]
 pub async fn browser_menu_layer_ready() -> Result<()> {
@@ -68,25 +58,26 @@ mod imp {
     use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
     use windows::core::Interface;
     use windows::System::{DispatcherQueue, DispatcherQueueController};
-    use windows::UI::Composition::Desktop::DesktopWindowTarget;
-    use windows::UI::Composition::{CompositionBrush, Compositor, ContainerVisual};
     use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
     use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
+    use windows::UI::Composition::Desktop::DesktopWindowTarget;
+    use windows::UI::Composition::{CompositionBrush, Compositor, ContainerVisual};
     use windows_numerics::{Vector2, Vector3};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_DONOTROUND,
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_HOSTBACKDROPBRUSH,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     };
-    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
+    use windows_sys::Win32::Graphics::Gdi::{
+        ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-        GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_CAPTION, WS_EX_TOOLWINDOW,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        GetClientRect, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_CAPTION,
+        WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
-    use super::{Area, Frame, LABEL};
+    use super::{Frame, LABEL};
     use crate::error::{msg, Result};
 
     /// The layer is being made, or is made.
@@ -284,33 +275,47 @@ mod imp {
         });
     }
 
-    /// The layer's window region: the rectangles given, joined.
-    fn cover(layer: HWND, area: &[Area]) {
-        // SAFETY: main thread; Relay's own window. The parts are combined into the first region, which the
-        // window then owns; the parts are deleted.
+    /// Use the same geometry for frost and input. Decorative pixels outside the
+    /// rounded boxes never receive a click or require synthetic input.
+    fn cover(layer: HWND, frames: &[Frame]) {
         unsafe {
             let region = CreateRectRgn(0, 0, 0, 0);
-            for a in area {
-                let part = CreateRectRgn(a.x, a.y, a.x + a.width, a.y + a.height);
-                CombineRgn(region, region, part, RGN_OR);
-                DeleteObject(part);
+            if region.is_null() {
+                return;
             }
-            SetWindowRgn(layer, region, 1);
+            for f in frames {
+                let diameter = (2.0 * f.radius).round() as i32;
+                let part = CreateRoundRectRgn(
+                    f.x.round() as i32,
+                    f.y.round() as i32,
+                    (f.x + f.width).round() as i32,
+                    (f.y + f.height).round() as i32,
+                    diameter,
+                    diameter,
+                );
+                if !part.is_null() {
+                    CombineRgn(region, region, part, RGN_OR);
+                    DeleteObject(part);
+                }
+            }
+            if SetWindowRgn(layer, region, 1) == 0 {
+                DeleteObject(region);
+            }
         }
     }
 
-    /// The menu has drawn in the layer: the frost goes under its boxes, the layer covers `area` (the menus
-    ///) and comes to the front, and takes the keyboard. (The webview takes it from the
+    /// The menu has drawn in the layer: the frost goes under its boxes, the layer covers the boxes
+    /// and comes to the front, and takes the keyboard. (The webview takes it from the
     /// window by itself: moving it there as well made the tab's page take it back a frame later, which
     /// closed the menu.)
-    pub fn reveal(frames: Vec<Frame>, area: Vec<Area>) {
+    pub fn reveal(frames: Vec<Frame>) {
         let (layer, owner) = (LAYER.get(), OWNER.get());
         if layer.is_null() {
             return;
         }
         place();
         draw_frost(&frames);
-        cover(layer, &area);
+        cover(layer, &frames);
         // SAFETY: main thread; Relay's own windows.
         unsafe {
             OPEN.set(true);
@@ -323,9 +328,9 @@ mod imp {
     }
 
     /// The menus' boxes changed (a submenu opened or closed): the frost and the area covered follow.
-    pub fn frost(frames: Vec<Frame>, area: Vec<Area>) {
+    pub fn frost(frames: Vec<Frame>) {
         if OPEN.get() {
-            cover(LAYER.get(), &area);
+            cover(LAYER.get(), &frames);
             draw_frost(&frames);
         }
     }

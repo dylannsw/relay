@@ -53,7 +53,8 @@ import { captureClipboard } from "@/bookmarks/capture";
 import { useBookmarks } from "@/bookmarks/store";
 import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
-import { barClosed, browserState, go, keepTyped, keptTyped, usePageInFront } from "@/browser/store";
+import { pageLabel, toUrl } from "@/browser/address";
+import { barClosed, browserState, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront } from "@/browser/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
 import { ChatAvatar } from "@/components/chats/chat-avatar";
@@ -88,8 +89,6 @@ interface Props {
   /** The Browser page is in front: the bar is its address bar too. */
   browsing: boolean;
 }
-
-import { pageLabel, toUrl } from "@/browser/address";
 
 interface Entry {
   id: string;
@@ -684,7 +683,8 @@ export function CommandBar(p: Props) {
     </CommandGroup>
   );
 
-  const docked = page && pageLabel(page.url, page.title);
+  const switching = useBrowserSelect(s => s.switching);
+  const docked = page && (switching ? pageLabel("", "") : pageLabel(page.url, page.title));
 
   return (
     <>
@@ -699,7 +699,7 @@ export function CommandBar(p: Props) {
         >
           {docked ? (
             <>
-              {page.favicon ? <img src={page.favicon} alt="" className="size-4 shrink-0 rounded-[3px]" /> : <IconWorld className="size-4 shrink-0" />}
+              {!switching && page.favicon ? <img src={page.favicon} alt="" className="size-4 shrink-0 rounded-[3px]" /> : <IconWorld className="size-4 shrink-0" />}
               <span className="flex min-w-0 flex-1 items-center justify-center gap-1">
                 {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
                 <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-medium text-foreground">
@@ -737,6 +737,11 @@ export function CommandBar(p: Props) {
           // Styled in styles.css (.cmdbar), on the menus' frosted glass; follows the theme as the menus do.
           className="cmdbar menu-glass"
           onKeyDownCapture={(e) => {
+            if (webUrl === null && p.browsing && mode === "search" && e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
             const k = e.key;
             if (isHintKey(k)) setHeld((h) => (h.includes(k) ? h : [...h, k]));
           }}
