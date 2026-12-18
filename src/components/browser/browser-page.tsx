@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconWorld } from "@tabler/icons-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { api, isTauri } from "@/api";
-import { coverPage, usePageInFront } from "@/browser/store";
+import { isTauri } from "@/api";
+import { command, coverPage, layoutPage, usePageInFront } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
@@ -38,7 +38,7 @@ export function BrowserPage() {
     if (!isTauri) return;
     const el = area.current;
     if (!showing || !el) {
-      void api.browser.layout(null);
+      void layoutPage(null);
       return;
     }
     // (Sent only when it moved: the observer and the window's resize event both fire on a resize.)
@@ -52,7 +52,7 @@ export function BrowserPage() {
       const key = `${x} ${y} ${bounds.width} ${bounds.height}`;
       if (key === last) return;
       last = key;
-      void api.browser.layout(bounds);
+      void layoutPage(bounds);
     };
     place();
     const observer = new ResizeObserver(place);
@@ -71,10 +71,19 @@ export function BrowserPage() {
   }, [overlay, activeId]);
 
   // Leaving the page hides the tab; it keeps running behind.
-  useEffect(() => () => void (isTauri && api.browser.layout(null)), []);
+  useEffect(() => () => void (isTauri && layoutPage(null)), []);
 
   return (
     <div ref={area} className="relative min-h-0 flex-1 bg-background">
+      {active?.failed && (
+        <Empty className="h-full">
+          <EmptyHeader>
+            <EmptyTitle>This tab stopped working</EmptyTitle>
+            <EmptyDescription>Reload the page or enter a new web address.</EmptyDescription>
+            {/^https?:/.test(active.url) && <button className="underline" onClick={() => command("reload")}>Try again</button>}
+          </EmptyHeader>
+        </Empty>
+      )}
       {!active && (
         <Empty className="h-full">
           <EmptyHeader>

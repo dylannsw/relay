@@ -130,42 +130,41 @@ fn web_url(url: &str) -> Result<url::Url> {
     }
 }
 
-/// Opens `url` in a new tab and returns its id. `active`: shown at once (otherwise it loads
-/// behind the current tab).
+/// Reserve the ID before starting WebView2, so the UI can register the tab first.
 #[tauri::command]
-pub async fn browser_open(app: AppHandle, url: String, active: bool) -> Result<u32> {
+pub async fn browser_open(app: AppHandle, url: String) -> Result<u32> {
     let url = web_url(&url)?;
-    imp::open(&app, url.as_str(), active)
+    imp::open(&app, url.as_str()).await
 }
 
 #[tauri::command]
 pub async fn browser_navigate(app: AppHandle, id: u32, url: String) -> Result<()> {
     let url = web_url(&url)?;
-    imp::run(&app, move |app| imp::navigate(app, id, url.as_str()))
+    imp::run_wait(&app, move |app| imp::navigate(app, id, url.as_str())).await
 }
 
 /// `back`, `forward`, `reload` or `stop`.
 #[tauri::command]
 pub async fn browser_command(app: AppHandle, id: u32, action: String) -> Result<()> {
-    imp::run(&app, move |app| imp::command(app, id, &action))
+    imp::run_wait(&app, move |app| imp::command(app, id, &action)).await
 }
 
 /// Makes `id` the tab that shows; `focus` moves keyboard focus into the page.
 #[tauri::command]
 pub async fn browser_activate(app: AppHandle, id: u32, focus: bool) -> Result<()> {
-    imp::run(&app, move |app| imp::activate(app, id, focus))
+    imp::run_wait(&app, move |app| imp::activate(app, id, focus)).await
 }
 
 #[tauri::command]
 pub async fn browser_close(app: AppHandle, id: u32) -> Result<()> {
-    imp::run(&app, move |_| imp::close(id))
+    imp::run_wait(&app, move |_| imp::close(id)).await
 }
 
 /// Where the active tab shows, or `None` to hide it (the Browser page isn't open, or a menu or
 /// dialog is over it).
 #[tauri::command]
 pub async fn browser_layout(app: AppHandle, bounds: Option<Bounds>) -> Result<()> {
-    imp::run(&app, move |_| imp::layout(bounds))
+    imp::run_wait(&app, move |_| imp::layout(bounds)).await
 }
 
 /// Relay's own webview's launch arguments (tauri.conf.json's `additionalBrowserArgs`, wry's defaults plus
@@ -225,7 +224,7 @@ pub async fn browser_cover(app: AppHandle, covered: bool) -> Result<()> {
 /// in minutes; `None` for never (Settings > Browser).
 #[tauri::command]
 pub async fn browser_set_sleep(app: AppHandle, sleep_minutes: Option<u32>, unload_minutes: Option<u32>) -> Result<()> {
-    imp::run(&app, move |_| imp::set_sleep(sleep_minutes, unload_minutes))
+    imp::run_wait(&app, move |_| imp::set_sleep(sleep_minutes, unload_minutes)).await
 }
 
 /// The window moved or changed size: pages' own pop-ups (a `<select>`'s list) follow it, and so does the
@@ -305,6 +304,25 @@ mod imp {
         asleep: bool,
     }
 
+    /// One entry for each live or starting controller. The generation survives navigations
+    /// but changes on every wake. Dropping this entry invalidates all its callbacks.
+    struct Instance {
+        generation: u32,
+        url: String,
+        navigation: Option<u64>,
+        queued: Option<String>,
+        icon: Option<String>,
+        icon_version: u32,
+    }
+
+    impl Instance {
+        fn complete(&mut self, navigation: u64) {
+            if self.navigation == Some(navigation) {
+                self.navigation = None;
+            }
+        }
+    }
+
     type Pending = Box<dyn FnOnce(&AppHandle, &ICoreWebView2Environment)>;
 
     #[derive(Default)]
@@ -313,7 +331,9 @@ mod imp {
         /// Work waiting for the environment, which is made once, on the first tab.
         waiting: Option<Vec<Pending>>,
         tabs: HashMap<u32, Tab>,
+        instances: HashMap<u32, Instance>,
         active: Option<u32>,
+        focus: Option<u32>,
         bounds: Option<Bounds>,
         /// Something of Relay's is over the page: it sits beneath Relay's webview (`cover`).
         covered: bool,
@@ -322,6 +342,29 @@ mod imp {
         /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
         sleep_after: Option<Option<Duration>>,
         unload_after: Option<Option<Duration>>,
+    }
+
+    impl Browser {
+        fn start(&mut self, id: u32, url: String) -> u32 {
+            static NEXT: AtomicU32 = AtomicU32::new(1);
+            let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+            self.instances.insert(id, Instance { generation, url, navigation: None, queued: None, icon: None, icon_version: 0 });
+            generation
+        }
+
+        fn current(&self, id: u32, generation: u32) -> bool {
+            self.instances.get(&id).is_some_and(|i| i.generation == generation)
+        }
+
+        fn retire(&mut self, id: u32) -> Option<Tab> {
+            if self.active == Some(id) {
+                self.active = None;
+                self.focus = None;
+            }
+            self.instances.remove(&id);
+            self.unloaded.remove(&id);
+            self.tabs.remove(&id)
+        }
     }
 
     thread_local! {
@@ -383,7 +426,14 @@ mod imp {
                 Ok(())
             }
             Next::Queued => Ok(()),
-            Next::Create => create_env(app),
+            Next::Create => {
+                let result = create_env(app);
+                if result.is_err() {
+                    let pending = with(|b| b.waiting.take());
+                    drop(pending);
+                }
+                result
+            }
         }
     }
 
@@ -458,72 +508,147 @@ mod imp {
         }
     }
 
-    pub fn open(app: &AppHandle, url: &str, active: bool) -> Result<u32> {
+    pub async fn open(app: &AppHandle, url: &str) -> Result<u32> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let url = url.to_string();
-        run(app, move |app| {
-            create_tab(app, id, active, move |_, webview| {
-                // SAFETY: main thread.
-                unsafe { webview.Navigate(&HSTRING::from(url)) }
-            })
-        })?;
+        run_wait(app, move |_| {
+            with(|b| b.unloaded.insert(id, url));
+            Ok(())
+        }).await?;
         Ok(id)
     }
 
-    /// Makes tab `id` and, once its page exists, calls `ready` with it.
-    fn create_tab(
-        app: &AppHandle,
+    /// Own the hidden child until a live tab takes it. Failure also covers a discarded
+    /// environment queue, a failed COM callback and a close during creation.
+    struct Creating {
+        app: AppHandle,
         id: u32,
-        active: bool,
-        ready: impl FnOnce(&AppHandle, &ICoreWebView2) -> windows::core::Result<()> + 'static,
-    ) -> Result<()> {
-        let hwnd = create_host(main_hwnd(app)?)?;
-        // Tabs are in use: the layer their right-click menus show in is made now, so it's ready by then.
+        generation: u32,
+        host: Option<HWND>,
+        accepted: bool,
+    }
+
+    impl Drop for Creating {
+        fn drop(&mut self) {
+            if self.accepted { return; }
+            if let Some(host) = self.host.take() {
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(host.0 as _); }
+            }
+            failed(&self.app, self.id, self.generation);
+        }
+    }
+
+    fn failed(app: &AppHandle, id: u32, generation: u32) {
+        let Some(url) = with(|b| {
+            if !b.current(id, generation) { return None; }
+            let instance = b.instances.get(&id)?;
+            Some(instance.queued.clone().unwrap_or_else(|| instance.url.clone()))
+        }) else { return };
+        let selected = with(|b| b.active == Some(id));
+        let _ = close(id);
+        with(|b| {
+            if selected { b.active = Some(id); }
+            if super::web_url(&url).is_ok() { b.unloaded.insert(id, url.clone()); }
+        });
+        let _ = app.emit_to("main", "browser-failed", (id, url));
+    }
+
+    struct Popup(ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral);
+    impl Drop for Popup {
+        fn drop(&mut self) {
+            unsafe { let _ = self.1.Complete(); }
+        }
+    }
+
+    fn create_tab(app: &AppHandle, id: u32, url: String, popup: Option<Popup>) -> Result<()> {
+        let generation = with(|b| b.start(id, url.clone()));
+        let mut creating = Creating { app: app.clone(), id, generation, host: None, accepted: false };
         crate::menu_layer::ensure(app);
-        with_env(
-            app,
-            Box::new(move |app, env| {
-                let handle = app.clone();
-                let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
-                    code?;
-                    let controller = controller.ok_or(windows::core::Error::from(E_POINTER))?;
-                    // SAFETY: main thread, inside WebView2's own callback.
-                    let webview = unsafe { controller.CoreWebView2()? };
-                    unsafe { wire(&handle, id, &controller, &webview)? };
-                    // A new controller says it's visible, but its window is hidden (`create_host`), and one
-                    // made in a hidden window doesn't draw until it's told it's visible again: shown as it
-                    // was, the first tab after starting stayed blank until you went to it a second time.
-                    // So it starts hidden, as its window is, and `apply` shows both together.
-                    unsafe { controller.SetIsVisible(false)? };
-                    with(|b| {
-                        let tab = Tab { host: hwnd, controller, webview: webview.clone(), visible: false, foreground: false, hidden_since: Some(Instant::now()), asleep: false };
-                        b.tabs.insert(id, tab);
-                        if active || b.active.is_none() {
-                            b.active = Some(id);
-                        }
-                    });
-                    apply();
-                    ready(&handle, &webview)?;
-                    report(&handle, id, &webview);
-                    Ok(())
-                }));
-                // SAFETY: main thread; the window outlives its tabs.
-                if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
-                    eprintln!("browser: couldn't open a tab: {e}");
-                    // SAFETY: main thread; nothing else holds the host yet.
-                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd.0 as _) };
+        with_env(app, Box::new(move |app, env| {
+            if !with(|b| b.current(id, generation)) { return; }
+            let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
+            creating.host = Some(hwnd);
+            let handle = app.clone();
+            let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
+                let mut guard = creating;
+                code?;
+                let Some(controller) = controller else { return Err(E_POINTER.into()) };
+                if !with(|b| b.current(id, generation)) {
+                    return unsafe { controller.Close() };
                 }
-            }),
-        )
+                let setup = unsafe {
+                    controller.SetIsVisible(false)
+                        .and_then(|_| controller.CoreWebView2())
+                        .and_then(|webview| {
+                            wire(&handle, id, generation, &controller, &webview)?;
+                            Ok(webview)
+                        })
+                };
+                let webview = match setup {
+                    Ok(w) => w,
+                    Err(e) => { let _ = unsafe { controller.Close() }; return Err(e); }
+                };
+                let queued = with(|b| {
+                    let queued = b.instances.get_mut(&id).and_then(|i| i.queued.take());
+                    let tab = Tab { host: hwnd, controller, webview: webview.clone(), visible: false, foreground: false, hidden_since: Some(Instant::now()), asleep: false };
+                    b.tabs.insert(id, tab);
+                    queued
+                });
+                guard.host = None;
+                if let Some(popup) = popup {
+                    unsafe { popup.0.SetNewWindow(&webview)? };
+                    drop(popup);
+                    if let Some(url) = queued { unsafe { webview.Navigate(&HSTRING::from(url))? }; }
+                } else {
+                    unsafe { webview.Navigate(&HSTRING::from(queued.unwrap_or(url)))? };
+                }
+                guard.accepted = true;
+                apply();
+                report(&handle, id, &webview);
+                Ok(())
+            }));
+            if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
+                eprintln!("browser: couldn't open a tab: {e}");
+            }
+        }))
     }
 
     /// Hooks up a new tab's events.
-    unsafe fn wire(app: &AppHandle, id: u32, controller: &ICoreWebView2Controller, webview: &ICoreWebView2) -> windows::core::Result<()> {
+    unsafe fn wire(app: &AppHandle, id: u32, generation: u32, controller: &ICoreWebView2Controller, webview: &ICoreWebView2) -> windows::core::Result<()> {
         let mut token = 0i64;
+
+        let settings = webview.Settings()?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetIsWebMessageEnabled(false)?;
+        let handle = app.clone();
+        webview.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            args.ProcessFailedKind(&mut kind)?;
+            let all = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            if all || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                let app = handle.clone();
+                // Leave the COM event before closing controllers.
+                tauri::async_runtime::spawn(async move {
+                    let _ = run(&app, move |app| {
+                        let lost = with(|b| {
+                            if !b.current(id, generation) { return Vec::new(); }
+                            if !all { return vec![(id, generation)]; }
+                            b.env = None;
+                            b.instances.iter().map(|(&k, i)| (k, i.generation)).collect()
+                        });
+                        for (tab, instance) in lost { failed(app, tab, instance); }
+                        Ok(())
+                    });
+                });
+            }
+            Ok(())
+        })), &mut token)?;
 
         let changed = |app: &AppHandle| {
             let app = app.clone();
             move |webview: Option<ICoreWebView2>| {
+                if !with(|b| b.current(id, generation)) { return; }
                 if let Some(webview) = webview {
                     report(&app, id, &webview);
                 }
@@ -537,16 +662,24 @@ mod imp {
         webview.add_HistoryChanged(&HistoryChangedEventHandler::create(Box::new(move |w, _| Ok(on(w)))), &mut token)?;
         let on = changed(app);
         webview.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |w, _| {
-                set_loading(id, true);
+            &NavigationStartingEventHandler::create(Box::new(move |w, args| {
+                let Some(args) = args else { return Ok(()) };
+                if !with(|b| b.current(id, generation)) { return args.SetCancel(true); }
+                let mut nav = 0;
+                args.NavigationId(&mut nav)?;
+                with(|b| if let Some(i) = b.instances.get_mut(&id) { i.navigation = Some(nav); });
                 Ok(on(w))
             })),
             &mut token,
         )?;
         let on = changed(app);
         webview.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |w, _| {
-                set_loading(id, false);
+            &NavigationCompletedEventHandler::create(Box::new(move |w, args| {
+                let Some(args) = args else { return Ok(()) };
+                if !with(|b| b.current(id, generation)) { return Ok(()); }
+                let mut nav = 0;
+                args.NavigationId(&mut nav)?;
+                with(|b| if let Some(i) = b.instances.get_mut(&id) { i.complete(nav); });
                 Ok(on(w))
             })),
             &mut token,
@@ -564,8 +697,41 @@ mod imp {
             )?;
         }
         if let Ok(w15) = webview.cast::<ICoreWebView2_15>() {
-            let on = changed(app);
-            w15.add_FaviconChanged(&FaviconChangedEventHandler::create(Box::new(move |w, _| Ok(on(w)))), &mut token)?;
+            let handle = app.clone();
+            w15.add_FaviconChanged(&FaviconChangedEventHandler::create(Box::new(move |w, _| {
+                let Some(w) = w else { return Ok(()) };
+                let Some(version) = with(|b| {
+                    let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
+                    i.icon = None;
+                    i.icon_version = i.icon_version.wrapping_add(1);
+                    Some(i.icon_version)
+                }) else { return Ok(()) };
+                let app = handle.clone();
+                w.cast::<ICoreWebView2_15>()?.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                    &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                        use base64::{Engine, engine::general_purpose::STANDARD};
+                        let mut bytes = vec![0u8; 65537];
+                        let mut n = 0;
+                        let icon = stream.filter(|_| result.is_ok()).and_then(|s| {
+                            s.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut n)).ok().ok()?;
+                            let data = bytes.get(..n as usize)?;
+                            let (width, height) = image::ImageReader::new(std::io::Cursor::new(data))
+                                .with_guessed_format().ok()?.into_dimensions().ok()?;
+                            (n <= 65536 && width <= 256 && height <= 256 && data.starts_with(b"\x89PNG"))
+                                .then(|| format!("data:image/png;base64,{}", STANDARD.encode(data)))
+                        });
+                        let updated = with(|b| {
+                            let Some(i) = b.instances.get_mut(&id) else { return false };
+                            if i.generation != generation || i.icon_version != version { return false; }
+                            i.icon = icon;
+                            true
+                        });
+                        if updated {
+                            if let Some((_, w)) = tab_parts(id) { report(&app, id, &w); }
+                        }
+                        Ok(())
+                    })))
+            })), &mut token)?;
         }
 
         // window.open and target=_blank: a new tab, with `window.opener` kept so sign-in pop-ups
@@ -579,17 +745,14 @@ mod imp {
                 if !clicked.as_bool() {
                     return args.SetHandled(true);
                 }
-                let deferral = args.GetDeferral()?;
+                args.SetHandled(true)?;
+                if !with(|b| b.current(id, generation) && b.active == Some(id)) { return Ok(()); }
+                let url = read(|s| args.Uri(s));
+                if !url.is_empty() && url != "about:blank" && super::web_url(&url).is_err() { return Ok(()); }
+                let popup = Popup(args.clone(), args.GetDeferral()?);
                 let new_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                let opened = handle.clone();
-                let made = create_tab(&handle, new_id, true, move |_, webview| {
-                    let result = args.SetNewWindow(webview);
-                    deferral.Complete()?;
-                    let _ = opened.emit("browser-opened", Opened { id: new_id, opener: id });
-                    result
-                });
-                if let Err(e) = made {
-                    eprintln!("browser: couldn't open the new tab: {e}");
+                if handle.emit_to("main", "browser-opened", Opened { id: new_id, opener: id }).is_ok() {
+                    let _ = create_tab(&handle, new_id, url, Some(popup));
                 }
                 Ok(())
             })),
@@ -618,7 +781,7 @@ mod imp {
         let handle = app.clone();
         webview.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-                let _ = handle.emit("browser-closed", id);
+                if with(|b| b.current(id, generation)) { let _ = handle.emit_to("main", "browser-closed", id); }
                 Ok(())
             })),
             &mut token,
@@ -920,16 +1083,17 @@ mod imp {
             let mut forward = BOOL::default();
             let _ = webview.CanGoBack(&mut back);
             let _ = webview.CanGoForward(&mut forward);
-            let favicon = webview
-                .cast::<ICoreWebView2_15>()
-                .ok()
-                .map(|w| read(|s| w.FaviconUri(s)))
-                .filter(|s| s.starts_with("http"));
+            let favicon = with(|b| b.instances.get(&id).and_then(|i| i.icon.clone()));
             // WebView2 has no "is loading" property: a navigation is in flight until it completes.
-            let loading = LOADING.with(|l| l.borrow().contains(&id));
+            let url = read(|s| webview.Source(s));
+            let loading = with(|b| {
+                let Some(i) = b.instances.get_mut(&id) else { return false };
+                if super::web_url(&url).is_ok() { i.url = url.clone(); }
+                i.navigation.is_some()
+            });
             TabInfo {
                 id,
-                url: read(|s| webview.Source(s)),
+                url,
                 title: read(|s| webview.DocumentTitle(s)),
                 favicon,
                 loading,
@@ -937,30 +1101,20 @@ mod imp {
                 can_go_forward: forward.as_bool(),
             }
         };
-        let _ = app.emit("browser-tab", info);
-    }
-
-    thread_local! {
-        /// Tabs with a navigation in flight.
-        static LOADING: RefCell<std::collections::HashSet<u32>> = RefCell::default();
-    }
-
-    fn set_loading(id: u32, loading: bool) {
-        LOADING.with(|l| {
-            let mut l = l.borrow_mut();
-            if loading {
-                l.insert(id);
-            } else {
-                l.remove(&id);
-            }
-        });
+        let _ = app.emit_to("main", "browser-tab", info);
     }
 
     pub fn navigate(app: &AppHandle, id: u32, url: &str) -> Result<()> {
         if with(|b| b.unloaded.contains_key(&id)) {
             return wake(app, id, Some(url.to_string()), false);
         }
-        let (_, webview) = tab_parts(id).ok_or_else(|| msg("That tab is closed."))?;
+        let Some((_, webview)) = tab_parts(id) else {
+            return with(|b| {
+                let i = b.instances.get_mut(&id).ok_or_else(|| msg("That tab is closed."))?;
+                i.queued = Some(url.to_string());
+                Ok(())
+            });
+        };
         // SAFETY: main thread.
         unsafe { webview.Navigate(&HSTRING::from(url)) }.map_err(|e| msg(e.to_string()))
     }
@@ -985,30 +1139,21 @@ mod imp {
     }
 
     pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<()> {
-        if with(|b| b.unloaded.contains_key(&id)) {
-            with(|b| b.active = Some(id));
-            return wake(app, id, None, focus);
-        }
-        with(|b| b.active = Some(id));
-        apply();
-        if focus {
-            if let Some((controller, _)) = tab_parts(id) {
-                // SAFETY: main thread.
-                let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+        with(|b| {
+            if !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id) {
+                return Err(msg("That tab is closed."));
             }
-        }
+            b.active = Some(id);
+            b.focus = focus.then_some(id);
+            Ok(())
+        })?;
+        apply();
+        if with(|b| b.unloaded.contains_key(&id)) { wake(app, id, None, focus)?; }
         Ok(())
     }
 
     pub fn close(id: u32) -> Result<()> {
-        let tab = with(|b| {
-            if b.active == Some(id) {
-                b.active = None;
-            }
-            b.unloaded.remove(&id);
-            b.tabs.remove(&id)
-        });
-        set_loading(id, false);
+        let tab = with(|b| b.retire(id));
         if let Some(tab) = tab {
             // SAFETY: main thread.
             unsafe {
@@ -1016,6 +1161,7 @@ mod imp {
                 windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(tab.host.0 as _);
             }
         }
+        apply();
         Ok(())
     }
 
@@ -1103,6 +1249,17 @@ mod imp {
                     let _ = w19.SetMemoryUsageTargetLevel(level);
                 }
             }
+        }
+        let focus = with(|b| {
+            if b.covered || b.bounds.is_none() { return None; }
+            let id = b.focus?;
+            let tab = b.tabs.get(&id)?;
+            if !tab.visible { return None; }
+            b.focus = None;
+            Some(tab.controller.clone())
+        });
+        if let Some(controller) = focus {
+            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
         }
     }
 
@@ -1272,10 +1429,10 @@ mod imp {
                 continue;
             }
             let tab = with(|b| {
+                b.instances.remove(&id);
                 b.unloaded.insert(id, url);
                 b.tabs.remove(&id)
             });
-            set_loading(id, false);
             if let Some(tab) = tab {
                 // SAFETY: main thread.
                 unsafe {
@@ -1288,22 +1445,42 @@ mod imp {
         Ok(())
     }
 
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn retired_controllers_cannot_rejoin_or_select_a_tab() {
+            let mut b = Browser::default();
+            b.active = Some(1);
+            let first = b.start(2, String::new());
+            b.retire(2);
+            assert!(!b.current(2, first));
+            let second = b.start(2, String::new());
+            assert!(!b.current(2, first));
+            assert!(b.current(2, second));
+            assert_eq!(b.active, Some(1));
+        }
+
+        #[test]
+        fn stale_navigation_completion_cannot_stop_a_new_load() {
+            let mut b = Browser::default();
+            b.start(1, String::new());
+            let i = b.instances.get_mut(&1).unwrap();
+            i.navigation = Some(20);
+            i.complete(19);
+            assert_eq!(i.navigation, Some(20));
+            i.complete(20);
+            assert_eq!(i.navigation, None);
+        }
+    }
+
     /// Loads an unloaded tab again, at its own address or at `url`, under the same id.
     fn wake(app: &AppHandle, id: u32, url: Option<String>, focus: bool) -> Result<()> {
         let Some(kept) = with(|b| b.unloaded.remove(&id)) else { return Ok(()) };
         let url = url.unwrap_or(kept);
-        let active = with(|b| b.active == Some(id));
-        create_tab(app, id, active, move |_, webview| {
-            // SAFETY: main thread.
-            unsafe { webview.Navigate(&HSTRING::from(url))? };
-            if focus {
-                if let Some((controller, _)) = tab_parts(id) {
-                    // SAFETY: main thread.
-                    let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
-                }
-            }
-            Ok(())
-        })
+        if focus { with(|b| b.focus = Some(id)); }
+        create_tab(app, id, url, None)
     }
 }
 
@@ -1319,7 +1496,7 @@ mod imp {
     pub fn run(_: &AppHandle, _: impl FnOnce(&AppHandle) -> Result<()> + Send + 'static) -> Result<()> {
         Err(msg("The browser is only available on Windows."))
     }
-    pub fn open(_: &AppHandle, _: &str, _: bool) -> Result<u32> {
+    pub async fn open(_: &AppHandle, _: &str) -> Result<u32> {
         Err(msg("The browser is only available on Windows."))
     }
     pub fn navigate(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }

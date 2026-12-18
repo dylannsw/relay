@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
+import { toUrl } from "./address";
 import { toast } from "sonner";
 
 export interface BrowserState {
@@ -34,18 +35,29 @@ function set(patch: Partial<BrowserState>) {
 const blank = (id: number, url = ""): BrowserTabInfo =>
   ({ id, url, title: "", favicon: null, loading: true, canGoBack: false, canGoForward: false });
 
-import { toUrl } from "./address";
 
 const fail = (error: unknown) => toast.error(errorText(error));
 
-/** Opens `url` in a new tab in front. */
-export async function openTab(url: string) {
-  try {
-    const id = await api.browser.open(url, true);
-    set({ tabs: [...state.tabs, blank(id, url)], activeId: id, drafting: false });
-  } catch (error) {
-    fail(error);
-  }
+// Native commands run asynchronously. Serialize selection, layout and focus changes so
+// a delayed IPC response cannot undo a newer click.
+let queue = Promise.resolve();
+function ordered(work: () => Promise<void>) {
+  queue = queue.then(work).catch((error) => { fail(error); });
+  return queue;
+}
+export const layoutPage = (bounds: Parameters<typeof api.browser.layout>[0]) =>
+  ordered(() => api.browser.layout(bounds));
+
+let selection = 0;
+export function openTab(url: string) {
+  const request = ++selection;
+  return ordered(async () => {
+    const id = await api.browser.open(url);
+    const front = selection === request;
+    set({ tabs: [...state.tabs, blank(id, url)], ...(front && { activeId: id, drafting: false }) });
+    if (front) await api.browser.activate(id, true);
+    else set({ tabs: state.tabs.map(t => t.id === id ? { ...t, unloaded: true, loading: false } : t) });
+  });
 }
 
 /** The bar's Enter on a web row: `current` sends the tab in front there, `new` opens a tab. */
@@ -55,18 +67,21 @@ export function go(input: string, target: "current" | "new") {
   if (!url) return toast.error("Enter a valid web address or start a search with ? and a space.");
   if (target === "new" || state.drafting || state.activeId === null) return void openTab(url);
   const id = state.activeId;
-  void api.browser.navigate(id, url).then(() => api.browser.activate(id, true)).catch(fail);
+  const request = ++selection;
+  void ordered(async () => {
+    await api.browser.navigate(id, url);
+    if (selection === request) await api.browser.activate(id, true);
+  });
 }
 
 /** Ctrl+T or New Tab: the new tab page, with the bar open for an address. */
 export function newTab() {
+  selection++;
   set({ drafting: true, barTarget: "new", barSeq: state.barSeq + 1 });
 }
 
 /** Covering and uncovering, in the order asked (each waits for the one before). */
-let covering: Promise<unknown> = Promise.resolve();
-export const coverPage = (covered: boolean) =>
-  (covering = covering.then(() => api.browser.cover(covered)).catch(() => {}));
+export const coverPage = (covered: boolean) => ordered(() => api.browser.cover(covered));
 
 /** Brings the Browser page to the front, from wherever Relay is. */
 export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
@@ -80,7 +95,7 @@ export function focusAddress() {
 export function barClosed(opened: boolean) {
   const back = !opened && state.drafting && state.activeId !== null && state.tabs.some((t) => t.id === state.activeId);
   set({ barTarget: "current", ...(back && { drafting: false }) });
-  if (back) void api.browser.activate(state.activeId!, true).catch(fail);
+  if (back) activate(state.activeId!, true);
 }
 
 /** What was typed in the bar for a web page, kept a few seconds after it closes (as Zen does). */
@@ -93,8 +108,10 @@ export const keptTyped = () => (kept && Date.now() - kept.at < KEEP_MS ? kept.te
 export const pageInFront = (s: BrowserState) => (s.drafting ? undefined : s.tabs.find((t) => t.id === s.activeId));
 
 export function activate(id: number, focus = false) {
+  if (!state.tabs.some(t => t.id === id)) return;
+  selection++;
   set({ activeId: id, drafting: false });
-  void api.browser.activate(id, focus).catch(fail);
+  void ordered(() => api.browser.activate(id, focus));
 }
 
 /** Closes a tab; the one to its right (or else left) comes to the front. */
@@ -102,11 +119,11 @@ export function closeTab(id: number) {
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const tabs = state.tabs.filter((t) => t.id !== id);
-  void api.browser.close(id).catch(fail);
+  void ordered(() => api.browser.close(id));
   if (state.activeId !== id) return set({ tabs });
   const next = tabs[i] ?? tabs[i - 1];
   set({ tabs, activeId: next?.id ?? null, drafting: !next });
-  if (next) void api.browser.activate(next.id, false).catch(fail);
+  if (next) activate(next.id);
 }
 
 /** The next (1) or previous (-1) tab, wrapping round; the new tab page counts as one past the end. */
@@ -119,7 +136,10 @@ export function step(by: 1 | -1) {
 }
 
 export function command(action: "back" | "forward" | "reload" | "stop") {
-  if (state.activeId !== null && !state.drafting) void api.browser.command(state.activeId, action).catch(fail);
+  if (state.activeId !== null && !state.drafting) {
+    const id = state.activeId;
+    void ordered(() => api.browser.command(id, action));
+  }
 }
 
 /** Relay's own shortcuts pressed in a page: replayed as the keys Relay listens for. */
@@ -196,7 +216,11 @@ function start() {
     const at = state.tabs.findIndex((t) => t.id === opener);
     const tabs = [...state.tabs];
     tabs.splice(at < 0 ? tabs.length : at + 1, 0, blank(id));
-    set({ tabs, activeId: id, drafting: false });
+    set({ tabs });
+    activate(id, true);
+  });
+  void listen<[number, string]>("browser-failed", ({ payload: [id, url] }) => {
+    set({ tabs: state.tabs.map(t => t.id === id ? { ...blank(id, url), failed: true, loading: false } : t) });
   });
   void api.browser.onClosed((id) => closeTab(id));
   void api.browser.onKey(onKey);
@@ -209,7 +233,7 @@ function start() {
 }
 
 const sameTab = (a: BrowserTabInfo, b: BrowserTabInfo) =>
-  a.url === b.url && a.title === b.title && a.favicon === b.favicon && a.loading === b.loading &&
+  a.failed === b.failed && a.url === b.url && a.title === b.title && a.favicon === b.favicon && a.loading === b.loading &&
   a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward && !!a.unloaded === !!b.unloaded;
 
 function subscribe(l: () => void) {

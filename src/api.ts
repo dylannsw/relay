@@ -44,6 +44,7 @@ export interface BrowserTabInfo {
   canGoForward: boolean;
   /** Unloaded after a long time out of sight: only the address is kept, and showing it loads the page again. */
   unloaded?: boolean;
+  failed?: boolean;
 }
 
 /** One row of a page's right-click menu, as WebView2 offers it. */
@@ -245,7 +246,7 @@ export const api = {
 
   /** Browser tabs: WebView2 pages placed over the Browser page (see src-tauri/src/browser.rs). */
   browser: {
-    open: (url: string, active: boolean) => invoke<number>("browser_open", { url, active }),
+    open: (url: string) => invoke<number>("browser_open", { url }),
     navigate: (id: number, url: string) => invoke<void>("browser_navigate", { id, url }),
     command: (id: number, action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_command", { id, action }),
     activate: (id: number, focus: boolean) => invoke<void>("browser_activate", { id, focus }),
