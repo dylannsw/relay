@@ -1257,10 +1257,10 @@ function BrowserTab() {
           </SelectContent>
         </Select>
       </SettingRow>
-      <SettingRow title="Put tabs to sleep after" description="A tab you haven't looked at for this long stops running and gives back most of its memory. Clicking it wakes it where you left it.">
+      <SettingRow title="Put tabs to sleep after" description="Relay asks inactive tabs to pause and release memory. The pin in the browser toolbar keeps a tab awake.">
         <MinutesSelect label="Put tabs to sleep after" value={times.sleep} options={SLEEP_OPTIONS} onChange={(sleep) => setSleepTimes({ sleep })} />
       </SettingRow>
-      <SettingRow title="Unload tabs after" description="A tab you haven't looked at for this long is closed down, keeping only its address, and loads again when you click it. Tabs playing sound and the tab in front stay loaded.">
+      <SettingRow title="Unload tabs after" description="Unloading keeps only the address. History and unsaved work can be lost. Pin important tabs to keep them loaded.">
         <MinutesSelect label="Unload tabs after" value={times.unload} options={UNLOAD_OPTIONS} onChange={(unload) => setSleepTimes({ unload })} />
       </SettingRow>
       {[true, false].map(permissionsOnly => {

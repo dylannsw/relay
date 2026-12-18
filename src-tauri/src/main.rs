@@ -118,6 +118,7 @@ fn main() {
             browser::browser_activate,
             browser::browser_close,
             browser::browser_layout,
+            browser::browser_keep_loaded,
             browser::browser_set_sleep,
             browser::browser_menu_choose,
             browser::browser_cover,

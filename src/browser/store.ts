@@ -169,6 +169,13 @@ function onKey(action: BrowserKey) {
   }
 }
 
+export function keepLoaded(id: number, keep: boolean) {
+  void ordered(async () => {
+    await api.browser.keepLoaded(id, keep);
+    set({ tabs: state.tabs.map(t => t.id === id ? { ...t, keepLoaded: keep } : t) });
+  });
+}
+
 /** Settings > Browser: how long a tab out of sight waits to be put to sleep and to be unloaded. Per device. */
 export const SLEEP_OPTIONS = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes", 0: "Never" } as const;
 export const UNLOAD_OPTIONS = { 15: "15 minutes", 30: "30 minutes", 60: "1 hour", 120: "2 hours", 0: "Never" } as const;
@@ -176,7 +183,7 @@ const minutes = (key: string, fallback: number) => {
   const v = Number(localStorage.getItem(key) ?? fallback);
   return Number.isFinite(v) && v >= 0 ? v : fallback;
 };
-let sleepTimes = { sleep: minutes("tabSleepMinutes", 5), unload: minutes("tabUnloadMinutes", 30) };
+let sleepTimes = { sleep: minutes("tabSleepMinutes", 5), unload: minutes("tabUnloadMinutes", 0) };
 const sleepListeners = new Set<() => void>();
 
 function sendSleepTimes() {
@@ -223,6 +230,7 @@ function start() {
   void api.browser.onTab((info) => {
     const was = state.tabs.find((t) => t.id === info.id);
     if (!was) return;
+    info = { ...info, keepLoaded: was.keepLoaded };
     // An unloaded tab loading again keeps its title and icon until the page has its own, and stays
     // faded until it has loaded.
     if (was.unloaded) {

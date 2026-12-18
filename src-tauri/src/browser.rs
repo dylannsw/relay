@@ -233,6 +233,11 @@ pub async fn browser_cover(app: AppHandle, covered: bool) -> Result<()> {
     imp::run_wait(&app, move |app| imp::cover(app, covered)).await
 }
 
+#[tauri::command]
+pub async fn browser_keep_loaded(app: AppHandle, id: u32, keep: bool) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::keep_loaded(id, keep)).await
+}
+
 /// How long a tab out of sight waits before it's put to sleep (suspended) and before it's unloaded,
 /// in minutes; `None` for never (Settings > Browser).
 #[tauri::command]
@@ -296,11 +301,8 @@ mod imp {
     use super::{Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
     use crate::error::{msg, Result};
 
-    /// Until Settings says otherwise: a tab out of sight 5 minutes is suspended (its scripts stop and
-    /// most of its memory is freed; clicking it wakes it where it was), and after 30 minutes it's
-    /// unloaded (only its address kept; clicking it loads the page again).
+    // Discarding loses history and may lose work. Only discard after explicit opt-in.
     const SLEEP_AFTER: Duration = Duration::from_secs(5 * 60);
-    const UNLOAD_AFTER: Duration = Duration::from_secs(30 * 60);
 
     static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -317,6 +319,8 @@ mod imp {
         hidden_since: Option<Instant>,
         /// Suspended, until it shows again.
         asleep: bool,
+        checking: bool,
+        safe_at_sleep: bool,
     }
 
     /// One entry for each live or starting controller. The generation survives navigations
@@ -350,6 +354,7 @@ mod imp {
         instances: HashMap<u32, Instance>,
         active: Option<u32>,
         focus: Option<u32>,
+        protected: std::collections::HashSet<u32>,
         bounds: Option<Bounds>,
         /// Something of Relay's is over the page: it sits beneath Relay's webview (`cover`).
         covered: bool,
@@ -377,6 +382,7 @@ mod imp {
                 self.active = None;
                 self.focus = None;
             }
+            self.protected.remove(&id);
             self.instances.remove(&id);
             self.unloaded.remove(&id);
             self.tabs.remove(&id)
@@ -650,7 +656,7 @@ mod imp {
                 };
                 let queued = with(|b| {
                     let queued = b.instances.get_mut(&id).and_then(|i| i.queued.take());
-                    let tab = Tab { host: hwnd, controller, webview: webview.clone(), visible: false, foreground: false, hidden_since: Some(Instant::now()), asleep: false };
+                    let tab = Tab { host: hwnd, controller, webview: webview.clone(), visible: false, foreground: false, hidden_since: Some(Instant::now()), asleep: false, checking: false, safe_at_sleep: false };
                     b.tabs.insert(id, tab);
                     queued
                 });
@@ -1264,6 +1270,8 @@ mod imp {
                     if show {
                         tab.hidden_since = None;
                         tab.asleep = false;
+                        tab.checking = false;
+                        tab.safe_at_sleep = false;
                     } else if changed {
                         tab.hidden_since = Some(Instant::now());
                     }
@@ -1436,56 +1444,125 @@ mod imp {
         webview.cast::<ICoreWebView2_8>().is_ok_and(|w| unsafe { w.IsDocumentPlayingAudio(&mut playing) }.is_ok() && playing.as_bool())
     }
 
-    /// Tabs out of sight past the sleep time are suspended; past the unload time, unloaded. The tab in
-    /// front is never unloaded (it shows the moment you're back on the Browser page), nor one playing
-    /// sound.
-    pub fn sleep_idle(app: &AppHandle) -> Result<()> {
-        let (sleep_after, unload_after, active) = with(|b| {
-            (b.sleep_after.unwrap_or(Some(SLEEP_AFTER)), b.unload_after.unwrap_or(Some(UNLOAD_AFTER)), b.active)
-        });
-        let mut sleepy = Vec::new();
-        let mut unload = Vec::new();
+    pub fn keep_loaded(id: u32, keep: bool) -> Result<()> {
         with(|b| {
-            for (id, t) in b.tabs.iter_mut() {
-                let Some(hidden) = t.hidden_since.map(|at| at.elapsed()) else { continue };
-                if unload_after.is_some_and(|after| hidden >= after) && active != Some(*id) {
-                    unload.push((*id, t.webview.clone()));
-                } else if !t.asleep && sleep_after.is_some_and(|after| hidden >= after) {
-                    // Asked once; showing the tab again wakes it and restarts the clock.
-                    t.asleep = true;
-                    sleepy.push(t.webview.clone());
-                }
+            if !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id) {
+                return Err(msg("That tab is closed."));
             }
+            if keep { b.protected.insert(id); } else { b.protected.remove(&id); }
+            Ok(())
+        })
+    }
+
+    // Only a boolean crosses the page boundary. Treat unknown or inaccessible
+    // editing surfaces conservatively. No general test can recognize every SPA draft.
+    const SAFE_TO_DISCARD: &str = r#"(() => {
+        if (document.designMode === "on" || document.querySelector('iframe, [contenteditable]:not([contenteditable="false"]), [role="textbox"], canvas')) return false;
+        for (const e of document.querySelectorAll('input, textarea, select')) {
+            if (e instanceof HTMLSelectElement) {
+                if ([...e.options].some(o => o.selected !== o.defaultSelected)) return false;
+            } else if (e.type !== 'hidden' && (e.value !== e.defaultValue || e.checked !== e.defaultChecked)) return false;
+        }
+        return ![...document.querySelectorAll('audio, video')].some(e => !e.paused && !e.ended);
+    })()"#;
+
+    #[derive(Clone, Copy)]
+    struct Idle {
+        id: u32,
+        generation: u32,
+        since: Instant,
+    }
+
+    impl Idle {
+        fn valid(self, b: &Browser) -> bool {
+            b.current(self.id, self.generation) && !b.protected.contains(&self.id)
+                && b.instances[&self.id].navigation.is_none()
+                && b.tabs.get(&self.id).is_some_and(|t| !t.visible && t.hidden_since == Some(self.since))
+        }
+    }
+
+    fn downloading(id: u32) -> bool {
+        let mut downloads = with(|b| b.instances.get_mut(&id).map(|i| std::mem::take(&mut i.downloads)).unwrap_or_default());
+        downloads.retain(|op| {
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            unsafe { op.State(&mut state) }.is_ok() && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
         });
-        for webview in sleepy {
-            if let Ok(w3) = webview.cast::<ICoreWebView2_3>() {
-                let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-                // SAFETY: main thread; the tab is hidden, as TrySuspend requires.
-                let _ = unsafe { w3.TrySuspend(&done) };
+        let busy = !downloads.is_empty();
+        with(|b| if let Some(i) = b.instances.get_mut(&id) { i.downloads.extend(downloads); });
+        busy
+    }
+
+    fn finish_idle(app: &AppHandle, idle: Idle, safe: bool) {
+        let id = idle.id;
+        let (unload, suspend) = with(|b| {
+            if !idle.valid(b) {
+                if let Some(t) = b.tabs.get_mut(&id).filter(|t| t.hidden_since == Some(idle.since)) { t.checking = false; }
+                return (false, false);
+            }
+            let t = b.tabs.get_mut(&id).unwrap();
+            t.checking = false;
+            let elapsed = idle.since.elapsed();
+            let unload = safe && b.active != Some(id) && b.unload_after.flatten().is_some_and(|n| elapsed >= n);
+            let sleep = !t.asleep && b.sleep_after.unwrap_or(Some(SLEEP_AFTER)).is_some_and(|n| elapsed >= n);
+            (unload, sleep)
+        });
+        let Some((_, w)) = tab_parts(id) else { return };
+        if playing_audio(&w) || downloading(id) { return; }
+        if unload {
+            let url = read(|s| unsafe { w.Source(s) });
+            if super::web_url(&url).is_err() { return; }
+            let _ = close(id);
+            with(|b| b.unloaded.insert(id, url));
+            let _ = app.emit_to("main", "browser-unloaded", id);
+        } else if suspend {
+            if let Ok(w3) = w.cast::<ICoreWebView2_3>() {
+                let done = TrySuspendCompletedHandler::create(Box::new(move |result, success| {
+                    with(|b| {
+                        if idle.valid(b) {
+                            let t = b.tabs.get_mut(&id).unwrap();
+                            t.checking = false;
+                            t.asleep = result.is_ok() && success;
+                            t.safe_at_sleep = t.asleep && safe;
+                        }
+                    });
+                    Ok(())
+                }));
+                with(|b| if let Some(t) = b.tabs.get_mut(&id) { t.checking = true; });
+                if unsafe { w3.TrySuspend(&done) }.is_err() {
+                    with(|b| if let Some(t) = b.tabs.get_mut(&id) { t.checking = false; });
+                }
             }
         }
-        for (id, webview) in unload {
-            if playing_audio(&webview) {
+    }
+
+    pub fn sleep_idle(app: &AppHandle) -> Result<()> {
+        let jobs = with(|b| {
+            let sleep = b.sleep_after.unwrap_or(Some(SLEEP_AFTER));
+            let unload = b.unload_after.flatten();
+            b.tabs.iter_mut().filter_map(|(&id, t)| {
+                let since = t.hidden_since?;
+                let i = b.instances.get(&id)?;
+                if t.checking || b.protected.contains(&id) || i.navigation.is_some() { return None; }
+                let discard = b.active != Some(id) && unload.is_some_and(|d| since.elapsed() >= d);
+                let suspend = !t.asleep && sleep.is_some_and(|d| since.elapsed() >= d);
+                if !(discard || suspend) { return None; }
+                t.checking = true;
+                Some((Idle { id, generation: i.generation, since }, t.asleep, t.safe_at_sleep, unload.is_some()))
+            }).collect::<Vec<_>>()
+        });
+        for (idle, asleep, safe, check) in jobs {
+            if asleep || !check {
+                finish_idle(app, idle, safe);
                 continue;
             }
-            // SAFETY: main thread.
-            let url = read(|s| unsafe { webview.Source(s) });
-            if !url.starts_with("http") {
-                continue;
-            }
-            let tab = with(|b| {
-                b.instances.remove(&id);
-                b.unloaded.insert(id, url);
-                b.tabs.remove(&id)
+            let handle = app.clone();
+            devtools(idle.id, "Runtime.evaluate", serde_json::json!({"expression": SAFE_TO_DISCARD, "returnByValue": true}), move |result| {
+                let safe = result.as_ref().and_then(|r| r.pointer("/result/value")).and_then(|v| v.as_bool()) == Some(true);
+                // Do not close a controller inside its own WebView2 callback.
+                tauri::async_runtime::spawn(async move {
+                    let _ = run(&handle, move |app| { finish_idle(app, idle, safe); Ok(()) });
+                });
             });
-            if let Some(tab) = tab {
-                // SAFETY: main thread.
-                unsafe {
-                    let _ = tab.controller.Close();
-                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(tab.host.0 as _);
-                }
-            }
-            let _ = app.emit("browser-unloaded", id);
         }
         Ok(())
     }
@@ -1547,6 +1624,7 @@ mod imp {
     pub fn navigate(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }
     pub fn command(_: &AppHandle, _: u32, _: &str) -> Result<()> { Ok(()) }
     pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> { Ok(()) }
+    pub fn keep_loaded(_: u32, _: bool) -> Result<()> { Ok(()) }
     pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> { Ok(()) }
     pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> { Ok(()) }
     pub fn menu_reveal(_: u32, _: Vec<crate::menu_layer::Frame>, _: Vec<crate::menu_layer::Area>) -> Result<()> { Ok(()) }

@@ -45,6 +45,7 @@ export interface BrowserTabInfo {
   /** Unloaded after a long time out of sight: only the address is kept, and showing it loads the page again. */
   unloaded?: boolean;
   failed?: boolean;
+  keepLoaded?: boolean;
 }
 
 /** One row of a page's right-click menu, as WebView2 offers it. */
@@ -267,6 +268,7 @@ export const api = {
     /** A tab was unloaded after a long time out of sight. */
     onUnloaded: (cb: (id: number) => void) => listen<number>("browser-unloaded", (e) => cb(e.payload)),
     /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */
+    keepLoaded: (id: number, keep: boolean) => invoke<void>("browser_keep_loaded", { id, keep }),
     setSleep: (sleepMinutes: number | null, unloadMinutes: number | null) =>
       invoke<void>("browser_set_sleep", { sleepMinutes, unloadMinutes }),
     onKey: (cb: (action: BrowserKey) => void) => listen<BrowserKey>("browser-key", (e) => cb(e.payload)),
