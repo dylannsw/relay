@@ -36,5 +36,10 @@ export default defineConfig({
     outDir: "dist",
     // Assets load from local disk inside the desktop app, so one larger bundle is fine.
     chunkSizeWarningLimit: 1500,
+    rollupOptions: {
+      // Relay's interface, and the menu layer's own small page (a browser tab's right-click menu:
+      // src-tauri/src/menu_layer.rs).
+      input: { main: "index.html", menu: "menu.html" },
+    },
   },
 });

@@ -926,24 +926,27 @@
      doubled the top edge into a brighter 2px band. */
   --menu-shadow: 0 0 0 1px rgb(0 0 0 / 45%), 0 12px 32px rgb(0 0 0 / 45%);
 }
-/* A page's right-click menu (browser-menu.tsx). It first shows through a hole cut in the live page in its
-   exact shape, so it has no entrance or exit animation, and no shadow while it's there (the page would cut
-   the shadow off at the hole's edge). Once the page has gone beneath Relay (data-settled) the shadow fades in. */
+/* A page's right-click menu (browser-menu.tsx), in the menu layer: a transparent window of its own above the
+   live page (menu_layer.rs, menu.html). Its frost is the compositor's live blur, in a window beneath cut to the
+   menu's shape, so no backdrop-filter here (there's nothing behind it in this page to blur), and no entrance
+   animation: the blur is the menu's full shape from its first frame. Its tint, rim and shadow are the usual ones. */
 [data-page-menu] {
   animation: none !important;
-  transition: box-shadow 150ms var(--ease-out-soft);
+  backdrop-filter: none !important;
 }
-[data-page-menu]:not([data-settled]) {
-  box-shadow: none;
-}
-/* The page's still under that menu (browser-page.tsx): fades in, so the menu's frost eases into the page's
-   colours rather than changing in one frame. */
-.page-still {
+/* A submenu shows once the layer covers it (the layer covers only the menus and their shadows, and the area
+   follows a frame later): drawn before, it would show cut off. Opacity, not visibility, so it can still
+   take focus when opened from the keyboard. */
+[data-page-sub]:not([data-covered]) {
   opacity: 0;
-  transition: opacity 120ms ease-out;
 }
-.page-still[data-shown] {
-  opacity: 1;
+/* The layer's page is see-through but for the menu. Its own colour scheme stays light: a dark one would give
+   the page a dark canvas behind everything. */
+html.menu-layer,
+html.menu-layer body,
+html.menu-layer #root {
+  background: transparent !important;
+  color-scheme: light;
 }
 /* Highlighted rows: no fill of their own. The shared hover pill (menu-hover-pill.tsx) slides under them instead,
    as in the sidebar. Destructive rows keep their red fill (the pill fades out over them). */

@@ -11,9 +11,8 @@
 //! Events to the interface: `browser-tab` (a tab's title, address, icon, loading and history),
 //! `browser-opened` (a page opened a new tab), `browser-closed` (a page closed itself) and
 //! `browser-key` (a Relay shortcut pressed while a page had focus), `browser-menu` (a page's right-click
-//! menu, for Relay to draw in its own style), `browser-still` (a still of the page for that menu),
-//! `browser-page-focused` (the page was clicked while its menu was open) and `browser-unloaded` (a tab out
-//! of sight long enough was unloaded; showing it again reloads its page).
+//! menu, to the menu layer only, which draws it in Relay's style: see menu_layer.rs) and `browser-unloaded`
+//! (a tab out of sight long enough was unloaded; showing it again reloads its page).
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -57,11 +56,8 @@ pub struct MenuItem {
     pub children: Vec<MenuItem>,
 }
 
-/// A page's right-click menu, for the interface to draw in Relay's own style. It's sent the moment the
-/// page asks, with nothing to wait for: the live page is a native layer above Relay's HTML, so the
-/// interface draws the menu beneath it and cuts the menu's shape out of the page (`browser_clip`), which
-/// shows it at once. A still of the page follows (`browser-still`); once that's drawn in the page's
-/// place, the page goes beneath Relay (`browser_cover`) and the menu gets its frost and shadow.
+/// A page's right-click menu, for the menu layer to draw in Relay's own style, in a window above the
+/// live page (menu_layer.rs): the page is never covered or swapped for a picture while it's open.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabMenu {
@@ -76,35 +72,33 @@ pub struct TabMenu {
     pub save_image: Option<SaveImage>,
 }
 
-/// The still of the page for menu `request` (a JPEG data URL), or `None` if it couldn't be taken.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TabStill {
-    pub request: u32,
-    pub snapshot: Option<String>,
-}
-
 /// The interface's answer to `browser-menu`: the row chosen, or `None` when the menu closed.
 #[tauri::command]
 pub async fn browser_menu_choose(app: AppHandle, request: u32, command: Option<i32>) -> Result<()> {
-    imp::run(&app, move |_| imp::menu_choose(request, command))
+    imp::run_wait(&app, move |_| imp::menu_choose(request, command)).await
 }
 
-/// A right-click on the page's still while menu `request` is open (the page is beneath Relay then, so the
-/// click reached Relay): the menu goes, and the click goes on to the page at `x`, `y` (physical pixels
-/// of the window's client area), which asks for its menu there. A right-click on the page's open menu
-/// moves it, as in Chrome, rather than only closing it.
+/// A click in the menu layer outside menu `request` (on its shadow): the menu closes and the click goes on
+/// to the window under it at `x`, `y` (physical pixels of the window's client area), as Chrome passes on
+/// a click outside its menus on Windows. A right-click on the page there opens the page's menu for it.
+/// (Everywhere else the layer isn't there: clicks reach the page or Relay themselves.)
 #[tauri::command]
-pub async fn browser_menu_at(app: AppHandle, request: u32, x: i32, y: i32) -> Result<()> {
-    imp::run(&app, move |_| imp::menu_at(request, x, y))
+pub async fn browser_menu_repost(app: AppHandle, request: u32, x: i32, y: i32, button: u8) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_repost(request, x, y, button)).await
 }
 
-/// Shapes of Relay's own drawing to show through the page in front: each an outline (a closed polygon)
-/// in physical pixels of the window's client area. The page is cut away there, so a menu Relay draws
-/// beneath it shows without waiting for a still. Empty: the page is whole again.
+/// The menu layer has drawn menu `request`: it comes to the front over the page, with the frost under the
+/// menus' boxes and the layer covering only `region`, the boxes and their shadows (physical pixels of the
+/// window's client area). Answers once it's done, so the layer can show what it covers.
 #[tauri::command]
-pub async fn browser_clip(app: AppHandle, shapes: Vec<Vec<(i32, i32)>>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::clip(shapes)).await
+pub async fn browser_menu_reveal(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_reveal(request, frames, region)).await
+}
+
+/// The open menus' boxes changed (a submenu opened or closed): the frost and the layer's area follow.
+#[tauri::command]
+pub async fn browser_menu_frost(app: AppHandle, frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_frost(frames, region)).await
 }
 
 /// Save Image to Bookmarks, chosen on a picture in a page: the picture, the page it's on, and where
@@ -215,10 +209,10 @@ pub(crate) fn common_color(picture: &[u8], rows: u32) -> Option<TopColor> {
     Some(TopColor { rgb: [(r / n) as u8, (g / n) as u8, (b / n) as u8], share: n as f32 / total as f32 })
 }
 
-/// Something of Relay's (a menu, a dialog) is over the page, or no longer is. The page then goes
-/// beneath Relay's webview rather than being hidden: it stays rendered, so it comes back without a blank
-/// frame, and Relay can draw a still of it in its place first so the swap can't be seen. Answers once the
-/// page has moved, so the interface can time what it draws around the swap.
+/// Something of Relay's own (a dialog, the command bar, one of Relay's menus) is over the page, or no
+/// longer is. The page then goes beneath Relay's webview rather than being hidden: it stays rendered, so
+/// it comes back without a blank frame. Answers once the page has moved. (A page's own right-click menu
+/// never covers it: it shows in the menu layer, above the page.)
 #[tauri::command]
 pub async fn browser_cover(app: AppHandle, covered: bool) -> Result<()> {
     imp::run_wait(&app, move |app| imp::cover(app, covered)).await
@@ -231,7 +225,8 @@ pub async fn browser_set_sleep(app: AppHandle, sleep_minutes: Option<u32>, unloa
     imp::run(&app, move |_| imp::set_sleep(sleep_minutes, unload_minutes))
 }
 
-/// The window moved: pages' own pop-ups (a `<select>`'s list) follow it.
+/// The window moved or changed size: pages' own pop-ups (a `<select>`'s list) follow it, and so does the
+/// idle menu layer.
 pub fn window_moved(app: &AppHandle) {
     let _ = imp::run(app, |_| imp::moved());
 }
@@ -281,7 +276,7 @@ mod imp {
     use windows::core::{Interface, BOOL, HSTRING, PWSTR};
     use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 
-    use super::{Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu, TabStill};
+    use super::{Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
     use crate::error::{msg, Result};
 
     /// Until Settings says otherwise: a tab out of sight 5 minutes is suspended (its scripts stop and
@@ -305,8 +300,6 @@ mod imp {
         hidden_since: Option<Instant>,
         /// Suspended, until it shows again.
         asleep: bool,
-        /// Has shapes cut out of it (`clip`), to clear when it stops showing.
-        clipped: bool,
     }
 
     type Pending = Box<dyn FnOnce(&AppHandle, &ICoreWebView2Environment)>;
@@ -321,9 +314,6 @@ mod imp {
         bounds: Option<Bounds>,
         /// Something of Relay's is over the page: it sits beneath Relay's webview (`cover`).
         covered: bool,
-        /// Shapes cut out of the page in front, so Relay's drawing beneath shows there (`clip`): outlines
-        /// in physical pixels of the window's client area.
-        clip: Vec<Vec<(i32, i32)>>,
         /// Unloaded tabs: their page is gone and only the address is kept, to load again on showing.
         unloaded: HashMap<u32, String>,
         /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
@@ -485,6 +475,8 @@ mod imp {
         ready: impl FnOnce(&AppHandle, &ICoreWebView2) -> windows::core::Result<()> + 'static,
     ) -> Result<()> {
         let hwnd = create_host(main_hwnd(app)?)?;
+        // Tabs are in use: the layer their right-click menus show in is made now, so it's ready by then.
+        crate::menu_layer::ensure(app);
         with_env(
             app,
             Box::new(move |app, env| {
@@ -495,13 +487,18 @@ mod imp {
                     // SAFETY: main thread, inside WebView2's own callback.
                     let webview = unsafe { controller.CoreWebView2()? };
                     unsafe { wire(&handle, id, &controller, &webview)? };
+                    // A new controller says it's visible, but its window is hidden (`create_host`), and one
+                    // made in a hidden window doesn't draw until it's told it's visible again: shown as it
+                    // was, the first tab after starting stayed blank until you went to it a second time.
+                    // So it starts hidden, as its window is, and `apply` shows both together.
+                    unsafe { controller.SetIsVisible(false)? };
                     with(|b| {
-                        b.tabs.insert(id, Tab { host: hwnd, controller, webview: webview.clone(), visible: true, foreground: false, hidden_since: None, asleep: false, clipped: false });
+                        let tab = Tab { host: hwnd, controller, webview: webview.clone(), visible: false, foreground: false, hidden_since: Some(Instant::now()), asleep: false };
+                        b.tabs.insert(id, tab);
                         if active || b.active.is_none() {
                             b.active = Some(id);
                         }
                     });
-                    // A new controller starts visible at 0×0: `apply` places it or hides it.
                     apply();
                     ready(&handle, &webview)?;
                     report(&handle, id, &webview);
@@ -597,7 +594,8 @@ mod imp {
         )?;
 
         // The page's right-click menu is drawn by Relay, in its own style, with Save Image to Bookmarks
-        // on pictures. Read from WebView2's own menu event: nothing is put in the page.
+        // on pictures, in the menu layer above the page. Read from WebView2's own menu event: nothing is
+        // put in the page.
         if let Ok(w11) = webview.cast::<ICoreWebView2_11>() {
             let handle = app.clone();
             w11.add_ContextMenuRequested(
@@ -612,20 +610,6 @@ mod imp {
                 &mut token,
             )?;
         }
-
-        // A click on the page while its menu is open closes the menu, as a click anywhere else would. It
-        // names the menus open at that moment: one the click itself opens (a right-click) stays.
-        let handle = app.clone();
-        controller.add_GotFocus(
-            &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                let open: Vec<u32> = MENUS.with(|m| m.borrow().keys().copied().collect());
-                if !open.is_empty() {
-                    let _ = handle.emit("browser-page-focused", open);
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
 
         // window.close(): the interface drops the tab.
         let handle = app.clone();
@@ -736,23 +720,33 @@ mod imp {
     /// in a few milliseconds (it has just handled the click); a busy one mustn't hold the menu up.
     const LOOK_FOR: Duration = Duration::from_millis(120);
 
-    /// Takes a page's right-click menu from WebView2 and hands it straight to the interface
-    /// (`browser-menu`), then a still of the page for it (`browser-still`, see `TabMenu`).
+    /// Takes a page's right-click menu from WebView2 and hands it to the menu layer (`browser-menu`),
+    /// which draws it above the live page. Until the layer is ready, WebView2 shows its own.
     unsafe fn hand_menu(app: &AppHandle, tab: u32, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<()> {
         let Some(bounds) = with(|b| b.bounds) else { return Ok(()) };
+        if !crate::menu_layer::is_ready() {
+            return Ok(());
+        }
         let items = menu_items(&args.MenuItems()?)?;
         let save_image = picture(args).unwrap_or(None);
         let (x, y) = click_point(app, bounds, args)?;
         let deferral = args.GetDeferral()?;
         args.SetHandled(true)?;
+        // A menu still open (a right-click elsewhere on the page while it showed) is answered first,
+        // without a choice: WebView2 waits on each one. The layer empties until the new one has drawn, so
+        // the old one's frost never shows without it.
+        let open: Vec<u32> = MENUS.with(|m| m.borrow().keys().copied().collect());
+        for old in &open {
+            let _ = answer(*old, None);
+        }
+        if !open.is_empty() {
+            crate::menu_layer::dismiss();
+        }
         let request = NEXT_MENU.fetch_add(1, Ordering::Relaxed);
         MENUS.with(|m| m.borrow_mut().insert(request, (args.clone(), deferral)));
-        // The keyboard goes to Relay's menu, as it would to the page's own.
-        focus_relay(app);
         let menu = TabMenu { request, tab, x, y, items, save_image };
         if menu.save_image.is_some() {
-            let _ = app.emit("browser-menu", menu);
-            take_still(app, tab, request);
+            let _ = app.emit_to(crate::menu_layer::LABEL, "browser-menu", menu);
             return Ok(());
         }
         // WebView2 saw no picture, but sites often lay a clear link or box over theirs (Pinterest's
@@ -769,7 +763,6 @@ mod imp {
             };
             send_menu(&handle, request, save_image);
         });
-        take_still(app, tab, request);
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(LOOK_FOR).await;
@@ -782,23 +775,8 @@ mod imp {
     /// enough: whichever is first (the other finds it gone).
     fn send_menu(app: &AppHandle, request: u32, save_image: Option<SaveImage>) {
         if let Some(menu) = UNSENT.with(|u| u.borrow_mut().remove(&request)) {
-            let _ = app.emit("browser-menu", TabMenu { save_image, ..menu });
+            let _ = app.emit_to(crate::menu_layer::LABEL, "browser-menu", TabMenu { save_image, ..menu });
         }
-    }
-
-    /// A still of tab `tab`'s page for menu `request` (`browser-still`): the menu's frost, and the
-    /// page's stand-in once it goes beneath Relay. Taken while the menu is already on screen.
-    fn take_still(app: &AppHandle, tab: u32, request: u32) {
-        let handle = app.clone();
-        let params = serde_json::json!({ "format": "jpeg", "quality": 85, "optimizeForSpeed": true });
-        devtools(tab, "Page.captureScreenshot", params, move |shot| {
-            let snapshot = shot
-                .as_ref()
-                .and_then(|s| s.get("data"))
-                .and_then(|d| d.as_str())
-                .map(|d| format!("data:image/jpeg;base64,{d}"));
-            let _ = handle.emit("browser-still", TabStill { request, snapshot });
-        });
     }
 
     /// Where a page's menu was asked for, in physical pixels of the window's client area. For a
@@ -848,20 +826,30 @@ mod imp {
         )
     }
 
-    /// The interface chose a row of a page's menu, or closed it.
+    /// The layer chose a row of a page's menu, or closed it (also one answered already, when a right-click
+    /// on the page opened another). Once no menu is open the layer empties and the keyboard goes back to
+    /// the page, as after the page's own menu; not while another is open: that one is showing.
     pub fn menu_choose(request: u32, command: Option<i32>) -> Result<()> {
-        if !answer(request, command)? {
-            return Ok(());
-        }
-        // The keyboard goes back to the page, as it would after the page's own menu; not while another
-        // menu is open (a right-click elsewhere on the page opened it): that one has the keyboard, and the
-        // page taking it would close it.
-        if MENUS.with(|m| m.borrow().is_empty()) {
+        answer(request, command)?;
+        if MENUS.with(|m| m.borrow().is_empty()) && crate::menu_layer::dismiss() {
             if let Some((controller, _)) = with(|b| b.active).and_then(tab_parts) {
                 // SAFETY: main thread.
                 let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
             }
         }
+        Ok(())
+    }
+
+    /// The layer has drawn menu `request`: it comes to the front, if the menu is still open.
+    pub fn menu_reveal(request: u32, frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
+        if MENUS.with(|m| m.borrow().contains_key(&request)) {
+            crate::menu_layer::reveal(frames, region);
+        }
+        Ok(())
+    }
+
+    pub fn menu_frost(frames: Vec<crate::menu_layer::Frame>, region: Vec<crate::menu_layer::Area>) -> Result<()> {
+        crate::menu_layer::frost(frames, region);
         Ok(())
     }
 
@@ -878,24 +866,10 @@ mod imp {
         Ok(true)
     }
 
-    /// Closes menu `request` and right-clicks the page in front at `x`, `y` (physical pixels of the
-    /// window's client area), as DevTools input: the page needn't be on top, and nothing is put in it.
-    /// The keyboard stays with Relay, for the menu that click opens.
-    pub fn menu_at(request: u32, x: i32, y: i32) -> Result<()> {
-        answer(request, None)?;
-        let Some((id, bounds)) = with(|b| b.active.zip(b.bounds)) else { return Ok(()) };
-        let Some((controller, _)) = tab_parts(id) else { return Ok(()) };
-        let mut scale = 1.0;
-        // SAFETY: main thread.
-        if let Ok(c3) = controller.cast::<ICoreWebView2Controller3>() {
-            let _ = unsafe { c3.RasterizationScale(&mut scale) };
-        }
-        let (x, y) = ((x - bounds.x) as f64 / scale, (y - bounds.y) as f64 / scale);
-        let event = |kind: &str, buttons: u8| serde_json::json!({ "type": kind, "x": x, "y": y, "button": "right", "buttons": buttons, "clickCount": 1 });
-        let release = event("mouseReleased", 0);
-        devtools(id, "Input.dispatchMouseEvent", event("mousePressed", 2), move |_| {
-            devtools(id, "Input.dispatchMouseEvent", release, |_| {});
-        });
+    /// Closes menu `request` and passes a click in the layer outside it on to the window under the point.
+    pub fn menu_repost(request: u32, x: i32, y: i32, button: u8) -> Result<()> {
+        menu_choose(request, None)?;
+        crate::menu_layer::repost(x, y, button);
         Ok(())
     }
 
@@ -1046,9 +1020,6 @@ mod imp {
         // Hidden is hidden: the next showing starts uncovered (the interface covers it again if needed).
         with(|b| {
             b.covered &= bounds.is_some();
-            if bounds.is_none() {
-                b.clip.clear();
-            }
             b.bounds = bounds;
         });
         apply();
@@ -1059,14 +1030,9 @@ mod imp {
         if with(|b| std::mem::replace(&mut b.covered, covered)) == covered {
             return Ok(());
         }
-        // Beneath Relay, the page needs no shapes cut out of it: they go in the same step as it moves
-        // under, so the menu they showed is never hidden for a frame.
-        with(|b| b.clip.clear());
         apply();
-        // The keyboard follows: to Relay's menu or dialog (the page beneath would otherwise keep it). A
-        // page's menu took it when it opened (`hand_menu`); moving it again while Relay has it reads to the
-        // open menu as focus leaving it, and closes it.
-        if covered && MENUS.with(|m| m.borrow().is_empty()) {
+        // The keyboard follows, to Relay's menu or dialog (the page beneath would otherwise keep it).
+        if covered {
             focus_relay(app);
         }
         Ok(())
@@ -1135,60 +1101,10 @@ mod imp {
                 }
             }
         }
-        apply_clip();
-    }
-
-    pub fn clip(shapes: Vec<Vec<(i32, i32)>>) -> Result<()> {
-        with(|b| b.clip = shapes);
-        apply_clip();
-        Ok(())
-    }
-
-    /// Cuts the shapes (`clip`) out of the tab in front, as a window region: there the page isn't drawn
-    /// and doesn't take the mouse, and Relay's webview beneath shows instead. Any other tab is whole.
-    fn apply_clip() {
-        let (bounds, shapes, hosts) = with(|b| {
-            let front = b.active.filter(|_| b.bounds.is_some() && !b.covered && !b.clip.is_empty());
-            let hosts: Vec<(HWND, bool)> = b
-                .tabs
-                .iter_mut()
-                .filter_map(|(id, tab)| {
-                    let cut = front == Some(*id);
-                    (cut || tab.clipped).then(|| {
-                        tab.clipped = cut;
-                        (tab.host, cut)
-                    })
-                })
-                .collect();
-            (b.bounds, b.clip.clone(), hosts)
-        });
-        use windows_sys::Win32::Foundation::POINT;
-        use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreatePolygonRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF, WINDING};
-        for (host, cut) in hosts {
-            // SAFETY: main thread; once set, the region belongs to the window.
-            unsafe {
-                let region = match (cut, bounds) {
-                    (true, Some(r)) => {
-                        let region = CreateRectRgn(0, 0, r.width, r.height);
-                        for shape in &shapes {
-                            let points: Vec<POINT> = shape.iter().map(|&(x, y)| POINT { x: x - r.x, y: y - r.y }).collect();
-                            if points.len() < 3 {
-                                continue;
-                            }
-                            let hole = CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING);
-                            CombineRgn(region, region, hole, RGN_DIFF);
-                            DeleteObject(hole);
-                        }
-                        region
-                    }
-                    _ => std::ptr::null_mut(),
-                };
-                SetWindowRgn(host.0 as _, region, 1);
-            }
-        }
     }
 
     pub fn moved() -> Result<()> {
+        crate::menu_layer::sync();
         let controllers: Vec<_> = with(|b| b.tabs.values().map(|t| t.controller.clone()).collect());
         for c in controllers {
             // SAFETY: main thread.
@@ -1408,8 +1324,9 @@ mod imp {
     pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> { Ok(()) }
     pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> { Ok(()) }
     pub fn menu_choose(_: u32, _: Option<i32>) -> Result<()> { Ok(()) }
-    pub fn menu_at(_: u32, _: i32, _: i32) -> Result<()> { Ok(()) }
-    pub fn clip(_: Vec<Vec<(i32, i32)>>) -> Result<()> { Ok(()) }
+    pub fn menu_repost(_: u32, _: i32, _: i32, _: u8) -> Result<()> { Ok(()) }
+    pub fn menu_reveal(_: u32, _: Vec<crate::menu_layer::Frame>, _: Vec<crate::menu_layer::Area>) -> Result<()> { Ok(()) }
+    pub fn menu_frost(_: Vec<crate::menu_layer::Frame>, _: Vec<crate::menu_layer::Area>) -> Result<()> { Ok(()) }
     pub fn cover(_: &AppHandle, _: bool) -> Result<()> { Ok(()) }
     pub fn close(_: u32) -> Result<()> { Ok(()) }
     pub fn layout(_: Option<Bounds>) -> Result<()> { Ok(()) }

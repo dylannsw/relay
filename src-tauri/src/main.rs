@@ -22,6 +22,7 @@ mod gmail;
 mod graph;
 mod http;
 mod ics;
+mod menu_layer;
 mod mime;
 mod models;
 mod oauth;
@@ -99,7 +100,7 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
                 window.on_window_event(move |e| {
-                    if let tauri::WindowEvent::Moved(_) = e {
+                    if let tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) = e {
                         browser::window_moved(&handle);
                     }
                 });
@@ -116,9 +117,11 @@ fn main() {
             browser::browser_layout,
             browser::browser_set_sleep,
             browser::browser_menu_choose,
-            browser::browser_menu_at,
+            browser::browser_menu_repost,
             browser::browser_cover,
-            browser::browser_clip,
+            browser::browser_menu_reveal,
+            browser::browser_menu_frost,
+            menu_layer::browser_menu_layer_ready,
             browser::browser_top_color,
             taskbar::set_taskbar_icon,
             dictation::dictation_start,

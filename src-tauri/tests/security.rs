@@ -32,7 +32,16 @@ fn only_relays_interface_webview_gets_capabilities() {
             cap.get("windows").map_or(true, |w| w.as_array().is_some_and(|w| w.is_empty())),
             "{name}: scope capabilities to webviews, not windows (a window can hold other webviews)"
         );
-        assert_eq!(cap["webviews"], serde_json::json!(["main"]), "{name}: only Relay's interface webview");
+        let webviews = &cap["webviews"];
+        if webviews == &serde_json::json!(["page-menu"]) {
+            // The menu layer, Relay's own page over a tab: only the commands its menu needs.
+            let allowed = ["core:event:default", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose", "allow-browser-menu-repost"];
+            for permission in cap["permissions"].as_array().unwrap() {
+                assert!(allowed.iter().any(|a| permission == a), "{name}: the menu layer gets only its menu's commands, not {permission}");
+            }
+        } else {
+            assert_eq!(webviews, &serde_json::json!(["main"]), "{name}: only Relay's interface webview, or the menu layer");
+        }
     }
 }
 

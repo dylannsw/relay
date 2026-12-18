@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "menu-layer",
+  "description": "The menu layer (page-menu: menu.html, Relay's own page, where a browser tab's right-click menu shows): only the commands that menu needs, and events (it hears menus from Rust and sends Save Image to Bookmarks to the main window). No remote URLs.",
+  "webviews": [
+    "page-menu"
+  ],
+  "permissions": [
+    "core:event:default",
+    "allow-browser-menu-layer-ready",
+    "allow-browser-menu-reveal",
+    "allow-browser-menu-frost",
+    "allow-browser-menu-choose",
+    "allow-browser-menu-repost"
+  ]
+}
