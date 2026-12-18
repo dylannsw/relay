@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   IconArrowDown, IconArrowUp, IconBookmark, IconBriefcase, IconCamera, IconCoffee, IconFolder, IconFolderCog, IconHeart, IconHome,
   IconPalette, IconPencil, IconPhoto, IconPlus, IconStar, IconTrash, IconX,
@@ -125,6 +125,15 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
   const [files, setFiles] = useState(initialFiles);
   // A picture from a tab: saved as the bookmark, with the link as its source. Removing it saves the page.
   const [image, setImage] = useState(initialImage);
+  const [preview, setPreview] = useState<string | null>();
+  useEffect(() => {
+    if (!image) return;
+    let cancelled = false;
+    setPreview(undefined);
+    void api.browser.preview(image).then(data => { if (!cancelled) setPreview(data); })
+      .catch(() => { if (!cancelled) setPreview(null); });
+    return () => { cancelled = true; };
+  }, [image]);
   const [destination, setDestination] = useState(initialBoard);
   const link = url.trim();
   const invalid = !!link && !isWebUrl(link);
@@ -143,7 +152,8 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
         <div className="grid gap-3">
           {image && (
             <div className="relative justify-self-start">
-              <img src={image} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-full rounded-md border object-contain" />
+              {preview ? <img src={preview} alt="" className="max-h-40 max-w-full rounded-md border object-contain" />
+                : <span className="block p-3 pr-10 text-muted-foreground">{preview === null ? "Preview unavailable" : "Loading preview..."}</span>}
               <Button type="button" variant="secondary" size="icon-xs" className="absolute top-1.5 right-1.5" aria-label="Save the page instead"
                 title="Save the page instead" onClick={() => setImage(undefined)}><IconX /></Button>
             </div>

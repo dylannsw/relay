@@ -14,6 +14,25 @@
 //! menu, to the menu layer only, which draws it in Relay's style: see menu_layer.rs) and `browser-unloaded`
 //! (a tab out of sight long enough was unloaded; showing it again reloads its page).
 
+#[cfg(windows)]
+mod policy;
+
+#[tauri::command]
+pub async fn browser_clear(app: AppHandle, permissions_only: bool) -> Result<()> {
+    #[cfg(windows)]
+    return imp::clear(&app, permissions_only).await;
+    #[cfg(not(windows))]
+    Err(crate::error::msg("Browser unavailable"))
+}
+
+#[tauri::command]
+pub async fn browser_decide(app: AppHandle, request: u32, allow: bool) -> Result<()> {
+    #[cfg(windows)]
+    return imp::run_wait(&app, move |_| policy::answer(request, allow)).await;
+    #[cfg(not(windows))]
+    Err(crate::error::msg("Browser unavailable"))
+}
+
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
@@ -309,6 +328,7 @@ mod imp {
         queued: Option<String>,
         icon: Option<String>,
         icon_version: u32,
+        downloads: Vec<ICoreWebView2DownloadOperation>,
     }
 
     impl Instance {
@@ -344,7 +364,7 @@ mod imp {
         fn start(&mut self, id: u32, url: String) -> u32 {
             static NEXT: AtomicU32 = AtomicU32::new(1);
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
-            self.instances.insert(id, Instance { generation, url, navigation: None, queued: None, icon: None, icon_version: 0 });
+            self.instances.insert(id, Instance { generation, url, navigation: None, queued: None, icon: None, icon_version: 0, downloads: Vec::new() });
             generation
         }
 
@@ -504,6 +524,50 @@ mod imp {
         }
     }
 
+    // Open a blank, hidden controller on the browser environment. This works even
+    // immediately after startup, without ever clearing Tauri's own profile.
+    pub async fn clear(app: &AppHandle, permissions_only: bool) -> Result<()> {
+        struct Hidden(HWND, Option<ICoreWebView2Controller>);
+        impl Drop for Hidden {
+            fn drop(&mut self) {
+                unsafe {
+                    if let Some(c) = self.1.take() { let _ = c.Close(); }
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0.0 as _);
+                }
+            }
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        run_wait(app, move |app| {
+            if with(|b| !b.instances.is_empty() || !b.unloaded.is_empty()) {
+                return Err(msg("Close your browser tabs before clearing browser data."));
+            }
+            with_env(app, Box::new(move |app, env| {
+                let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
+                let hidden = Hidden(hwnd, None);
+                let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
+                    let mut guard = hidden;
+                    result?;
+                    let Some(controller) = controller else { return Err(E_POINTER.into()) };
+                    guard.1 = Some(controller.clone());
+                    let kinds = if permissions_only { COREWEBVIEW2_BROWSING_DATA_KINDS_SETTINGS } else { COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE };
+                    unsafe {
+                        controller.SetIsVisible(false)?;
+                        let profile = controller.CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?;
+                        profile.ClearBrowsingData(kinds, &ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                            let _ = tx.send(result.map_err(|e| msg(e.to_string())));
+                            drop(guard);
+                            Ok(())
+                        })))
+                    }
+                }));
+                let _ = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) };
+            }))
+        }).await?;
+        tokio::time::timeout(Duration::from_secs(60), rx).await
+            .map_err(|_| msg("Clearing the browser profile timed out."))?
+            .map_err(|_| msg("Could not clear the browser profile."))?
+    }
+
     pub async fn open(app: &AppHandle, url: &str) -> Result<u32> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let url = url.to_string();
@@ -616,6 +680,7 @@ mod imp {
         let settings = webview.Settings()?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
+        super::policy::wire(app, id, generation, webview)?;
         let handle = app.clone();
         webview.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
@@ -663,6 +728,7 @@ mod imp {
                 if !with(|b| b.current(id, generation)) { return args.SetCancel(true); }
                 let mut nav = 0;
                 args.NavigationId(&mut nav)?;
+                super::policy::cancel(Some(id));
                 cancel_menu(Some(id));
                 with(|b| if let Some(i) = b.instances.get_mut(&id) { i.navigation = Some(nav); });
                 Ok(on(w))
@@ -1036,7 +1102,15 @@ mod imp {
         })
     }
 
-    fn read(f: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
+    pub(super) fn foreground(id: u32, generation: u32, allow_cover: bool) -> bool {
+        with(|b| b.current(id, generation) && b.active == Some(id) && b.bounds.is_some() && (allow_cover || !b.covered))
+    }
+
+    pub(super) fn track_download(id: u32, operation: ICoreWebView2DownloadOperation) {
+        with(|b| if let Some(i) = b.instances.get_mut(&id) { i.downloads.push(operation); });
+    }
+
+    pub(super) fn read(f: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
         let mut s = PWSTR::null();
         match f(&mut s) {
             Ok(()) => take_pwstr(s),
@@ -1108,7 +1182,7 @@ mod imp {
     }
 
     pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<()> {
-        if with(|b| b.active != Some(id)) { cancel_menu(None); }
+        if with(|b| b.active != Some(id)) { super::policy::cancel(None); cancel_menu(None); }
         with(|b| {
             if !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id) {
                 return Err(msg("That tab is closed."));
@@ -1123,6 +1197,7 @@ mod imp {
     }
 
     pub fn close(id: u32) -> Result<()> {
+        super::policy::cancel(Some(id));
         cancel_menu(Some(id));
         let tab = with(|b| b.retire(id));
         if let Some(tab) = tab {
@@ -1137,7 +1212,7 @@ mod imp {
     }
 
     pub fn layout(bounds: Option<Bounds>) -> Result<()> {
-        if bounds.is_none() { cancel_menu(None); }
+        if bounds.is_none() { super::policy::cancel(None); cancel_menu(None); }
         // Hidden is hidden: the next showing starts uncovered (the interface covers it again if needed).
         with(|b| {
             b.covered &= bounds.is_some();

@@ -112,7 +112,7 @@ import { AgentConnections, useAgentConnections } from "@/components/code/agent-c
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
-import { TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
+import { clearSiteColors, TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
@@ -1227,6 +1227,16 @@ function BrowserTab() {
   const target = useLinkTarget();
   const times = useSleepTimes();
   const tint = useTintMode();
+  const [clearing, setClearing] = useState(false);
+  const clear = async (permissionsOnly: boolean) => {
+    setClearing(true);
+    try {
+      await api.browser.clear(permissionsOnly);
+      if (!permissionsOnly) clearSiteColors();
+      toast.success(permissionsOnly ? "Browser permissions and settings reset" : "Browser data cleared");
+    } catch (error) { toast.error(errorText(error)); }
+    finally { setClearing(false); }
+  };
   return (
     <div className="flex flex-col divide-y">
       <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
@@ -1253,6 +1263,29 @@ function BrowserTab() {
       <SettingRow title="Unload tabs after" description="A tab you haven't looked at for this long is closed down, keeping only its address, and loads again when you click it. Tabs playing sound and the tab in front stay loaded.">
         <MinutesSelect label="Unload tabs after" value={times.unload} options={UNLOAD_OPTIONS} onChange={(unload) => setSleepTimes({ unload })} />
       </SettingRow>
+      {[true, false].map(permissionsOnly => {
+        const title = permissionsOnly ? "Reset site permissions" : "Clear browsing data";
+        const description = permissionsOnly
+          ? "New site permissions are granted once. Reset previously stored permissions and site settings."
+          : "Remove browser cookies, history, cache, saved passwords, autofill, site settings and toolbar colours. This signs you out of websites.";
+        return <SettingRow key={title} title={title} description={description}>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button disabled={clearing || !isTauri} size="sm" variant="outline">{permissionsOnly ? "Reset" : "Clear"}</Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>{title}?</AlertDialogTitle>
+                <AlertDialogDescription>{description} Close all browser tabs first. Relay accounts and bookmarked files stay on this device.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={() => void clear(permissionsOnly)}>{title}</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </SettingRow>;
+      })}
     </div>
   );
 }

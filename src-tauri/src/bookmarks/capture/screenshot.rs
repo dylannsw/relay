@@ -62,6 +62,8 @@ pub async fn capture(app: &AppHandle, url: &Url) -> Result<Vec<u8>> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use tauri::webview::PageLoadEvent;
 
+    use tauri::Manager;
+    let data = app.path().app_local_data_dir().map_err(|e| msg(e.to_string()))?.join("bookmark-preview");
     let label = format!("bookmark-capture-{}", uuid::Uuid::new_v4().simple());
     let (loaded_tx, loaded_rx) = tokio::sync::oneshot::channel::<()>();
     let loaded_tx = std::sync::Mutex::new(Some(loaded_tx));
@@ -75,8 +77,9 @@ pub async fn capture(app: &AppHandle, url: &Url) -> Result<Vec<u8>> {
         .skip_taskbar(true)
         .decorations(false)
         .incognito(true)
-        // Same as Relay's window, which shares its webview data (WebView2 refuses different ones).
-        .additional_browser_args(crate::browser::WEBVIEW_ARGS)
+        .data_directory(data)
+        .additional_browser_args("--force-color-profile=srgb")
+        .on_download(|_, _| false)
         .on_navigation(|next| fetch::web_url(next) && !fetch::obviously_local(next))
         .on_page_load(move |_, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {

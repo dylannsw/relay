@@ -10,6 +10,7 @@ import { toast } from "sonner";
 
 export interface BrowserState {
   tabs: BrowserTabInfo[];
+  prompt?: { request: number; tab: number; origin: string; description: string };
   activeId: number | null;
   /** The new tab page: no page yet, the address bar waiting for one. */
   drafting: boolean;
@@ -200,9 +201,25 @@ export const useSleepTimes = () =>
     () => sleepTimes,
   );
 
+export function decide(request: number, allow: boolean) {
+  if (request !== state.prompt?.request) return;
+  set({ prompt: undefined });
+  void api.browser.decide(request, allow).catch(fail);
+}
+
 function start() {
   if (started || !("__TAURI_INTERNALS__" in window)) return;
   started = true;
+  void listen<[number, number, string, string]>("browser-prompt", ({ payload: [request, tab, origin, description] }) => {
+    if (pageInFront(state)?.id !== tab) return void api.browser.decide(request, false).catch(fail);
+    set({ prompt: { request, tab, origin, description } });
+  });
+  void listen<number>("browser-prompt-closed", ({payload}) => {
+    if (state.prompt?.request === payload) set({ prompt: undefined });
+  });
+  void listen<[number, string]>("browser-certificate-error", ({payload: [tab, origin]}) => {
+    if (pageInFront(state)?.id === tab) toast.error("Blocked an invalid certificate from " + origin);
+  });
   void api.browser.onTab((info) => {
     const was = state.tabs.find((t) => t.id === info.id);
     if (!was) return;

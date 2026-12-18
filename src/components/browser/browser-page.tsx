@@ -3,7 +3,11 @@ import { IconWorld } from "@tabler/icons-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { api, isTauri } from "@/api";
 import { useTintMode } from "@/browser/site-color";
-import { command, coverPage, layoutPage, usePageInFront } from "@/browser/store";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { command, coverPage, decide, layoutPage, useBrowserSelect, usePageInFront } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
@@ -30,6 +34,7 @@ function useOverlay(): boolean {
 export function BrowserPage() {
   const active = usePageInFront();
   const activeId = active?.id;
+  const prompt = useBrowserSelect(s => s.prompt);
   const overlay = useOverlay();
   const tint = useTintMode();
   useEffect(() => {
@@ -87,6 +92,22 @@ export function BrowserPage() {
 
   return (
     <div ref={area} className="relative min-h-0 flex-1 bg-background">
+      {prompt && prompt.tab === activeId && (
+        <AlertDialog key={prompt.request} open onOpenChange={open => { if (!open) decide(prompt.request, false); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Allow this request?</AlertDialogTitle>
+              <AlertDialogDescription className="break-all">
+                <bdi dir="ltr" className="font-semibold text-foreground">{prompt.origin}</bdi> wants to <bdi>{prompt.description}</bdi>.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel onClick={() => decide(prompt.request, false)}>Block</AlertDialogCancel>
+              <AlertDialogAction onClick={() => decide(prompt.request, true)}>Allow once</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
       {active?.failed && (
         <Empty className="h-full">
           <EmptyHeader>

@@ -246,6 +246,9 @@ export const api = {
 
   /** Browser tabs: WebView2 pages placed over the Browser page (see src-tauri/src/browser.rs). */
   browser: {
+    decide: (request: number, allow: boolean) => invoke<void>("browser_decide", { request, allow }),
+    clear: (permissionsOnly: boolean) => invoke<void>("browser_clear", { permissionsOnly }),
+    preview: (url: string) => invoke<string>("bookmark_image_preview", { url }),
     open: (url: string) => invoke<number>("browser_open", { url }),
     navigate: (id: number, url: string) => invoke<void>("browser_navigate", { id, url }),
     command: (id: number, action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_command", { id, action }),

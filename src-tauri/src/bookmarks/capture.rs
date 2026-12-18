@@ -28,6 +28,27 @@ use fetch::{FetchError, Request};
 use page::Site;
 use sites::{Found, Remote};
 
+/// The main webview only sees a small, freshly encoded local preview. Apply the
+/// same public-host and redirect checks as an actual bookmark download.
+#[tauri::command]
+pub async fn bookmark_image_preview(url: String) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let url = Url::parse(&url).map_err(|_| msg("Invalid image address."))?;
+    let fetched = fetch::get(&url, &Request::media(8 * 1024 * 1024)).await.map_err(|e| msg(e.message()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(fetched.bytes)).with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let preview = reader.decode().map_err(|_| msg("Preview unavailable."))?.thumbnail(480, 320);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        preview.write_to(&mut bytes, image::ImageFormat::Png).map_err(|_| msg("Preview unavailable."))?;
+        Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes.into_inner())))
+    }).await.map_err(|e| msg(e.to_string()))?
+}
+
 pub const PROGRESS: &str = "bookmark-capture-progress";
 const STAGING_PREFIX: &str = ".relay-capture-";
 const MAX_IMAGE: usize = 40 * 1024 * 1024;

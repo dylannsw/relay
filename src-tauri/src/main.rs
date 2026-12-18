@@ -109,6 +109,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bookmark_handoff::take_bookmark_handoffs,
+            browser::browser_clear,
+            bookmarks::capture::bookmark_image_preview,
+            browser::browser_decide,
             browser::browser_open,
             browser::browser_navigate,
             browser::browser_command,

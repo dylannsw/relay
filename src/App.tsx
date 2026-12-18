@@ -45,7 +45,6 @@ const CodePage = lazy(() => loadCode().then((m) => ({ default: m.CodePage })));
 const BrowserPage = lazy(() => loadBrowser().then((m) => ({ default: m.BrowserPage })));
 const ChatsPage = lazy(() => loadChats().then((m) => ({ default: m.ChatsPage })));
 const SettingsDialog = lazy(() => loadSettings().then((m) => ({ default: m.SettingsDialog })));
-/** Loads every page once the window has settled, so the first visit to one doesn't wait. */
 
 
 const PAGE = 200;
