@@ -1,35 +1,33 @@
 // The window strip in the colour of the page in front, as the user's Zen theme does it (my-arc
 // zia-urlbar.uc.js, "site colour"): the most common colour along the page's top 24px, read on load and
-// every few seconds; a later reading unlike the strip's colour has to be seen twice before the strip takes it.
+// while scrolling when enabled.
 // Colours are remembered per site, so a site opens in its colour before it has been read.
 // The ink (icons and text) reads on that colour: dark in the site's hue on light sites, white on strong
 // mid colours, grey on dark ones. Relay's own pages keep the theme's strip.
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { api, isTauri } from "@/api";
-import { pageInFront, useBrowserSelect } from "@/browser/store";
+import { onTabRemoved, pageInFront, useBrowserSelect } from "@/browser/store";
 
 export type Rgb = [number, number, number];
 
-// Zen's timings and thresholds (zia-urlbar.uc.js, section "site colour").
-const CHECK_EVERY = 3000;
-/** Readings from the page's first paint, for pages that recolour their header once their scripts run. */
-const AFTER_PAINT = [30, 150, 450, 1200, 2800, 5000];
-/** Readings after a page finishes loading. */
-const AFTER_LOAD = [50, 800, 2000, 4500];
-/** A first reading unlike the site's remembered colour is read again this soon. */
-const UNSURE_RECHECK = 200;
-/** Colours this close (0–255 per channel, summed) count as the same. */
-const SAME = 24;
-/** Two readings this close agree. */
-const SAME_READING = 10;
-/** Scroll readings: at most this often while scrolling, once more this long after it stops. */
-const SCROLL_EVERY = 50;
-const SCROLL_SETTLE = 80;
-/** A scroll or check reading counts when this much of the strip is one colour. */
-const MIN_SHARE = 0.6;
+export const TINTS = { scroll: "Follow scrolling", page: "On page load", off: "Off" } as const;
+export type TintMode = keyof typeof TINTS;
+const stored = localStorage.getItem("tabTint");
+let mode: TintMode = stored === "off" || stored === "page" ? stored : "scroll";
+const subscribers = new Set<() => void>();
+export function setTintMode(value: TintMode) {
+  mode = value;
+  localStorage.setItem("tabTint", value);
+  subscribers.forEach(fn => fn());
+}
+export function useTintMode() {
+  return useSyncExternalStore(fn => {
+    subscribers.add(fn);
+    return () => { subscribers.delete(fn); };
+  }, () => mode);
+}
 
-type Kind = "load" | "scroll" | "check";
 const LIGHT_THRESHOLD = 150;
 const INK_MAX = 90;
 const INK_SATURATION = 0.34;
@@ -154,11 +152,11 @@ const known = (id: number, host: string) => {
 
 /**
  * The colour of the page in front while the Browser page shows one, or null (Relay's own pages, the
- * new tab page), and whether to snap to it. Reads it on switching tabs, after loading, and every few
- * seconds.
+ * new tab page), and whether to snap to it. Reads it on switching tabs, after loading, and optionally on scroll.
  */
 export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: boolean } {
   // Only what the colour depends on, so a new title or history state doesn't redraw.
+  const tint = useTintMode();
   const id = useBrowserSelect((s) => (browsing ? pageInFront(s)?.id : undefined));
   const host = useBrowserSelect((s) => (browsing ? hostOf(pageInFront(s)?.url) : ""));
   const loading = useBrowserSelect((s) => !!(browsing && pageInFront(s)?.loading));
@@ -170,12 +168,6 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
   const derive = (s: typeof state) =>
     s.key === key ? s.color : id === undefined ? null : (known(id, host) ?? (s.id === id ? s.color : null));
   const color = derive(state);
-  const setColor = (update: (current: Rgb | null) => Rgb | null) =>
-    setState((s) => ({ key, id, color: update(derive(s)) }));
-  const pending = useRef<Rgb | null>(null);
-  const colorRef = useRef(color);
-  colorRef.current = color;
-
   // No fade until two frames after a switch (Zen's zia-color-snap), so the strip changes with the page.
   const [settled, setSettled] = useState(id);
   useEffect(() => {
@@ -187,151 +179,59 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     };
   }, [id]);
 
-  // Readings, as Zen times them (zia-urlbar.uc.js updateColor / checkColor / requestScrollSample):
-  // - "load": from the page's first paint (and again as it settles), when it finishes loading and on
-  //   switching to the tab. Shown at once, unless it's unlike the site's remembered colour: then it's
-  //   read again 200ms on and must agree first (a passing splash screen or blank page).
-  // - "scroll": while the page scrolls, at most every 50ms, and once more as it stops. Counts when 60%
-  //   of the strip is one colour; a new colour is taken when the next reading agrees.
-  // - "check": every 3s and on coming back to Relay, for pages that change colour later. Two
-  //   agreeing readings unlike the strip's colour correct it.
-  const loadingRef = useRef(loading);
-  loadingRef.current = loading;
-  const readRef = useRef<(kind: Kind) => void>(() => {});
-
+  // One settled load sample. During scrolling rate-limit to 2 Hz, then sample
+  // after the final movement. No idle screenshots or open-ended retry loop.
   useEffect(() => {
-    pending.current = null;
-    if (!isTauri || id === undefined) return;
+    if (!isTauri || id === undefined || loading || tint === "off") return;
     let stopped = false;
-    let busy: Kind | null = null;
-    let queued: Kind | null = null;
-    let unsure: Rgb | null = null;
-    let scrollPending: Rgb | null = null;
-    let lastScrollRead = 0;
-    let scrollTimer: ReturnType<typeof setTimeout> | undefined;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-    const later = (ms: number, kind: Kind) => {
-      const t = setTimeout(() => {
-        timers.delete(t);
-        read(kind);
-      }, ms);
-      timers.add(t);
-    };
-    const show = (rgb: Rgb) => setColor((current) => (current && distance(current, rgb) <= 3 ? current : rgb));
-    const accept = (rgb: Rgb) => {
-      pending.current = null;
+    let busy = false;
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const sample = async (scroll: boolean) => {
+      if (stopped || document.hidden || busy) return;
+      busy = true;
+      last = performance.now();
+      const result = await api.browser.topColor(id).catch(() => null);
+      busy = false;
+      if (stopped || !result || (scroll && result.share < 0.6)) return;
+      const rgb = result.rgb;
       seen.set(id, { host, rgb });
-      rememberSite(host, rgb);
-      show(rgb);
+      if (!scroll) rememberSite(host, rgb);
+      setState(s => {
+        const current = derive(s);
+        return { key, id, color: current && distance(current, rgb) <= 3 ? current : rgb };
+      });
     };
-    const read = (kind: Kind) => {
-      if (stopped || (kind !== "load" && (loadingRef.current || document.hidden))) return;
-      // One reading at a time; one asked for meanwhile runs straight after (a load one first).
-      if (busy) {
-        if (kind === "load" || !queued) queued = kind;
-        return;
-      }
-      busy = kind;
-      if (kind === "scroll") lastScrollRead = Date.now();
-      void api.browser
-        .topColor(id)
-        .catch(() => null)
-        .then((reading) => {
-          busy = null;
-          if (stopped) return;
-          if (reading) take(kind, reading.rgb, reading.share);
-          if (queued) {
-            const next = queued;
-            queued = null;
-            read(next);
-          }
-        });
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void sample(false), 300);
     };
-    // A scroll reading as soon as 50ms have passed since the last one.
-    const scrollSoon = () => {
-      if (scrollTimer) return;
-      scrollTimer = setTimeout(() => {
-        scrollTimer = undefined;
-        read("scroll");
-      }, Math.max(0, SCROLL_EVERY - (Date.now() - lastScrollRead)));
-    };
-    const take = (kind: Kind, rgb: Rgb, share: number) => {
-      const current = colorRef.current;
-      if (kind === "load") {
-        const remembered = host ? siteColors().get(host) : undefined;
-        if (remembered && distance(rgb, remembered) > SAME && !(unsure && distance(rgb, unsure) <= SAME)) {
-          unsure = rgb;
-          later(UNSURE_RECHECK, "load");
-          return;
-        }
-        unsure = null;
-        return accept(rgb);
-      }
-      if (kind === "scroll") {
-        if (!current) return accept(rgb);
-        if (share < MIN_SHARE || distance(rgb, current) <= SAME_READING) {
-          scrollPending = null;
-          return;
-        }
-        if (!scrollPending || distance(rgb, scrollPending) > SAME_READING) {
-          scrollPending = rgb;
-          return scrollSoon();
-        }
-        // (Not remembered for the site: its colour is the one at the top of the page.)
-        scrollPending = null;
-        seen.set(id, { host, rgb });
-        return show(rgb);
-      }
-      if (!current) return accept(rgb);
-      if (share < MIN_SHARE || distance(current, rgb) <= SAME) {
-        pending.current = null;
-      } else if (pending.current && distance(pending.current, rgb) <= SAME_READING) {
-        accept(rgb);
-      } else {
-        pending.current = rgb;
-      }
-    };
-    readRef.current = read;
-
-    // On showing the tab (or reaching another site in it), unless it's still loading.
-    if (!loadingRef.current) read("load");
-    const offPainted = api.browser.onPainted((painted) => {
-      if (painted === id) AFTER_PAINT.forEach((ms) => later(ms, "load"));
+    schedule();
+    const off = tint === "scroll" && api.browser.onScrolled(tab => {
+      if (tab !== id || stopped) return;
+      clearTimeout(timer);
+      if (performance.now() - last >= 500) void sample(true);
+      timer = setTimeout(() => void sample(true), Math.max(240, 500 - (performance.now() - last)));
     });
-    const offScrolled = api.browser.onScrolled((scrolled) => {
-      if (scrolled !== id) return;
-      scrollSoon();
-      clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => read("scroll"), SCROLL_SETTLE);
-    });
-    const every = setInterval(() => read("check"), CHECK_EVERY);
-    const soon = () => later(400, "check");
-    window.addEventListener("focus", soon);
-    document.addEventListener("visibilitychange", soon);
+    document.addEventListener("visibilitychange", schedule);
     return () => {
       stopped = true;
-      timers.forEach(clearTimeout);
-      clearTimeout(scrollTimer);
-      clearTimeout(settleTimer);
-      clearInterval(every);
-      void offPainted.then((off) => off());
-      void offScrolled.then((off) => off());
-      window.removeEventListener("focus", soon);
-      document.removeEventListener("visibilitychange", soon);
+      clearTimeout(timer);
+      if (off) void off.then(unlisten => unlisten());
+      document.removeEventListener("visibilitychange", schedule);
     };
-    // setColor is rebuilt each render for this tab and site.
-  }, [id, host]);
+  }, [id, host, loading, tint]);
 
-  // Finished loading: read as it settles.
-  useEffect(() => {
-    if (loading || id === undefined) return;
-    const timers = AFTER_LOAD.map((ms) => setTimeout(() => readRef.current("load"), ms));
-    return () => timers.forEach(clearTimeout);
-  }, [loading, id]);
+  return { color: id === undefined || tint === "off" ? null : color, snap: settled !== id };
+}
 
-  return { color: id === undefined ? null : color, snap: settled !== id };
+export function clearSiteColors() {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  seen.clear();
+  sites?.clear();
+  localStorage.removeItem(SITES_KEY);
 }
 
 /** Forget a closed tab's colour (the site's stays remembered). */
-export const forgetSiteColor = (id: number) => void seen.delete(id);
+onTabRemoved(id => seen.delete(id));

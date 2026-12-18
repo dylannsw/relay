@@ -238,18 +238,20 @@ pub fn spawn_sleeper(app: AppHandle) {
     });
 }
 
-/// Watches the visible tab's scroll position every 50ms and reports a change (`browser-scrolled`), so
-/// the window strip can follow the page's colour as it scrolls, as Zen's page helper lets it. Asked
-/// over DevTools (`Page.getLayoutMetrics`, about 0.3ms): nothing is put in the page, and the page can't
-/// tell. A script reporting scrolls would need DevTools' Runtime domain on, which sites' bot checks
-/// can detect. Only while a tab is on screen: otherwise it doesn't wake the main thread.
+static FOLLOW_SCROLL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn browser_watch_scroll(enabled: bool) {
+    FOLLOW_SCROLL.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn spawn_scroll_watch(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(160));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            if TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+            if FOLLOW_SCROLL.load(std::sync::atomic::Ordering::Relaxed) && TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
                 let _ = imp::run(&app, |app| imp::watch_scroll(app));
             }
         }
@@ -679,18 +681,6 @@ mod imp {
             })),
             &mut token,
         )?;
-        // The page's first paint (DOMContentLoaded, as Zen's page helper reports it): the strip reads
-        // its colour from here, long before every image and script has loaded.
-        if let Ok(w2) = webview.cast::<ICoreWebView2_2>() {
-            let handle = app.clone();
-            w2.add_DOMContentLoaded(
-                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
-                    let _ = handle.emit("browser-painted", id);
-                    Ok(())
-                })),
-                &mut token,
-            )?;
-        }
         if let Ok(w15) = webview.cast::<ICoreWebView2_15>() {
             let handle = app.clone();
             w15.add_FaviconChanged(&FaviconChangedEventHandler::create(Box::new(move |w, _| {
@@ -1206,7 +1196,7 @@ mod imp {
                         .then(|| (tab.host, tab.controller.clone(), tab.webview.clone(), show, changed, to_front.then_some(foreground)))
                 })
                 .collect();
-            super::TAB_SHOWN.store(b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
+            super::TAB_SHOWN.store(!covered && b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
             (bounds, covered, changes)
         });
         use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE};
@@ -1258,11 +1248,15 @@ mod imp {
 
     /// Calls a DevTools method on tab `id` and hands its JSON answer (or None) to `done`, once.
     fn devtools(id: u32, method: &'static str, params: serde_json::Value, done: impl FnOnce(Option<serde_json::Value>) + 'static) {
+        devtools_raw(id, method, params, move |raw| done(raw.and_then(|s| serde_json::from_str(&s).ok())));
+    }
+
+    fn devtools_raw(id: u32, method: &'static str, params: serde_json::Value, done: impl FnOnce(Option<String>) + 'static) {
         use std::rc::Rc;
-        let done: Rc<RefCell<Option<Box<dyn FnOnce(Option<serde_json::Value>)>>>> = Rc::new(RefCell::new(Some(Box::new(done))));
+        let done: Rc<RefCell<Option<Box<dyn FnOnce(Option<String>)>>>> = Rc::new(RefCell::new(Some(Box::new(done))));
         let finish = {
             let done = done.clone();
-            move |v: Option<serde_json::Value>| {
+            move |v: Option<String>| {
                 if let Some(f) = done.borrow_mut().take() {
                     f(v);
                 }
@@ -1271,7 +1265,7 @@ mod imp {
         let Some((_, webview)) = tab_parts(id) else { return finish(None) };
         let answer = finish.clone();
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
-            answer(result.ok().and_then(|()| serde_json::from_str(&json).ok()));
+            answer(result.ok().map(|_| json));
             Ok(())
         }));
         // SAFETY: main thread.
@@ -1281,47 +1275,40 @@ mod imp {
         }
     }
 
-    /// Tabs with a colour reading in flight: one at a time per tab.
-    static READING: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+    // Limit the entire app to one screenshot/decode, even during rapid tab changes.
+    static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
     pub async fn top_color(app: &AppHandle, id: u32) -> Result<Option<super::TopColor>> {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        {
-            let mut reading = READING.lock().unwrap();
-            if reading.contains(&id) {
-                return Ok(None);
+        let Ok(permit) = READING.try_acquire() else { return Ok(None) };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        run(app, move |app| {
+            let visible = with(|b| b.active == Some(id) && !b.covered && b.tabs.get(&id).is_some_and(|t| t.visible));
+            if !visible || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(main_hwnd(app)?.0 as _) != 0 } {
+                return Ok(());
             }
-            reading.push(id);
-        }
-        let result = async {
-            let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
-            // A plain picture of what's on screen. Never a `clip`: for one, Chromium resizes the page's
-            // viewport to the clip and back, and an interrupted or overlapping capture leaves the page
-            // shrunk to a strip.
-            run(app, move |_| {
-                // (optimizeForSpeed: a faster encode; quality 80 keeps strong colours from drifting.)
-                let params = serde_json::json!({ "format": "jpeg", "quality": 80, "optimizeForSpeed": true });
-                devtools(id, "Page.captureScreenshot", params, move |shot| {
-                    // (Taken out of the answer, not copied: it's the whole picture.)
-                    let data = match shot {
-                        Some(serde_json::Value::Object(mut answer)) => match answer.remove("data") {
-                            Some(serde_json::Value::String(data)) => Some(data),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    let _ = tx.send(data);
-                });
-                Ok(())
-            })?;
-            let Ok(Ok(Some(data))) = tokio::time::timeout(Duration::from_secs(3), rx).await else { return Ok(None) };
-            let picture = STANDARD.decode(data).map_err(|e| msg(e.to_string()))?;
-            // The top 24 CSS pixels: 48 rows at 200% scaling (a little more at 100%, which is fine).
-            Ok(super::common_color(&picture, 48))
-        }
-        .await;
-        READING.lock().unwrap().retain(|&r| r != id);
-        result
+            let Some((controller, _)) = tab_parts(id) else { return Ok(()) };
+            let mut scale = 1.0;
+            let mut zoom = 1.0;
+            unsafe {
+                if let Ok(c) = controller.cast::<ICoreWebView2Controller3>() { let _ = c.RasterizationScale(&mut scale); }
+                let _ = controller.ZoomFactor(&mut zoom);
+            }
+            let rows = (24.0 * scale * zoom).round().max(1.0) as u32;
+            // Chromium resizes the viewport for clipped captures. Keep it intact.
+            let params = serde_json::json!({ "format": "jpeg", "quality": 80, "optimizeForSpeed": true });
+            devtools_raw(id, "Page.captureScreenshot", params, move |shot| { let _ = tx.send((shot, rows)); });
+            Ok(())
+        })?;
+        let Ok(Ok((Some(json), rows))) = tokio::time::timeout(Duration::from_secs(3), rx).await else { return Ok(None) };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            #[derive(serde::Deserialize)]
+            struct Shot<'a> { data: &'a str }
+            let shot = serde_json::from_str::<Shot>(&json).ok()?;
+            let picture = STANDARD.decode(shot.data).ok()?;
+            super::common_color(&picture, rows)
+        }).await.map_err(|e| msg(e.to_string()))
     }
 
     thread_local! {
@@ -1330,7 +1317,7 @@ mod imp {
     }
 
     pub fn watch_scroll(app: &AppHandle) -> Result<()> {
-        let shown = with(|b| b.active.filter(|id| b.tabs.get(id).is_some_and(|t| t.visible)));
+        let shown = with(|b| b.active.filter(|id| !b.covered && b.tabs.get(id).is_some_and(|t| t.visible)));
         let Some(id) = shown else {
             SCROLL.with(|s| s.borrow_mut().0 = None);
             return Ok(());

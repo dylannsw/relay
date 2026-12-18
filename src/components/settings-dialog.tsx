@@ -112,6 +112,7 @@ import { AgentConnections, useAgentConnections } from "@/components/code/agent-c
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
+import { TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
@@ -1225,6 +1226,7 @@ function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: Chat
 function BrowserTab() {
   const target = useLinkTarget();
   const times = useSleepTimes();
+  const tint = useTintMode();
   return (
     <div className="flex flex-col divide-y">
       <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
@@ -1234,6 +1236,14 @@ function BrowserTab() {
             {(Object.keys(LINK_TARGETS) as LinkTarget[]).map((id) => (
               <SelectItem key={id} value={id}>{LINK_TARGETS[id]}</SelectItem>
             ))}
+          </SelectContent>
+        </Select>
+      </SettingRow>
+      <SettingRow title="Toolbar colour" description="Match the page colour. On page load skips scroll tracking and uses less power.">
+        <Select value={tint} onValueChange={(v) => setTintMode(v as TintMode)}>
+          <SelectTrigger aria-label="Toolbar colour"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {Object.entries(TINTS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
           </SelectContent>
         </Select>
       </SettingRow>

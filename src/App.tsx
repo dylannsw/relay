@@ -29,7 +29,7 @@ import { BrowserNav } from "@/components/browser/browser-nav";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
 
-// The larger pages load on first use (and in the background soon after launch, see `preloadPages`),
+// The larger pages load on first use,
 // so starting Relay parses only the mail views.
 const loadTasks = () => import("@/components/tasks/tasks-page");
 const loadCalendar = () => import("@/components/calendar/calendar-page");
@@ -46,7 +46,7 @@ const BrowserPage = lazy(() => loadBrowser().then((m) => ({ default: m.BrowserPa
 const ChatsPage = lazy(() => loadChats().then((m) => ({ default: m.ChatsPage })));
 const SettingsDialog = lazy(() => loadSettings().then((m) => ({ default: m.SettingsDialog })));
 /** Loads every page once the window has settled, so the first visit to one doesn't wait. */
-const preloadPages = () => [loadTasks, loadCalendar, loadBookmarks, loadBrowser, loadCode, loadChats, loadSettings].forEach((load) => void load());
+
 
 const PAGE = 200;
 
@@ -227,10 +227,6 @@ export default function App() {
   };
 
   useEffect(() => void refreshAccounts(), [refreshAccounts]);
-  useEffect(() => {
-    const t = setTimeout(preloadPages, 2000);
-    return () => clearTimeout(t);
-  }, []);
   // The user's rebound keyboard shortcuts live in the app config.
   useEffect(() => {
     api.getConfig().then(

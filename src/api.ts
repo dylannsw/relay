@@ -267,9 +267,8 @@ export const api = {
     setSleep: (sleepMinutes: number | null, unloadMinutes: number | null) =>
       invoke<void>("browser_set_sleep", { sleepMinutes, unloadMinutes }),
     onKey: (cb: (action: BrowserKey) => void) => listen<BrowserKey>("browser-key", (e) => cb(e.payload)),
-    /** A tab's page has first painted (DOMContentLoaded). */
-    onPainted: (cb: (id: number) => void) => listen<number>("browser-painted", (e) => cb(e.payload)),
-    /** The visible tab's page has scrolled (checked every 50ms). */
+    watchScroll: (enabled: boolean) => invoke<void>("browser_watch_scroll", { enabled }),
+    /** A visible page has moved. */
     onScrolled: (cb: (id: number) => void) => listen<number>("browser-scrolled", (e) => cb(e.payload)),
   },
 

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconWorld } from "@tabler/icons-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { isTauri } from "@/api";
+import { api, isTauri } from "@/api";
+import { useTintMode } from "@/browser/site-color";
 import { command, coverPage, layoutPage, usePageInFront } from "@/browser/store";
 
 /**
@@ -30,6 +31,17 @@ export function BrowserPage() {
   const active = usePageInFront();
   const activeId = active?.id;
   const overlay = useOverlay();
+  const tint = useTintMode();
+  useEffect(() => {
+    if (!isTauri) return;
+    const update = () => void api.browser.watchScroll(!!activeId && tint === "scroll" && !overlay && !document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      void api.browser.watchScroll(false);
+    };
+  }, [activeId, tint, overlay]);
   const area = useRef<HTMLDivElement>(null);
 
   // Places the page over the area, in physical pixels, and follows it as the window resizes.

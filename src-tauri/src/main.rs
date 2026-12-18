@@ -122,6 +122,7 @@ fn main() {
             browser::browser_menu_frost,
             menu_layer::browser_menu_layer_ready,
             browser::browser_top_color,
+            browser::browser_watch_scroll,
             taskbar::set_taskbar_icon,
             dictation::dictation_start,
             dictation::dictation_stop,

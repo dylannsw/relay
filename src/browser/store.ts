@@ -114,10 +114,17 @@ export function activate(id: number, focus = false) {
   void ordered(() => api.browser.activate(id, focus));
 }
 
+const closedListeners = new Set<(id: number) => void>();
+export function onTabRemoved(fn: (id: number) => void) {
+  closedListeners.add(fn);
+  return () => { closedListeners.delete(fn); };
+}
+
 /** Closes a tab; the one to its right (or else left) comes to the front. */
 export function closeTab(id: number) {
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
+  closedListeners.forEach(fn => fn(id));
   const tabs = state.tabs.filter((t) => t.id !== id);
   void ordered(() => api.browser.close(id));
   if (state.activeId !== id) return set({ tabs });
