@@ -34,15 +34,7 @@ function set(patch: Partial<BrowserState>) {
 const blank = (id: number, url = ""): BrowserTabInfo =>
   ({ id, url, title: "", favicon: null, loading: true, canGoBack: false, canGoForward: false });
 
-/** What was typed in the address bar, as an address: a web address as is, anything else a search. */
-export function toUrl(input: string): string {
-  const text = input.trim();
-  if (/^https?:\/\//i.test(text)) return text;
-  if (!/\s/.test(text) && (/^localhost(:\d+)?(\/|$)/i.test(text) || /^[^/]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(text))) {
-    return `${/^localhost/i.test(text) ? "http" : "https"}://${text}`;
-  }
-  return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
-}
+import { toUrl } from "./address";
 
 const fail = (error: unknown) => toast.error(errorText(error));
 
@@ -60,6 +52,7 @@ export async function openTab(url: string) {
 export function go(input: string, target: "current" | "new") {
   if (!input.trim()) return;
   const url = toUrl(input);
+  if (!url) return toast.error("Enter a valid web address or start a search with ? and a space.");
   if (target === "new" || state.drafting || state.activeId === null) return void openTab(url);
   const id = state.activeId;
   void api.browser.navigate(id, url).then(() => api.browser.activate(id, true)).catch(fail);

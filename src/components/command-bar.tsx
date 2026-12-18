@@ -53,7 +53,7 @@ import { captureClipboard } from "@/bookmarks/capture";
 import { useBookmarks } from "@/bookmarks/store";
 import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
-import { barClosed, browserState, go, keepTyped, keptTyped, toUrl, usePageInFront } from "@/browser/store";
+import { barClosed, browserState, go, keepTyped, keptTyped, usePageInFront } from "@/browser/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
 import { ChatAvatar } from "@/components/chats/chat-avatar";
@@ -89,16 +89,7 @@ interface Props {
   browsing: boolean;
 }
 
-/** "github.com / Title" for the docked bar, as Zen shows a page: the site, then what it calls itself. */
-function pageLabel(url: string, title: string): { host: string; title: string } {
-  let host = url;
-  try {
-    host = new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    // not a URL yet (a page still starting): show it as is
-  }
-  return { host, title: title && title !== url ? title : "" };
-}
+import { pageLabel, toUrl } from "@/browser/address";
 
 interface Entry {
   id: string;
@@ -669,7 +660,7 @@ export function CommandBar(p: Props) {
    * in front or a new tab. First on the Browser page; elsewhere after the mail search, opening a tab.
    */
   const webUrl = q && !commandsOnly ? toUrl(q) : "";
-  const isSearch = webUrl.startsWith("https://www.google.com/search?");
+  const isSearch = webUrl?.startsWith("https://www.google.com/search?");
   const webRow = webUrl && (
     <CommandGroup heading="Web">
       <CommandItem
@@ -709,9 +700,12 @@ export function CommandBar(p: Props) {
           {docked ? (
             <>
               {page.favicon ? <img src={page.favicon} alt="" className="size-4 shrink-0 rounded-[3px]" /> : <IconWorld className="size-4 shrink-0" />}
-              <span className="min-w-0 flex-1 truncate text-center">
-                <span className="text-foreground">{docked.host}</span>
-                {docked.title && <> / {docked.title}</>}
+              <span className="flex min-w-0 flex-1 items-center justify-center gap-1">
+                {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
+                <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-medium text-foreground">
+                  <bdi dir="ltr">{docked.host}</bdi>
+                </bdi>
+                {docked.title && <bdi className="min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
               </span>
               {/* Balances the icon, so the text sits in the middle of the whole bar. */}
               <span aria-hidden className="size-4 shrink-0" />
@@ -850,6 +844,9 @@ export function CommandBar(p: Props) {
             >
               <CommandEmpty className="cb-muted py-10">Nothing matches “{q}”.</CommandEmpty>
 
+              {webUrl === null && (
+                <div className="px-3 py-2 text-sm">Enter a full web address or type ? followed by a space to search.</div>
+              )}
               {p.browsing && webRow}
 
               {q && !commandsOnly && p.canFilterMail && (

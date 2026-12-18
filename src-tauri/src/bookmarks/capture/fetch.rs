@@ -147,6 +147,14 @@ impl Request<'_> {
     }
 }
 
+// Never disclose a source page's path, query or fragment to a media host.
+// Allow an origin only for a same-origin request, rechecked at every hop.
+fn media_referrer(source: &str, target: &Url) -> Option<String> {
+    let page = Url::parse(source).ok()?;
+    (web_url(&page) && page.origin() == target.origin())
+        .then(|| format!("{}/", page.origin().ascii_serialization()))
+}
+
 /// GET with redirects followed by hand, so each hop is checked again.
 pub async fn get(url: &Url, request: &Request<'_>) -> Result<Fetched, FetchError> {
     let mut current = url.clone();
@@ -164,7 +172,7 @@ pub async fn get(url: &Url, request: &Request<'_>) -> Result<Fetched, FetchError
             .get(current.clone())
             .header(ACCEPT, request.accept)
             .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9");
-        if let Some(referer) = request.referer {
+        if let Some(referer) = request.referer.and_then(|s| media_referrer(s, &current)) {
             builder = builder.header(reqwest::header::REFERER, referer);
         }
         let mut response = builder.send().await.map_err(|e| {
@@ -217,6 +225,16 @@ pub async fn get(url: &Url, request: &Request<'_>) -> Result<Fetched, FetchError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_headers_do_not_follow_redirects_or_disclose_tokens() {
+        let page = "https://example.org/path?key=private#secret";
+        let header = |to| media_referrer(page, &Url::parse(to).unwrap());
+        assert_eq!(header("https://example.org/img").as_deref(), Some("https://example.org/"));
+        for target in ["https://cdn.example.org/img", "http://example.org/img", "https://example.org:8000/img"] {
+            assert_eq!(header(target), None);
+        }
+    }
 
     #[test]
     fn private_and_local_destinations_are_refused() {
