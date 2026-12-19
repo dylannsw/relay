@@ -27,7 +27,8 @@ export type ShortcutId =
   | "sync"
   | "settings"
   | "copyTasks"
-  | "unloadOtherTabs";
+  | "unloadOtherTabs"
+  | "history";
 
 /** Where a key applies: the email list, or the open email card. */
 export type ShortcutContext = "list" | "reader";
@@ -44,6 +45,7 @@ export interface ShortcutDef {
 
 export const SHORTCUTS: ShortcutDef[] = [
   { id: "unloadOtherTabs", label: "Unload other tabs", group: "Browser", key: "ctrl+shift+x" },
+  { id: "history", label: "Open history", group: "Browser", key: "ctrl+h" },
   { id: "commandBar", label: "Open / close command bar", group: "Navigate", key: "ctrl+k" },
   { id: "addTask", label: "Open command bar in Add Task mode", group: "Navigate", key: "ctrl+shift+k" },
   { id: "next", label: "Next message", group: "Navigate", key: "j", also: { list: ["ArrowDown"], reader: ["ArrowRight"] } },

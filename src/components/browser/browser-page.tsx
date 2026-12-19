@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconWorld } from "@tabler/icons-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { api, isTauri } from "@/api";
+import { onLibraryMotion, useLibrary } from "@/library/store";
 import { useTintMode } from "@/browser/site-color";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -48,6 +49,7 @@ export function BrowserPage() {
       void api.browser.watchScroll(false);
     };
   }, [activeId, tint, overlay]);
+  const { shown: libraryShown } = useLibrary();
   const area = useRef<HTMLDivElement>(null);
 
   // Places the page over the area, in physical pixels, and follows it as the window resizes.
@@ -60,27 +62,45 @@ export function BrowserPage() {
       return;
     }
     // (Sent only when it moved: the observer and the window's resize event both fire on a resize.)
-    let last = "";
+    const frame = el.closest('[data-slot="sidebar-inset"]');
+    let base = 0, travel = 0, lastX = NaN;
+    let viewport: { y: number; radius: number; width: number; height: number };
+    // Spring updates only change X. Reading layout after each CSS write would force
+    // the shell to reflow before it could even dispatch the native move.
+    const move = (progress: number) => {
+      const x = Math.round(base + progress * travel);
+      if (x === lastX) return;
+      lastX = x;
+      void layoutPage({ x, ...viewport });
+    };
     const place = () => {
       const r = el.getBoundingClientRect();
       const dpr = window.devicePixelRatio;
-      const x = Math.round(r.left * dpr);
+      const style = frame && getComputedStyle(frame);
+      const shift = parseFloat(style?.translate ?? "") || 0;
+      base = (r.left - shift) * dpr;
+      travel = (parseFloat(style?.getPropertyValue("--library-travel") ?? "") || 0) * dpr;
       const y = Math.round(r.top * dpr);
-      const bounds = { x, y, width: Math.round(r.right * dpr) - x, height: Math.round(r.bottom * dpr) - y };
-      const key = `${x} ${y} ${bounds.width} ${bounds.height}`;
-      if (key === last) return;
-      last = key;
-      void layoutPage(bounds);
+      const radius = Math.round((parseFloat(style?.borderBottomLeftRadius ?? "") || 0) * dpr);
+      const width = Math.round((r.right - shift) * dpr) - Math.round(base);
+      const height = Math.round(r.bottom * dpr) - y;
+      if (!viewport || viewport.y !== y || viewport.radius !== radius || viewport.width !== width || viewport.height !== height) {
+        viewport = { y, radius, width, height };
+        lastX = NaN;
+      }
+      move(parseFloat(style?.getPropertyValue("--library") ?? "") || 0);
     };
     place();
     const observer = new ResizeObserver(place);
     observer.observe(el);
+    const unsubscribe = onLibraryMotion(move);
     window.addEventListener("resize", place);
     return () => {
+      unsubscribe();
       observer.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [showing, activeId]);
+  }, [showing, activeId, libraryShown]);
 
   // Covered, the page goes beneath Relay's webview, still rendered (not hidden: a hidden WebView2 shows
   // a blank frame when shown again).

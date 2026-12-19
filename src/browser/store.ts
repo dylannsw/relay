@@ -66,15 +66,31 @@ function notify(message: string, kind: "message" | "error" = "message") {
 }
 const fail = (error: unknown) => notify(errorText(error), "error");
 
-// Native commands run asynchronously. Serialize selection, layout and focus changes so
-// a delayed IPC response cannot undo a newer click.
+// Selection, visibility and focus are barriers. Consecutive positions can be in flight
+// together, but a hide or a tab switch must still wait for them and precede the next batch.
 let queue = Promise.resolve();
+let layouts = { ready: queue, latest: 0 };
 function ordered(work: () => Promise<void>) {
   queue = queue.then(work).catch((error) => { fail(error); });
+  layouts = { ready: queue, latest: 0 };
   return queue;
 }
-export const layoutPage = (bounds: Parameters<typeof api.browser.layout>[0]) =>
-  ordered(() => api.browser.layout(bounds));
+
+// Seed from the document's time origin so a shell reload can keep using the same native host.
+let layoutSequence = Math.floor(performance.timeOrigin * 1000);
+export function layoutPage(bounds: Parameters<typeof api.browser.layout>[0]) {
+  if (!bounds) return ordered(() => api.browser.layout(null));
+  const sequence = ++layoutSequence;
+  const batch = layouts;
+  batch.latest = sequence;
+  const sent = batch.ready.then(() => {
+    // Coalesce samples collected while an earlier command was still running.
+    if (sequence !== batch.latest) return;
+    return api.browser.layout(bounds, sequence);
+  }).catch(fail);
+  queue = Promise.all([queue, sent]).then(() => {});
+  return sent;
+}
 
 let selection = 0;
 
@@ -176,15 +192,6 @@ export function closeTab(id: number) {
   if (next) activate(next.id);
 }
 
-/** The next (1) or previous (-1) tab, wrapping round; the new tab page counts as one past the end. */
-export function step(by: 1 | -1) {
-  const { tabs } = state;
-  if (!tabs.length) return;
-  const i = state.drafting ? (by === 1 ? -1 : tabs.length) : tabs.findIndex((t) => t.id === state.activeId);
-  const next = tabs[(i + by + tabs.length) % tabs.length];
-  activate(next.id, true);
-}
-
 export function command(action: "back" | "forward" | "reload" | "stop") {
   if (state.activeId !== null && !state.drafting) {
     const id = state.activeId;
@@ -278,12 +285,14 @@ function onKey(action: BrowserKey) {
     case "newTab": return newTab();
     case "address": return focusAddress();
     case "close": return state.drafting ? undefined : state.activeId !== null && closeTab(state.activeId);
-    case "nextTab": return step(1);
-    case "prevTab": return step(-1);
+    // Through Relay's own Ctrl+Tab, so a page with focus cycles the whole sidebar the same way.
+    case "nextTab": return replay("Tab", false);
+    case "prevTab": return replay("Tab", true);
     case "commandBar": return replay("k", false);
     case "addTask": return replay("K", true);
     case "bookmark": return void import("./bookmark").then((m) => m.bookmarkPage());
     case "unloadOtherTabs": return unloadOtherTabs();
+    case "history": return replay("h", false);
   }
 }
 

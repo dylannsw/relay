@@ -2,7 +2,7 @@ import type { BrowserTabInfo } from "../api";
 
 // The interface accepts only PNG bytes produced by the browser backend, not
 // a remote URL or arbitrary srcset candidate supplied by the website.
-const localPng = (src?: string | null): src is string =>
+export const localPng = (src?: string | null): src is string =>
   !!src && src.length <= 90_000 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(src);
 
 export function faviconSources(page?: Pick<BrowserTabInfo, "favicon" | "faviconVariants"> | null, dpr = 1) {

@@ -155,6 +155,7 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
     migrate_calendar_columns(conn)?;
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::history::SCHEMA)?;
     migrate_folders(conn)?;
     // Accounts still on a color from the original default palette move to the nearest
     // color in the current one. Colors picked by hand in Settings are left alone. Runs once.

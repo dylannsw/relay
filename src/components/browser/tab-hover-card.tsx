@@ -61,7 +61,7 @@ export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement |
       }, HIDE_GRACE);
     };
     const show = (el: HTMLElement, settled = false) => {
-      if (!el.isConnected || el.closest("[hidden], [data-tab-exiting]")) return;
+      if (!el.isConnected || el.closest("[hidden], [inert], [data-tab-exiting]")) return;
       const tab = browserState().tabs.find(t => t.id === Number(el.dataset.browserTab));
       if (!tab) return;
       const sameRow = row === el;
@@ -71,10 +71,8 @@ export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement |
       const r = (el.querySelector(".browser-tab-button") ?? el).getBoundingClientRect();
       // The sidebar's visible right edge is the beginning of the adjacent page frame.
       // The inner sidebar ends earlier because the inset layout adds an outer gutter.
-      const frame = host.closest('[data-slot="sidebar-container"]')?.parentElement?.nextElementSibling;
-      const edge = frame?.matches('[data-slot="sidebar-inset"]')
-        ? frame.getBoundingClientRect().left
-        : sidebar.getBoundingClientRect().right;
+      const frame = host.closest('[data-slot="sidebar-wrapper"]')?.querySelector('[data-slot="sidebar-inset"]');
+      const edge = frame?.getBoundingClientRect().left ?? sidebar.getBoundingClientRect().right;
       // Use the painted button, not the layout width of its containing row. For an immediate
       // switch, project its current rendered edge to the final scale, then verify on transitionend.
       const style = getComputedStyle(el);

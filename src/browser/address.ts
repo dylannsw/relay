@@ -38,3 +38,6 @@ export function pageLabel(url: string, title: string): { host: string; title: st
   } catch { /* Controller still starting. */ }
   return { host: url === "about:blank" ? "about:blank" : "Loading page", insecure: false, title: "" };
 }
+
+/** An address as the bar lists it: no scheme, `www.` or closing slash. */
+export const siteLabel = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "");

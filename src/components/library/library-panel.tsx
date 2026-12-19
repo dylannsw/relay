@@ -1,0 +1,317 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IconArrowBackUp, IconArrowLeft, IconTrash, IconWorld } from "@tabler/icons-react";
+import { api, errorText } from "@/api";
+import type { HistoryVisit } from "@/types";
+import { siteLabel } from "@/browser/address";
+import { localPng } from "@/browser/favicon";
+import { openTab } from "@/browser/store";
+import { refreshLibrary, setLibrary, useLibrary } from "@/library/store";
+import { cn } from "@/lib/utils";
+import historySprite from "@/assets/zen/library-history-sprite.svg?raw";
+import { Sprite, type SpriteCue } from "@/components/library/sprite";
+import { SidebarBrand } from "@/components/title-bar";
+import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
+import { SearchField } from "@/components/search-field";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub,
+  ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { toast } from "sonner";
+
+/** Rows asked for at a time; the list asks for the next page when its end scrolls into view. */
+const PAGE = 50;
+const HOUR = 3_600_000;
+
+/** What the tab's menu clears, as Zen offers it. */
+const CLEAR_RANGES: { label: string; since: () => number | null }[] = [
+  { label: "Last Hour", since: () => Date.now() - HOUR },
+  { label: "Last 12 Hours", since: () => Date.now() - 12 * HOUR },
+  { label: "Today", since: () => new Date().setHours(0, 0, 0, 0) },
+  { label: "Last Week", since: () => Date.now() - 7 * 24 * HOUR },
+  { label: "Last Month", since: () => Date.now() - 30 * 24 * HOUR },
+  { label: "Everything", since: () => null },
+];
+
+const dayStart = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+const dayAgo = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const dateOnly = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const dateAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** A day's heading, as Zen words it: Today, Yesterday, 3 days ago, then the date from a week back. */
+function dayLabel(day: number) {
+  const ago = Math.round((dayStart(Date.now()) - day) / 86_400_000);
+  const text = ago <= 6 ? dayAgo.format(-ago, "day") : dateOnly.format(day);
+  return text.charAt(0).toLocaleUpperCase() + text.slice(1);
+}
+
+/** The panel that slides over the sidebar (library/store.ts): a rail of sections beside the section's own list. */
+export function LibraryPanel({ onBrowse }: { onBrowse: () => void }) {
+  const { open, shown } = useLibrary();
+  // Escape closes the panel, from wherever focus is. The search field keeps the key while it has text to
+  // clear, and a menu or dialog that is open has it first.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[role=dialog], [role=alertdialog], [role=menu]")) setLibrary(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+  return (
+    <div
+      data-library=""
+      data-shown={shown || undefined}
+      inert={!open}
+      className="fixed inset-y-0 left-0 flex bg-sidebar text-sidebar-foreground"
+      style={{
+        width: "var(--library-width)",
+        transform: "translateX(calc(-100% * (1 - var(--library))))",
+        visibility: shown ? "visible" : "hidden",
+      }}
+    >
+      <Rail />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div data-tauri-drag-region className="h-(--window-strip-height) shrink-0" />
+        {shown && <HistorySection onBrowse={onBrowse} />}
+      </div>
+    </div>
+  );
+}
+
+function Rail() {
+  const [cue, setCue] = useState<SpriteCue>(null);
+  const [clearing, setClearing] = useState<(typeof CLEAR_RANGES)[number] | null>(null);
+  const clear = async () => {
+    const range = clearing;
+    setClearing(null);
+    if (!range) return;
+    try {
+      await api.history.clear(range.since());
+      refreshLibrary();
+      toast.success("History cleared");
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+  };
+  return (
+    <nav aria-label="Library" className="relative grid w-27.5 shrink-0 grid-rows-[1fr_auto_1fr]">
+      <SidebarBrand />
+      <div className="flex flex-col gap-2 px-3.5">
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <button
+              type="button"
+              aria-current="page"
+              onClick={() => setCue((c) => ({ kind: "play", n: (c?.n ?? 0) + 1 }))}
+              // Zen's tab: the icon is an outline in the accent, filled a lighter tint of it while selected.
+              className="flex flex-col items-center gap-1 rounded-[10px] bg-sidebar-accent px-2 py-4 text-sm font-medium [--sprite-fill:color-mix(in_srgb,var(--brand),white_60%)] [--sprite-stroke:var(--brand)] dark:[--sprite-fill:color-mix(in_srgb,var(--brand),black_60%)]"
+            >
+              <Sprite svg={historySprite} size={28} cue={cue} />
+              History
+            </button>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>Clear History</ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                {CLEAR_RANGES.map((range, i) => (
+                  <Fragment key={range.label}>
+                    {i === CLEAR_RANGES.length - 1 && <ContextMenuSeparator />}
+                    <ContextMenuItem onSelect={() => setClearing(range)}>{range.label}</ContextMenuItem>
+                  </Fragment>
+                ))}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+          </ContextMenuContent>
+        </ContextMenu>
+      </div>
+      <div className="self-end px-3.5 pb-4">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label="Close Library" onClick={() => setLibrary(false)}>
+              <IconArrowLeft className="size-5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top">Close Library</TooltipContent>
+        </Tooltip>
+      </div>
+      <AlertDialog open={!!clearing} onOpenChange={(o) => !o && setClearing(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear history?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The pages you visited in this time frame will be forgotten. This can't be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void clear()}>Clear history</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </nav>
+  );
+}
+
+/** The history list: a search field, then every page by the day it was visited. */
+function HistorySection({ onBrowse }: { onBrowse: () => void }) {
+  const { refresh } = useLibrary();
+  const [query, setQuery] = useState("");
+  const [rows, setRows] = useState<HistoryVisit[]>([]);
+  const [state, setState] = useState<"loading" | "more" | "done">("loading");
+  const asked = useRef(0);
+  const search = useRef<HTMLInputElement>(null);
+
+  // Focus the search field once the panel has settled enough to take it.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => search.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  // The first page, again whenever the words change (a moment after typing) or history was cleared.
+  useEffect(() => {
+    const request = ++asked.current;
+    const timer = setTimeout(() => {
+      api.history.list(query.trim(), null, PAGE).then(
+        (page) => {
+          if (request !== asked.current) return;
+          setRows(page);
+          setState(page.length < PAGE ? "done" : "more");
+        },
+        (e) => {
+          if (request !== asked.current) return;
+          setState("done");
+          toast.error(errorText(e));
+        },
+      );
+    }, query ? 120 : 0);
+    return () => clearTimeout(timer);
+  }, [query, refresh]);
+
+  const loadMore = useCallback(() => {
+    const last = rows[rows.length - 1];
+    if (!last || state !== "more") return;
+    const request = asked.current;
+    setState("loading");
+    api.history.list(query.trim(), last.at, PAGE).then(
+      (page) => {
+        if (request !== asked.current) return;
+        setRows((all) => [...all, ...page]);
+        setState(page.length < PAGE ? "done" : "more");
+      },
+      () => request === asked.current && setState("done"),
+    );
+  }, [rows, state, query]);
+
+  // The next page loads as the end of the list comes into view.
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = end.current;
+    if (!el || state !== "more") return;
+    const observer = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && loadMore());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loadMore, state]);
+
+  const days = useMemo(() => {
+    const groups: { day: number; rows: HistoryVisit[] }[] = [];
+    for (const row of rows) {
+      const day = dayStart(row.at);
+      const last = groups[groups.length - 1];
+      if (last?.day === day) last.rows.push(row);
+      else groups.push({ day, rows: [row] });
+    }
+    return groups;
+  }, [rows]);
+
+  const open = (url: string) => {
+    setLibrary(false);
+    void openTab(url);
+    onBrowse();
+  };
+  const forget = (url: string) => {
+    const same = (a: string) => siteLabel(a) === siteLabel(url);
+    setRows((all) => all.filter((r) => !same(r.url)));
+    api.history.forget(url).catch((e) => {
+      toast.error(errorText(e));
+      refreshLibrary();
+    });
+  };
+
+  return (
+    <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
+      <div className="px-3.5 pt-4 pb-2">
+        <SearchField ref={search} value={query} onValueChange={setQuery} placeholder="Search History…" aria-label="Search History" />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
+        {state !== "loading" && rows.length === 0 ? (
+          <Empty className="flex-none px-3 py-8">
+            <EmptyHeader>
+              <EmptyDescription>{query.trim() ? "No history found" : "Pages you visit will show up here."}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <div className="relative isolate flex flex-col">
+            <SidebarHoverPill rows="[data-history-row]" className="rounded-xl bg-tint-hover dark:bg-accent/60 motion-reduce:transition-opacity!" />
+            {days.map((group) => (
+              <div key={group.day} className="flex flex-col gap-1">
+                <h3 className="px-2 pt-2.5 pb-1 text-xs font-semibold text-muted-foreground">{dayLabel(group.day)}</h3>
+                {group.rows.map((row) => (
+                  <Row key={`${row.url} ${row.at}`} row={row} onOpen={() => open(row.url)} onForget={() => forget(row.url)} />
+                ))}
+              </div>
+            ))}
+            <div ref={end} className="h-px" />
+            {state === "loading" && rows.length > 0 && (
+              <div className="flex justify-center py-3 text-muted-foreground"><Spinner /></div>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Row({ row, onOpen, onForget }: { row: HistoryVisit; onOpen: () => void; onForget: () => void }) {
+  return (
+    <div data-history-row="" className="group/row relative">
+      <button type="button" onClick={onOpen} className="flex w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2 text-left">
+        {localPng(row.icon) ? (
+          <img src={row.icon} alt="" draggable={false} className="size-4 shrink-0 rounded-[3px]" />
+        ) : (
+          <IconWorld className="size-4 shrink-0 text-muted-foreground" />
+        )}
+        <span className="flex min-w-0 flex-1 flex-col group-focus-within/row:pr-16 group-hover/row:pr-16">
+          <span className="truncate text-sm font-medium">{row.title || siteLabel(row.url)}</span>
+          <span className="truncate text-xs text-muted-foreground">
+            <span className="group-hover/row:hidden">{siteLabel(row.url)}</span>
+            <span className="hidden group-hover/row:inline">{dateAndTime.format(row.at)}</span>
+          </span>
+        </span>
+      </button>
+      <div className={cn("absolute top-1/2 right-1.5 flex -translate-y-1/2 gap-0.5", "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100")}>
+        <RowAction label="Remove from history" onClick={onForget}><IconTrash /></RowAction>
+        <RowAction label="Reopen page" onClick={onOpen}><IconArrowBackUp /></RowAction>
+      </div>
+    </div>
+  );
+}
+
+function RowAction({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-xs" aria-label={label} onClick={onClick}>{children}</Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}

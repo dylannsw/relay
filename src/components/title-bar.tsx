@@ -54,7 +54,7 @@ export function WindowStrip({ center, left, browsing = false }: {
       data-site-tint={tint ? "" : undefined}
       style={tint ?? undefined}
       className={cn(
-        "relative flex h-(--window-strip-height) shrink-0 items-center justify-between px-[11px] select-none",
+        "relative mr-[var(--library-shift,0px)] flex h-(--window-strip-height) shrink-0 items-center justify-between px-[11px] select-none",
         "shadow-[inset_0_-1px_0_var(--card-highlight),inset_0_-2px_0_var(--border)] dark:shadow-[inset_0_-1px_0_var(--border)]",
       )}
     >
@@ -63,7 +63,7 @@ export function WindowStrip({ center, left, browsing = false }: {
         {left}
       </div>
       {/* The search field, centred on the frame whatever the two ends measure. */}
-      {center && <div className="absolute top-1/2 left-1/2 w-[min(26rem,50%)] -translate-1/2">{center}</div>}
+      {center && <div className="absolute top-1/2 left-1/2 w-[min(44rem,70%)] -translate-1/2">{center}</div>}
       <WindowControls />
     </div>
   );

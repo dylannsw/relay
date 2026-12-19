@@ -74,6 +74,35 @@ export interface Config {
   displayName: string;
   /** Saved on its own with `saveCalendarConfig`. */
   calendar: CalendarConfig;
+  /** Saved on its own with `api.history.saveConfig`. */
+  history: HistoryConfig;
+}
+
+/** Settings > Browser > History. */
+export interface HistoryConfig {
+  /** Remember the pages you visit. */
+  remember: boolean;
+  /** Forget visits older than this many days (0 = keep them forever). */
+  keepDays: number;
+  /** Suggest visited pages while typing in the address bar. */
+  suggest: boolean;
+  /** Complete a site's address inside the bar as you type. */
+  autofill: boolean;
+}
+
+/** A visited page offered while typing in the command bar. */
+/** One row of the History panel: a page and when it was last visited on one day. */
+export interface HistoryVisit extends HistorySuggestion {
+  /** Milliseconds since 1970. */
+  at: number;
+}
+
+export interface HistorySuggestion {
+  url: string;
+  title: string;
+  host: string;
+  /** The site's icon, a PNG data URI. */
+  icon: string | null;
 }
 
 /** Calendar ids are Relay's: "{account id}:{Google calendar id}". */

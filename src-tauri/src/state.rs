@@ -41,6 +41,10 @@ impl AppState {
     pub fn init(app: &AppHandle) -> Result<Self> {
         let data_dir = app.path().app_data_dir().map_err(|e| msg(e.to_string()))?;
         let config_dir = app.path().app_config_dir().map_err(|e| msg(e.to_string()))?;
+        Self::init_in(data_dir, config_dir)
+    }
+
+    pub(crate) fn init_in(data_dir: PathBuf, config_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)?;
         std::fs::create_dir_all(&config_dir)?;
 
@@ -87,6 +91,7 @@ impl AppState {
             cfg.bookmarks = std::mem::take(&mut current.bookmarks);
             cfg.display_name = std::mem::take(&mut current.display_name);
             cfg.calendar = std::mem::take(&mut current.calendar);
+            cfg.history = current.history.clone();
             *current = cfg;
         })
     }
@@ -110,6 +115,10 @@ impl AppState {
 
     pub fn save_calendar_config(&self, calendar: CalendarConfig) -> Result<Config> {
         self.update_config(|cfg| cfg.calendar = calendar)
+    }
+
+    pub fn save_history_config(&self, history: crate::history::HistoryConfig) -> Result<Config> {
+        self.update_config(|cfg| cfg.history = history)
     }
 
     pub fn save_display_name(&self, name: String) -> Result<Config> {

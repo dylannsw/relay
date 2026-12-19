@@ -21,6 +21,7 @@ import {
   IconMoon,
   IconRefresh,
   IconSearch,
+  IconHistory,
   IconSettings,
   IconSmartHome,
   IconSparkles,
@@ -44,7 +45,7 @@ import type { Filter } from "@/components/mail-list";
 import { FOLDERS } from "@/folders";
 import { listDate, senderName } from "@/format";
 import { matchShortcut, type ShortcutId } from "@/shortcuts";
-import { errorText } from "@/api";
+import { api, errorText } from "@/api";
 import { addTask, lastTask, useTasks } from "@/tasks/store";
 import { sectionKey, splitStatus, type TaskStatus } from "@/tasks/tick";
 import { STATUSES, STATUS_META } from "@/tasks/status";
@@ -54,14 +55,17 @@ import { useBookmarks } from "@/bookmarks/store";
 import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
 import { pageLabel, toUrl } from "@/browser/address";
-import { BrowserFavicon } from "@/components/browser/favicon";
+import { useTitleOnly } from "@/browser/bar";
 import { barClosed, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront } from "@/browser/store";
+import { toggleLibrary } from "@/library/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
 import { ChatAvatar } from "@/components/chats/chat-avatar";
 import { requestOpenChat, useTelegram } from "@/telegram/store";
 import type { TgChat } from "@/telegram/types";
-import type { Account, MessageSummary } from "@/types";
+import type { Account, HistorySuggestion, MessageSummary } from "@/types";
+import { localPng } from "@/browser/favicon";
+import { siteLabel } from "@/browser/address";
 
 export type CommandBarMode = "search" | "task";
 
@@ -295,6 +299,20 @@ export function CommandBar(p: Props) {
   const { toggleSidebar } = useSidebar();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<MessageSummary[]>([]);
+  /** Pages from browsing history matching what's typed. */
+  const [visited, setVisited] = useState<HistorySuggestion[]>([]);
+  /** The most visited sites have been asked for (so an empty answer is an empty history, not still loading). */
+  const [topLoaded, setTopLoaded] = useState(false);
+  /** The highlighted row. Kept here so the most visited sites, which arrive after the bar opens, can take it from the first action. */
+  const [highlighted, setHighlighted] = useState("");
+  /**
+   * An address completed from history inside the field: what was typed, and the whole text with the
+   * completion (selected, so the next key replaces it and Backspace removes it).
+   */
+  const [fill, setFill] = useState<{ typed: string; full: string } | null>(null);
+  const fillSeq = useRef(0);
+  /** Text is being put in (typed or pasted), not taken out: only then does the field complete. */
+  const inserting = useRef(false);
   /** The web page in front, when the Browser page is showing one. */
   const page = usePageInFront(p.browsing);
   /** A web row was chosen: closing doesn't keep the text or go back from the new tab page. */
@@ -340,12 +358,16 @@ export function CommandBar(p: Props) {
     // Browser searches begin fresh (or restore a recently cancelled query), never with the current URL.
     const start = p.browsing ? keptTyped() : p.search;
     setQuery(mode === "search" ? start : "");
+    setFill(null);
+    setVisited([]);
     if (p.browsing) requestAnimationFrame(() => inputRef.current?.select());
     setChosen(undefined);
     setStatus(lastTask.status);
     setSwaps(0);
     setHeld([]);
   }, [p.open]);
+
+  useLayoutEffect(() => () => { fillSeq.current++; }, [p.open, mode, p.browsing]);
 
   /** Switching mode: the bar dips, swells a little, and settles. */
   const press = () => {
@@ -476,6 +498,70 @@ export function CommandBar(p: Props) {
     return () => clearTimeout(t);
   }, [q, commandsOnly, p.open, mode]);
 
+  // Pages from history matching what was typed (not the completion shown after it).
+  const typedText = fill && fill.full === query ? fill.typed : query;
+  const lookup = commandsOnly || mode === "task" ? "" : typedText.trim();
+  /** Nothing typed yet, in the Browser view: the sites visited most are listed instead. */
+  const idle = p.open && p.browsing && mode === "search" && !commandsOnly && !lookup;
+  const histSeq = useRef(0);
+  useEffect(() => {
+    if (!p.open || (!lookup && !idle)) {
+      setVisited([]);
+      setTopLoaded(false);
+      return;
+    }
+    const id = ++histSeq.current;
+    const t = setTimeout(() => {
+      (lookup ? api.history.suggest(lookup, p.browsing ? 6 : 3) : api.history.top(6)).then(
+        (found) => {
+          if (histSeq.current !== id) return;
+          setVisited(found);
+          setTopLoaded(!lookup);
+          if (!lookup && found.length) setHighlighted("hist-0");
+        },
+        () => histSeq.current === id && setVisited([]),
+      );
+    }, lookup ? 30 : 0);
+    return () => clearTimeout(t);
+  }, [lookup, idle, p.open, p.browsing]);
+
+  /** Types into the field, then finishes a site or page address from history after it (selected). */
+  const onType = (value: string) => {
+    const grew = inserting.current;
+    inserting.current = false;
+    const id = ++fillSeq.current;
+    const field = inputRef.current;
+    const canFill = p.browsing && grew && field && field.selectionStart === value.length &&
+      field.selectionEnd === value.length && !value.trimStart().startsWith(">");
+    // Keep a matching address in place while typing through its selected suffix.
+    // Clearing it for even one frame makes the centered input jump sideways.
+    if (canFill && fill && value.length > fill.typed.length && value.length < fill.full.length &&
+        fill.full.startsWith(value) && !/[?#]/.test(value)) {
+      setFill({ typed: value, full: fill.full });
+      return;
+    }
+    setQuery(value);
+    setFill(null);
+    if (!canFill) return;
+    void api.history.autofill(value).then(
+      (rest) => {
+        // A slower answer for text that has since changed is dropped.
+        if (!rest || id !== fillSeq.current || document.activeElement !== field ||
+            field.value !== value || field.selectionStart !== value.length || field.selectionEnd !== value.length) return;
+        setFill({ typed: value, full: value + rest });
+        setQuery(value + rest);
+      },
+      () => {},
+    );
+  };
+  useLayoutEffect(() => {
+    const field = inputRef.current;
+    if (!fill || !field) return;
+    // When the full value hasn't changed, React can leave the native edit in place until after layout.
+    if (field.value === fill.typed) field.value = fill.full;
+    if (field.value === fill.full) field.setSelectionRange(fill.typed.length, fill.full.length);
+  }, [fill]);
+
   const close = () => p.onOpenChange(false);
   const run = (fn: () => void) => () => {
     close();
@@ -503,6 +589,7 @@ export function CommandBar(p: Props) {
         .filter((t) => t.theme !== resolvedTheme)
         .map(({ theme, ...t }) => ({ ...t, keywords: "appearance mode", run: () => setTheme(theme) })),
       { id: "sidebar", label: "Toggle sidebar", keywords: "hide show", icon: <IconLayoutSidebar />, fixedKey: "alt+d", run: toggleSidebar },
+      { id: "history", label: "Open history", keywords: "library visited pages browsing recent sites", icon: <IconHistory />, shortcut: "history", run: () => toggleLibrary("history") },
       { id: "settings", label: "Open settings", keywords: "preferences accounts shortcuts hotkeys keyboard appearance", icon: <IconSettings />, shortcut: "settings", run: p.onSettings },
       { id: "add-bookmark", label: "Add bookmark", keywords: "save link page picture video bookmarks", icon: <IconBookmark />, run: () => openBookmarkDialog({ kind: "add" }) },
       {
@@ -574,6 +661,14 @@ export function CommandBar(p: Props) {
 
   // Modified shortcuts can close the bar or jump to task mode. Plain keys keep typing.
   const onKeyDown = (e: React.KeyboardEvent) => {
+    // Shift+Delete forgets the highlighted page, as in Zen.
+    const row = e.key === "Delete" && e.shiftKey ? /^hist-(\d+)$/.exec(highlighted) : null;
+    const page = row && visited[Number(row[1])];
+    if (page) {
+      e.preventDefault();
+      void api.history.forget(page.url).then(() => setVisited((v) => v.filter((h) => h !== page)));
+      return;
+    }
     const modified = e.ctrlKey || e.metaKey || e.altKey;
     const action = modified ? matchShortcut(e.nativeEvent, "list") : null;
     if (action === "commandBar" || (p.browsing && e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "l")) {
@@ -653,33 +748,53 @@ export function CommandBar(p: Props) {
   /**
    * The web row always opens a new tab. Browser views put it first; other views put it after mail search.
    */
+  const openWeb = (input: string) => {
+    wentWeb.current = true;
+    keepTyped("");
+    go(input);
+    if (!p.browsing) p.onNavigate({ kind: "browser" });
+  };
   const webUrl = q && !commandsOnly ? toUrl(q) : "";
   const isSearch = webUrl?.startsWith("https://www.google.com/search?");
   const webRow = webUrl && (
-    <CommandGroup heading="Web">
+    <CommandGroup value="web-actions">
       <CommandItem
         value="web"
-        onSelect={run(() => {
-          wentWeb.current = true;
-          keepTyped("");
-          go(q);
-          if (!p.browsing) p.onNavigate({ kind: "browser" });
-        })}
+        aria-label={isSearch ? `Search Google for ${q}` : `Open ${q}`}
+        onSelect={run(() => openWeb(q))}
         className={ROW}
       >
         <Tile>{isSearch ? <IconSearch /> : <IconWorld />}</Tile>
-        <span data-label className="truncate">
-          {isSearch ? <>Search Google for “<span className="font-medium">{q}</span>”</> : <>Open <span className="font-medium">{q}</span></>}
-        </span>
-        <span className="cb-muted shrink-0 text-sm">New tab</span>
-        <CommandShortcut className="tracking-normal">
-          <Kbd>Enter</Kbd>
-        </CommandShortcut>
+        <span data-label className="truncate font-medium">{q}</span>
       </CommandItem>
     </CommandGroup>
   );
 
+  /** Pages visited before, from history (Zen's address bar lists them above everything else). */
+  const historyGroup = idle && topLoaded && visited.length === 0 ? (
+    // Nothing visited yet: say what will fill this spot (not a row; it can't be chosen).
+    <CommandGroup heading="Most visited">
+      <div className="cb-muted flex h-11 items-center gap-3 px-3 text-sm">
+        <Tile><IconWorld /></Tile>
+        <span>Sites you visit will show up here.</span>
+      </div>
+    </CommandGroup>
+  ) : !commandsOnly && visited.length > 0 && (
+    <CommandGroup value="history" heading={lookup ? undefined : "Most visited"}>
+      {visited.map((h, i) => (
+        <CommandItem key={h.url} value={`hist-${i}`} onSelect={run(() => openWeb(h.url))} className={ROW}>
+          <span className="flex size-6 shrink-0 items-center justify-center">
+            {localPng(h.icon) ? <img src={h.icon} alt="" draggable={false} className="size-4 rounded-[3px]" /> : <IconWorld className="cb-muted size-4" />}
+          </span>
+          <span className="truncate">{h.title || siteLabel(h.url)}</span>
+          {h.title && <span className="cb-muted min-w-0 truncate text-sm">{siteLabel(h.url)}</span>}
+        </CommandItem>
+      ))}
+    </CommandGroup>
+  );
+
   const switching = useBrowserSelect(s => s.switching);
+  const titleOnly = useTitleOnly();
   const docked = page && (switching ? pageLabel("", "") : pageLabel(page.url, page.title));
 
   return (
@@ -694,18 +809,19 @@ export function CommandBar(p: Props) {
           className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none hover:border-border-strong focus-visible:border-field-focus"
         >
           {docked ? (
-            <>
-              <BrowserFavicon page={switching ? null : page} />
-              <span className="flex min-w-0 flex-1 items-center justify-center gap-1">
-                {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
-                <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-medium text-foreground">
-                  <bdi dir="ltr">{docked.host}</bdi>
-                </bdi>
-                {docked.title && <bdi className="min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
-              </span>
-              {/* Balances the icon, so the text sits in the middle of the whole bar. */}
-              <span aria-hidden className="size-4 shrink-0" />
-            </>
+            <span className="flex min-w-0 flex-1 items-center justify-center gap-1 px-12 text-xs font-semibold">
+              {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
+              {titleOnly && docked.title ? (
+                <bdi className="min-w-0 truncate text-foreground">{docked.title}</bdi>
+              ) : (
+                <>
+                  <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-semibold text-foreground">
+                    <bdi dir="ltr">{docked.host}</bdi>
+                  </bdi>
+                  {docked.title && <bdi className="min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
+                </>
+              )}
+            </span>
           ) : (
             <>
               <IconSearch className="size-4 shrink-0" />
@@ -822,6 +938,8 @@ export function CommandBar(p: Props) {
             shouldFilter={false}
             loop
             onKeyDown={onKeyDown}
+            value={highlighted}
+            onValueChange={setHighlighted}
             className="rounded-none! bg-transparent p-0"
           >
             {field(
@@ -829,7 +947,11 @@ export function CommandBar(p: Props) {
                 ref={inputRef}
                 autoFocus
                 value={query}
-                onValueChange={setQuery}
+                onValueChange={onType}
+                onInputCapture={(e) => {
+                  const event = e.nativeEvent as InputEvent;
+                  inserting.current = !event.isComposing && event.inputType.startsWith("insert");
+                }}
                 placeholder={placeholder}
                 className={INPUT}
               />,
@@ -848,7 +970,9 @@ export function CommandBar(p: Props) {
               {webUrl === null && (
                 <div className="px-3 py-2 text-sm">Enter a full web address or type ? followed by a space to search.</div>
               )}
-              {p.browsing && webRow}
+              {/* The web first, as in Zen: Google (or the address typed), then pages visited, then Relay's own. */}
+              {webRow}
+              {historyGroup}
 
               {q && !commandsOnly && p.canFilterMail && (
                 <CommandGroup heading="Search">
@@ -866,7 +990,6 @@ export function CommandBar(p: Props) {
                 </CommandGroup>
               )}
 
-              {!p.browsing && webRow}
 
               {!commandsOnly && isWebUrl(q) && (
                 <CommandGroup heading="Bookmark">

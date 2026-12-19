@@ -150,7 +150,9 @@ Native tabs, sidebar navigation, shared command and address bar, bookmarks, link
 - [x] Restore tab order and active selection after restart. Load the selected tab first and defer background pages until selected.
 - [x] Add the frosted tab menu with Reload, Unload, Duplicate and Close Tab.
 - [x] Add Unload Other Tabs (default Ctrl+Shift+X) with a Relay toast.
-- [ ] Add searchable history and a downloads list.
+- [x] Record history in Relay's database (`src-tauri/src/history.rs`: pages, visits, icons) with Settings > Browser > History (remember, keep for, suggest, autofill, clear), command bar suggestions above Actions and Zen-style address autofill. Shift+Delete forgets a suggestion.
+- [x] Add the Library, as Zen has it: a footer icon (Ctrl+H, or "Open history" in the command bar) opens a panel that slides over the sidebar on Zen's own spring and makes room beside it (`--library`, `src/library/store.ts`, `src/components/library/`). Its History section has search, day groups, forget and reopen on hover, and Clear History on the tab's right-click menu. The two sprite icons are Zen's (`src/assets/zen/`, MPL 2.0, adapted).
+- [ ] Library: the Filter panel (When, Sort by), a row's right-click menu (Forget Site Data), Ctrl-click to open in the background, and the Downloads section (the rail then has two tabs). Zen's Closed tabs source was left out.
 - [ ] Add find in page, zoom controls and per-site permission management.
 - [ ] Validate look-alike domain handling and full-screen warnings.
 - [ ] Offer registration as a Windows default-browser candidate.

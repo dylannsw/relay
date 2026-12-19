@@ -34,7 +34,7 @@ function TooltipContent({
   className,
   // Relay shows every tooltip below its trigger unless a caller asks otherwise.
   side = "bottom",
-  sideOffset = 0,
+  sideOffset = 5,
   children,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
@@ -51,7 +51,6 @@ function TooltipContent({
         {...props}
       >
         {children}
-        <TooltipPrimitive.Arrow className="fill-(--menu-bg)" />
       </TooltipPrimitive.Content>
     </TooltipPrimitive.Portal>
   )

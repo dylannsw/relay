@@ -42,6 +42,11 @@ import {
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/shortcut-kbd";
+import { Sprite, type SpriteCue } from "@/components/library/sprite";
+import { toggleLibrary, useLibrary } from "@/library/store";
+import librarySprite from "@/assets/zen/library-sprite.svg?raw";
 import { ColorDot } from "@/components/color-dot";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { FOLD, RowChevron } from "@/components/sidebar-row";
@@ -688,9 +693,51 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
   );
 }
 
-export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings, draftCounts, className }: Props) {
+/**
+ * The row at the foot of the sidebar: the Library (Zen's icon, which plays as the pointer reaches it and
+ * opens the panel that slides over the sidebar) and Settings.
+ */
+function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
+  const [cue, setCue] = useState<SpriteCue>(null);
+  const next = (kind: "in" | "out") => setCue((c) => ({ kind, n: (c?.n ?? 0) + 1 }));
   return (
-    <Sidebar variant="inset" className={className}>
+    <div className="flex items-center justify-between">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Library"
+            onClick={() => toggleLibrary("history")}
+            onPointerEnter={() => next("in")}
+            onPointerLeave={() => next("out")}
+            className="dark:[--sprite-glow:white]"
+          >
+            <Sprite svg={librarySprite} size={20} cue={cue} />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="start">
+          Library <ShortcutKbd id="history" />
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="Settings" onClick={onOpenSettings}>
+            <IconSettings className="size-5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="end">
+          Settings <ShortcutKbd id="settings" />
+        </TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
+
+export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings, draftCounts, className }: Props) {
+  const { shown } = useLibrary();
+  return (
+    <Sidebar inert={shown} variant="inset" className={className}>
       <SidebarBrand />
       {/* Pinned: the items below scroll under it, fading out at the edge like the model list. */}
       <SidebarGroup className={cn(GUTTER, "pb-0 shrink-0")}>
@@ -725,26 +772,17 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
         </div>
       </SidebarContent>
 
-      <SidebarFooter className={GUTTER}>
-        {/* The menus' engraved divider, edge to edge across the sidebar (out past the footer's 6px and the
-            sidebar's 8px). The footer's own gap puts Settings as far below it as the footer's padding below. */}
-        <div
-          aria-hidden
-          className="menu-divider -mx-3.5 shrink-0"
-        />
-        <SidebarMenu>
-          {view.kind === "code" && (
+      <SidebarFooter className="p-0">
+        {/* Extend the divider through the sidebar's 8px outer padding. */}
+        <div aria-hidden className="menu-divider -mx-2 shrink-0" />
+        {view.kind === "code" && (
+          <SidebarMenu className={GUTTER}>
             <SidebarMenuItem>
               <ArchivedMenu />
             </SidebarMenuItem>
-          )}
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={onOpenSettings}>
-              <IconSettings />
-              <span>Settings</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+          </SidebarMenu>
+        )}
+        <FooterButtons onOpenSettings={onOpenSettings} />
       </SidebarFooter>
     </Sidebar>
   );

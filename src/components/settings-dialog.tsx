@@ -111,9 +111,11 @@ import { ProviderIcon } from "@/agent/provider-icon";
 import { AgentConnections, useAgentConnections } from "@/components/code/agent-connections";
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
+import type { HistoryConfig } from "@/types";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
 import { clearSiteColors, TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
 import { clearBrowserSession } from "@/browser/session";
+import { setTitleOnly, useTitleOnly } from "@/browser/bar";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
@@ -1228,17 +1230,19 @@ function BrowserTab() {
   const target = useLinkTarget();
   const times = useSleepTimes();
   const tint = useTintMode();
+  const titleOnly = useTitleOnly();
   const [clearing, setClearing] = useState(false);
   const clear = async (permissionsOnly: boolean) => {
     setClearing(true);
     try {
       await api.browser.clear(permissionsOnly);
-      if (!permissionsOnly) { clearSiteColors(); clearBrowserSession(); }
+      if (!permissionsOnly) { clearSiteColors(); clearBrowserSession(); await api.history.clear(null); }
       toast.success(permissionsOnly ? "Browser permissions and settings reset" : "Browser data cleared");
     } catch (error) { toast.error(errorText(error)); }
     finally { setClearing(false); }
   };
   return (
+    <div className="flex flex-col gap-8">
     <div className="flex flex-col divide-y">
       <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
         <Select value={target} onValueChange={(v) => setLinkTarget(v as LinkTarget)}>
@@ -1249,6 +1253,9 @@ function BrowserTab() {
             ))}
           </SelectContent>
         </Select>
+      </SettingRow>
+      <SettingRow title="Show only the page title" description="The address bar shows the page's title instead of its domain and title. Pages without a title still show their domain.">
+        <Switch checked={titleOnly} onCheckedChange={setTitleOnly} aria-label="Show only the page title" />
       </SettingRow>
       <SettingRow title="Toolbar colour" description="Match the page colour. On page load skips scroll tracking and uses less power.">
         <Select value={tint} onValueChange={(v) => setTintMode(v as TintMode)}>
@@ -1288,6 +1295,92 @@ function BrowserTab() {
         </SettingRow>;
       })}
     </div>
+    <HistorySettings />
+    </div>
+  );
+}
+
+const KEEP_HISTORY: Record<number, string> = { 0: "Forever", 365: "1 year", 90: "90 days", 30: "30 days", 7: "7 days" };
+const HOUR = 3_600_000;
+const CLEAR_RANGES: Record<string, { label: string; since: () => number | null }> = {
+  hour: { label: "Last hour", since: () => Date.now() - HOUR },
+  day: { label: "Last 24 hours", since: () => Date.now() - 24 * HOUR },
+  week: { label: "Last 7 days", since: () => Date.now() - 7 * 24 * HOUR },
+  all: { label: "All time", since: () => null },
+};
+
+/** Browser > History: what Relay remembers, what the address bar does with it, and clearing it. */
+function HistorySettings() {
+  const [cfg, setCfg] = useState<HistoryConfig | null>(null);
+  const [count, setCount] = useState<number | null>(null);
+  const [range, setRange] = useState("hour");
+  const [clearing, setClearing] = useState(false);
+  const refresh = () => api.history.count().then(setCount, () => {});
+  useEffect(() => {
+    api.getConfig().then((c) => setCfg(c.history)).catch((e) => toast.error(errorText(e)));
+    void refresh();
+  }, []);
+  const save = (patch: Partial<HistoryConfig>) => {
+    if (!cfg) return;
+    const next = { ...cfg, ...patch };
+    setCfg(next);
+    api.history.saveConfig(next).then((c) => { setCfg(c.history); void refresh(); }, (e) => { setCfg(cfg); toast.error(errorText(e)); });
+  };
+  const clear = async () => {
+    setClearing(true);
+    try {
+      await api.history.clear(CLEAR_RANGES[range]!.since());
+      void refresh();
+      toast.success("History cleared");
+    } catch (e) { toast.error(errorText(e)); }
+    finally { setClearing(false); }
+  };
+  if (!cfg) return null;
+  return (
+    <section>
+      <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">History</h3>
+      <div className="flex flex-col divide-y">
+        <SettingRow title="Remember browsing history" description="Keep the pages you visit on this device, so the address bar can suggest them. Private to Relay: nothing is sent anywhere.">
+          <Switch checked={cfg.remember} onCheckedChange={(remember) => save({ remember })} aria-label="Remember browsing history" />
+        </SettingRow>
+        <SettingRow title="Keep history for" description="Older visits are forgotten when Relay starts and when you change this.">
+          <MinutesSelect label="Keep history for" value={cfg.keepDays} options={KEEP_HISTORY} onChange={(keepDays) => save({ keepDays })} />
+        </SettingRow>
+        <SettingRow title="Suggest visited pages" description="List pages you've visited above the actions when you type in the command bar. Shift+Delete forgets the highlighted one.">
+          <Switch checked={cfg.suggest} onCheckedChange={(suggest) => save({ suggest })} aria-label="Suggest visited pages" />
+        </SettingRow>
+        <SettingRow title="Autofill addresses" description="Finish a site's address inside the Browser's address bar as you type, like github.com/ after “git”.">
+          <Switch checked={cfg.autofill} onCheckedChange={(autofill) => save({ autofill })} aria-label="Autofill addresses" />
+        </SettingRow>
+        <SettingRow title="Clear history" description={count === null ? "Forget the pages you've visited." : `${count.toLocaleString()} ${count === 1 ? "page" : "pages"} remembered. Cookies and site data stay; clear those under Clear browsing data.`}>
+          <div className="flex items-center gap-2">
+            <Select value={range} onValueChange={setRange}>
+              <SelectTrigger aria-label="Time range"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {Object.entries(CLEAR_RANGES).map(([id, r]) => <SelectItem key={id} value={id}>{r.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button disabled={clearing || !count} size="sm" variant="outline">Clear</Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Clear history?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This forgets the pages you visited ({CLEAR_RANGES[range]!.label.toLowerCase()}), so they stop appearing in suggestions. It can't be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => void clear()}>Clear history</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+        </SettingRow>
+      </div>
+    </section>
   );
 }
 

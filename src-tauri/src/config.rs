@@ -4,6 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::bookmarks::BookmarksConfig;
+use crate::history::HistoryConfig;
 use crate::error::Result;
 
 /// User settings, stored as JSON in the app config dir
@@ -33,6 +34,9 @@ pub struct Config {
     /// Which calendars show, their colors, and where new events go. Saved on its own with
     /// `save_calendar_config`; `save_config` leaves it as it is.
     pub calendar: CalendarConfig,
+    /// Browsing history settings. Saved on its own with `save_history_config`; `save_config`
+    /// leaves it as it is.
+    pub history: HistoryConfig,
 }
 
 /// Calendar ids here are Relay's ("{account id}:{Google calendar id}").
@@ -88,6 +92,7 @@ impl Default for Config {
             bookmarks: BookmarksConfig::default(),
             display_name: String::new(),
             calendar: CalendarConfig::default(),
+            history: HistoryConfig::default(),
         }
     }
 }
@@ -118,6 +123,7 @@ impl Config {
         self.messages_per_account = self.messages_per_account.clamp(10, 500);
         self.tasks.vault_path = self.tasks.vault_path.trim().to_string();
         self.display_name = self.display_name.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.history = self.history.normalized();
         self.calendar.hidden.sort();
         self.calendar.hidden.dedup();
         // Drop anything that isn't a color rather than storing it.

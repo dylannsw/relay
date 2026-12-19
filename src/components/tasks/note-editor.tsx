@@ -37,7 +37,8 @@ const theme = EditorView.theme({
   ".cm-line": { padding: "0" },
   ".cm-placeholder": { color: "var(--muted-foreground)" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
-    backgroundColor: "color-mix(in srgb, var(--primary) 22%, transparent) !important",
+    backgroundColor: "var(--selection) !important",
+    color: "var(--selection-foreground) !important",
   },
   ".cm-cursor": { borderLeftColor: "var(--foreground)" },
 });

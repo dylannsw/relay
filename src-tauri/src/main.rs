@@ -20,6 +20,7 @@ mod frames;
 mod gcal;
 mod gmail;
 mod graph;
+mod history;
 mod http;
 mod ics;
 mod menu_layer;
@@ -95,6 +96,7 @@ fn main() {
             app.manage(agent);
             tasks::spawn_watcher(app.handle().clone(), state.clone());
             bookmarks::spawn_watcher(app.handle().clone(), state);
+            history::prune_on_start(app.handle());
             browser::spawn_sleeper(app.handle().clone());
             browser::spawn_scroll_watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
@@ -166,6 +168,14 @@ fn main() {
             commands::save_tasks_config,
             commands::save_obsidian_vault,
             commands::save_bookmarks_config,
+            history::history_suggest,
+            history::history_autofill,
+            history::history_list,
+            history::history_top,
+            history::history_forget,
+            history::history_clear,
+            history::history_count,
+            history::save_history_config,
             commands::bookmarks_load,
             commands::bookmarks_preview_oriko,
             commands::bookmarks_import_oriko,

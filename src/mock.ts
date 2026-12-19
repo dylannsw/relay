@@ -3,7 +3,7 @@
 // signing in to real accounts. The Tauri app never loads this data.
 
 import type {
-  Account, Attendee, SenderGroup, CalendarConfig, CalendarEvent, CalendarInfo, Config, EditScope, EventChanges, EventColors, NewEvent, Folder, ListQuery, MessageDetail,
+  Account, Attendee, SenderGroup, CalendarConfig, CalendarEvent, CalendarInfo, Config, EditScope, EventChanges, EventColors, HistorySuggestion, HistoryVisit, NewEvent, Folder, ListQuery, MessageDetail,
   OutgoingMessage, SavedDraft, SeriesInfo, TasksConfig,
 } from "./types";
 import { formatDate } from "./tasks/tick/date";
@@ -55,6 +55,66 @@ let config: Config = {
   displayName: "",
   calendar: { hidden: [], colors: {}, defaultCalendar: "" },
   bookmarks: mockBookmarkPrefs(),
+  history: { remember: true, keepDays: 0, suggest: true, autofill: true },
+};
+
+// ----- Browsing history: a few visited pages, ranked by a visit count (history.rs does this with frecency) -----
+
+/** A small PNG of a site's colour and first letter, standing in for its favicon. */
+const siteIcon = (color: string, letter: string) => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 32;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = color;
+  g.beginPath();
+  g.roundRect(2, 2, 28, 28, 7);
+  g.fill();
+  g.fillStyle = "#fff";
+  g.font = "bold 18px system-ui, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(letter, 16, 17);
+  return canvas.toDataURL("image/png");
+};
+/** `?history=empty` starts the preview with nothing visited, for the address bar's empty states. */
+const mockHistory: (HistorySuggestion & { visits: number })[] = new URLSearchParams(window.location.search).get("history") === "empty" ? [] : [
+  { url: "https://github.com/", title: "GitHub", host: "github.com", icon: siteIcon("#24292f", "G"), visits: 40 },
+  { url: "https://github.com/anthropics/claude-code", title: "anthropics/claude-code", host: "github.com", icon: siteIcon("#24292f", "G"), visits: 9 },
+  { url: "https://www.youtube.com/", title: "YouTube", host: "www.youtube.com", icon: siteIcon("#e5342b", "Y"), visits: 30 },
+  { url: "https://www.youtube.com/watch?v=jNQXAC9IVRw", title: "Me at the zoo", host: "www.youtube.com", icon: siteIcon("#e5342b", "Y"), visits: 3 },
+  { url: "https://news.ycombinator.com/", title: "Hacker News", host: "news.ycombinator.com", icon: siteIcon("#ff6600", "Y"), visits: 22 },
+  { url: "https://www.figma.com/files/recents-and-sharing", title: "Recents - Figma", host: "www.figma.com", icon: siteIcon("#a259ff", "F"), visits: 12 },
+  { url: "https://developer.mozilla.org/en-US/docs/Web/CSS", title: "CSS: Cascading Style Sheets | MDN", host: "developer.mozilla.org", icon: siteIcon("#1a73e8", "M"), visits: 7 },
+  { url: "https://docs.google.com/document/d/1/edit", title: "Trip plan - Google Docs", host: "docs.google.com", icon: siteIcon("#4285f4", "D"), visits: 5 },
+  { url: "https://www.gmail.com/", title: "Gmail", host: "www.gmail.com", icon: siteIcon("#d93025", "M"), visits: 18 },
+];
+/** When each sample page was visited: a few times each, spread over the last weeks (history.rs keeps the real ones). */
+const mockVisits = () => {
+  const now = Date.now();
+  return mockHistory.flatMap((h, i) =>
+    [i * 5 + 1, i * 9 + 26, i * 13 + 70, i * 31 + 200].slice(0, Math.min(4, h.visits)).map((hours) => ({ ...h, at: now - hours * 3_600_000 })),
+  );
+};
+const bareUrl = (u: string) => u.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "");
+const mockSuggest = (query: string, limit: number) => {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length || !config.history.suggest) return [];
+  return mockHistory
+    .filter((h) => words.every((w) => bareUrl(h.url).includes(w) || h.title.toLowerCase().includes(w)))
+    .sort((a, b) => Number(bareUrl(b.url).startsWith(words[0]!)) - Number(bareUrl(a.url).startsWith(words[0]!)) || b.visits - a.visits)
+    .slice(0, limit)
+    .map(({ visits: _, ...h }) => h);
+};
+const mockAutofill = (typed: string) => {
+  const t = typed.toLowerCase().replace(/^https?:\/\//, "");
+  if (!t || /\s/.test(t) || !config.history.autofill) return null;
+  const www = t.startsWith("www.");
+  if (!t.includes("/")) {
+    const best = [...mockHistory].sort((a, b) => b.visits - a.visits).map((h) => (www ? h.host : h.host.replace(/^www\./, ""))).find((h) => h.startsWith(t));
+    return best ? best.slice(t.length) + "/" : null;
+  }
+  const best = [...mockHistory].sort((a, b) => b.visits - a.visits).map((h) => bareUrl(h.url)).find((u) => u.startsWith(bareUrl(t)) && u.length > bareUrl(t).length);
+  return best ? best.slice(bareUrl(t).length) : null;
 };
 
 const loadedBookmarks = bookmarkFixture !== "empty";
@@ -522,7 +582,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "get_config":
       return delay(config) as Promise<T>;
     case "save_config":
-      config = { ...(args.config as Config), tasks: config.tasks, displayName: config.displayName, calendar: config.calendar, bookmarks: config.bookmarks };
+      config = { ...(args.config as Config), tasks: config.tasks, displayName: config.displayName, calendar: config.calendar, bookmarks: config.bookmarks, history: config.history };
       return delay(config) as Promise<T>;
     case "save_display_name":
       config = { ...config, displayName: (args.name as string).trim().replace(/\s+/g, " ") };
@@ -544,6 +604,48 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       } catch {
         // Mock preferences still apply for this session.
       }
+      return delay(config) as Promise<T>;
+    case "history_suggest":
+      return delay(mockSuggest(String(args.query), Number(args.limit)), 30) as Promise<T>;
+    case "history_top": {
+      if (!config.history.suggest) return delay([]) as Promise<T>;
+      const sites = new Map<string, HistorySuggestion & { visits: number }>();
+      for (const h of mockHistory) {
+        const key = h.host.replace(/^www\./, "");
+        const seen = sites.get(key);
+        if (!seen) sites.set(key, { ...h, visits: h.visits });
+        else {
+          seen.visits += h.visits;
+          if (new URL(h.url).pathname === "/") Object.assign(seen, { url: h.url, title: h.title, host: h.host });
+        }
+      }
+      return delay([...sites.values()].sort((a, b) => b.visits - a.visits).slice(0, Number(args.limit)).map(({ visits: _, ...h }) => h)) as Promise<T>;
+    }
+    case "history_autofill":
+      return delay(mockAutofill(String(args.typed)), 10) as Promise<T>;
+    case "history_list": {
+      const words = String(args.query).toLowerCase().split(/\s+/).filter(Boolean);
+      const before = args.beforeMs == null ? Infinity : Number(args.beforeMs);
+      const tz = Number(args.tzOffsetMs);
+      const day = (at: number) => Math.floor((at + tz) / 86_400_000);
+      const rows = new Map<string, HistoryVisit>();
+      for (const { visits: _, ...v } of mockVisits().sort((a, b) => b.at - a.at)) {
+        if (!words.every((w) => bareUrl(v.url).includes(w) || v.title.toLowerCase().includes(w))) continue;
+        const key = `${v.url} ${day(v.at)}`;
+        if (!rows.has(key)) rows.set(key, v);
+      }
+      return delay([...rows.values()].filter((v) => v.at < before).slice(0, Number(args.limit)), 40) as Promise<T>;
+    }
+    case "history_forget":
+      mockHistory.splice(0, mockHistory.length, ...mockHistory.filter((h) => bareUrl(h.url).replace(/\/$/, "") !== bareUrl(String(args.url)).replace(/\/$/, "")));
+      return delay(undefined) as Promise<T>;
+    case "history_clear":
+      if (args.sinceMs == null) mockHistory.length = 0;
+      return delay(undefined) as Promise<T>;
+    case "history_count":
+      return delay(mockHistory.length) as Promise<T>;
+    case "save_history_config":
+      config = { ...config, history: args.history as Config["history"] };
       return delay(config) as Promise<T>;
     case "bookmarks_load":
       return delay(mockBookmarkSnapshot()) as Promise<T>;

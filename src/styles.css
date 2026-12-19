@@ -16,6 +16,10 @@
 
 /* The one red for "down" and "now": Home's falling-delta badge and the calendar's current-time line. */
 :root {
+    /* Selected text, the same in every theme: the highlight from the personal Zen theme
+       (zzz-my-arc/selection.css). */
+    --selection: #83e0ff;
+    --selection-foreground: #0982d5;
     --signal-red: #f23c47;
     /* Star (starred mail, the Star button) and the selected Clean up icon. */
     --star: #f0ae22;
@@ -370,6 +374,11 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    }
+  /* Over any component's own (!important, as Zen does it, so a site-style rule can't win). */
+  ::selection {
+    background-color: var(--selection) !important;
+    color: var(--selection-foreground) !important;
     }
   body {
     @apply bg-background text-foreground;
@@ -1944,3 +1953,37 @@ html.menu-layer #root {
 /* In the menu layer the frost is native (there's nothing behind it in the layer's page to blur); the rim,
    corners and shadow are Relay's own (layer-frame.ts). */
 .menu-layer :is([data-tab-hover-card], [data-sonner-toast]) { backdrop-filter: none !important; }
+
+/* The Library (src/library/store.ts): `--library` is how far its panel has slid out, 0 to 1, written on every
+   frame of a spring. The panel is as wide as Zen's (418px) and the frame slides by the excess over
+   the sidebar. The sidebar, covered, scales to 96% and fades out over the first third, as Zen's toolbox does. */
+:root {
+  --library: 0;
+  --library-width: min(418px, 95vw);
+}
+/* Resolve rem/vw to CSS pixels once for both the native page and the frame. */
+@property --library-travel {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+/* The frame follows the Library in DOM order. Keep them on the same layer above the
+   sidebar so the frame's outer shadow ring paints over the panel's trailing edge. */
+[data-library],
+[data-library][data-shown] ~ [data-slot="sidebar-inset"] {
+  z-index: var(--z-sticky);
+}
+/* Keep the document viewport intact. Only the caption strip needs to fit the visible width. */
+[data-library][data-shown] ~ [data-slot="sidebar-inset"] {
+  --library-travel: var(--library-width);
+  --library-shift: calc(var(--library) * var(--library-travel));
+  translate: var(--library-shift) 0;
+}
+[data-slot="sidebar"][data-state="expanded"] ~ [data-library][data-shown] ~ [data-slot="sidebar-inset"] {
+  --library-travel: calc(var(--library-width) - var(--sidebar-width));
+}
+[data-slot="sidebar-container"] [data-slot="sidebar-inner"] {
+  --library-fade: min(1, calc(var(--library) * 3));
+  opacity: calc(1 - var(--library-fade));
+  scale: calc(1 - var(--library-fade) * 0.04);
+}

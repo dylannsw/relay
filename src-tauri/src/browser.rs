@@ -50,6 +50,8 @@ pub struct Bounds {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    #[serde(default)]
+    pub radius: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -246,11 +248,10 @@ pub async fn browser_close(app: AppHandle, id: u32) -> Result<()> {
     imp::run_wait(&app, move |_| imp::close(id)).await
 }
 
-/// Where the active tab shows, or `None` to hide it (the Browser page isn't open, or a menu or
-/// dialog is over it).
+/// Position samples can arrive out of order. Hides are serialized by the shell.
 #[tauri::command]
-pub async fn browser_layout(app: AppHandle, bounds: Option<Bounds>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::layout(bounds)).await
+pub async fn browser_layout(app: AppHandle, bounds: Option<Bounds>, sequence: Option<u64>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::layout(bounds, sequence)).await
 }
 
 /// Relay's own webview's launch arguments (tauri.conf.json's `additionalBrowserArgs`, wry's defaults plus
@@ -384,6 +385,7 @@ mod imp {
         /// The tab's own child window: raised above Relay's webview when it shows, since a
         /// controller made straight in the main window lands beneath Relay's interface.
         host: HWND,
+        shape: Option<(i32, i32, i32)>,
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
         visible: bool,
@@ -495,6 +497,7 @@ mod imp {
         focus: Option<u32>,
         protected: std::collections::HashSet<u32>,
         bounds: Option<Bounds>,
+        layout_sequence: u64,
         /// Something of Relay's is over the page: it sits beneath Relay's webview (`cover`).
         covered: bool,
         /// Unloaded tabs: their page is gone and only the address is kept, to load again on showing.
@@ -842,6 +845,7 @@ mod imp {
                         let queued = b.instances.get_mut(&id).and_then(|i| i.queued.take());
                         let tab = Tab {
                             host: hwnd,
+                            shape: None,
                             controller,
                             webview: webview.clone(),
                             visible: false,
@@ -936,7 +940,19 @@ mod imp {
             }
         };
         let on = changed(app);
-        webview.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |w, _| Ok(on(w)))), &mut token)?;
+        let handle_title = app.clone();
+        webview.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |w, _| {
+                // The title usually arrives after the page has loaded: keep it with the history entry.
+                if let Some(w) = &w {
+                    if with(|b| b.current(id, generation)) {
+                        crate::history::title_changed(&handle_title, read(|s| w.Source(s)), read(|s| w.DocumentTitle(s)));
+                    }
+                }
+                Ok(on(w))
+            })),
+            &mut token,
+        )?;
         let on = changed(app);
         webview.add_SourceChanged(
             &SourceChangedEventHandler::create(Box::new(move |w, _| {
@@ -988,6 +1004,11 @@ mod imp {
                         i.complete(nav);
                     }
                 });
+                let mut ok = BOOL::default();
+                let _ = args.IsSuccess(&mut ok);
+                if let (true, Some(webview)) = (ok.as_bool(), &w) {
+                    crate::history::page_loaded(&handle_favicon, read(|s| webview.Source(s)), read(|s| webview.DocumentTitle(s)));
+                }
                 // A navigation can keep the previous favicon URI without a
                 // FaviconChanged event (e.g. two pages of the same site).
                 if let Some(webview) = &w {
@@ -1110,7 +1131,7 @@ mod imp {
                 }
                 args.SetHandled(true)?;
                 // Shortcuts that type into Relay take the keyboard back from the page.
-                if matches!(action, "newTab" | "address" | "commandBar" | "addTask") {
+                if matches!(action, "newTab" | "address" | "commandBar" | "addTask" | "history") {
                     focus_relay(&handle);
                 }
                 let _ = handle.emit("browser-key", action);
@@ -1447,6 +1468,7 @@ mod imp {
             (k, false) if k == b'K' as u32 => "commandBar",
             (k, true) if k == b'K' as u32 => "addTask",
             (k, false) if k == b'D' as u32 => "bookmark",
+            (k, false) if k == b'H' as u32 => "history",
             _ => return None,
         })
     }
@@ -1615,6 +1637,9 @@ mod imp {
         });
         if updated {
             if let Some((_, w)) = tab_parts(id) { report(app, id, &w); }
+            // The site's icon goes to history too, so the address bar can show it beside suggestions.
+            let kept = with(|b| b.instances.get(&id).map(|i| (i.url.clone(), i.icon_native.as_ref().or(i.icon.as_ref()).map(|icon| icon.data.clone()))));
+            if let Some((url, Some(data))) = kept { crate::history::icon_seen(app, url, data); }
         }
     }
 
@@ -1854,7 +1879,38 @@ mod imp {
         Ok(())
     }
 
-    pub fn layout(bounds: Option<Bounds>) -> Result<()> {
+    pub fn layout(bounds: Option<Bounds>, sequence: Option<u64>) -> Result<()> {
+        if let Some(sequence) = sequence {
+            let stale = with(|b| {
+                if sequence <= b.layout_sequence {
+                    return true;
+                }
+                b.layout_sequence = sequence;
+                false
+            });
+            if stale {
+                return Ok(());
+            }
+        }
+        // A translation leaves the viewport, clipping region, stacking and tab state intact.
+        if let Some(r) = bounds {
+            let host = with(|b| {
+                let old = b.bounds?;
+                let tab = b.tabs.get(&b.active?)?;
+                if !tab.visible || b.focus.is_some() || (old.width, old.height, old.radius) != (r.width, r.height, r.radius) {
+                    return None;
+                }
+                b.bounds = Some(r);
+                Some(tab.host)
+            });
+            if let Some(host) = host {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+                // SAFETY: the visible tab owns this host on the current UI thread.
+                if unsafe { SetWindowPos(host.0 as _, std::ptr::null_mut(), r.x, r.y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) } != 0 {
+                    return Ok(());
+                }
+            }
+        }
         if bounds.is_none() {
             super::policy::cancel(None);
             cancel_menu(None);
@@ -1893,6 +1949,25 @@ mod imp {
         }
     }
 
+    // The host is a sibling of Relay's webview, outside the CSS clip. Extend the rounded
+    // region above the host so the seam against the caption strip stays square.
+    fn clip_host(host: HWND, r: Bounds) {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+        let radius = r.radius.max(0).min(r.width / 2).min(r.height);
+        // SAFETY: main thread, live child HWND. Windows owns the region on success.
+        unsafe {
+            if radius <= 0 {
+                SetWindowRgn(host.0 as _, std::ptr::null_mut(), 1);
+                return;
+            }
+            let diameter = radius * 2;
+            let region = CreateRoundRectRgn(0, -radius, r.width + 1, r.height + 1, diameter, diameter);
+            if !region.is_null() && SetWindowRgn(host.0 as _, region, 1) == 0 {
+                DeleteObject(region);
+            }
+        }
+    }
+
     /// Shows the active tab where the interface asked and hides the rest.
     fn apply() {
         let (bounds, covered, changes) = with(|b| {
@@ -1906,6 +1981,10 @@ mod imp {
                     let show = bounds.is_some() && active == Some(*id);
                     let foreground = active == Some(*id);
                     let changed = show != tab.visible;
+                    let reshape = show && bounds.is_some_and(|r| {
+                        let shape = (r.width, r.height, r.radius);
+                        tab.shape.replace(shape) != Some(shape)
+                    });
                     let to_front = foreground != tab.foreground;
                     tab.visible = show;
                     tab.foreground = foreground;
@@ -1918,7 +1997,7 @@ mod imp {
                         tab.hidden_since = Some(Instant::now());
                     }
                     (changed || show || to_front)
-                        .then(|| (tab.host, tab.controller.clone(), tab.webview.clone(), show, changed, to_front.then_some(foreground)))
+                        .then(|| (tab.host, tab.controller.clone(), tab.webview.clone(), show, changed, reshape, to_front.then_some(foreground)))
                 })
                 .collect();
             super::TAB_SHOWN.store(!covered && b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
@@ -1927,7 +2006,7 @@ mod imp {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
         };
-        for (host, controller, webview, show, changed, to_front) in changes {
+        for (host, controller, webview, show, changed, reshape, to_front) in changes {
             // SAFETY: main thread.
             unsafe {
                 if let (true, Some(r)) = (show, bounds) {
@@ -1935,7 +2014,10 @@ mod imp {
                     // beneath instead, still shown and rendering, so raising it again is instant.
                     let place = if covered { HWND_BOTTOM } else { HWND_TOP };
                     SetWindowPos(host.0 as _, place, r.x, r.y, r.width, r.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    let _ = controller.SetBounds(RECT { left: 0, top: 0, right: r.width, bottom: r.height });
+                    if reshape {
+                        clip_host(host, r);
+                        let _ = controller.SetBounds(RECT { left: 0, top: 0, right: r.width, bottom: r.height });
+                    }
                 }
                 if changed {
                     let _ = controller.SetIsVisible(show);
@@ -2360,6 +2442,9 @@ mod imp {
             ctx.config_mut().app.windows.clear();
             ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
             let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
+            // Navigation callbacks record history, even in this isolated WebView2 fixture.
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config")).unwrap();
+            app.manage(std::sync::Arc::new(state));
             let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
                 .visible(false)
                 .focused(false)
@@ -2377,7 +2462,7 @@ mod imp {
             };
             create_env_in(&handle, dir.path().join("browser")).unwrap();
             pump(&mut app, &|| with(|b| b.env.is_some()));
-            layout(Some(Bounds { x: 0, y: 0, width: 800, height: 600 })).unwrap();
+            layout(Some(Bounds { x: 0, y: 0, width: 800, height: 600, radius: 10 }), None).unwrap();
             let start = Instant::now();
             for id in 1..=11 {
                 create_tab(&handle, id, "about:blank".into(), None).unwrap();
@@ -2389,6 +2474,37 @@ mod imp {
             activate(&handle, 1, false).unwrap();
             pump(&mut app, &|| with(|b| b.tabs.len() == 10));
             println!("Ten Relay controllers ready after {:?}", start.elapsed());
+            // A Library slide moves the host without resizing its viewport or losing its clip.
+            for (sequence, x) in [(2, 256), (4, 418), (6, 0)] {
+                let bounds = Bounds { x, y: 0, width: 800, height: 600, radius: 10 };
+                layout(Some(bounds), Some(sequence)).unwrap();
+                layout(Some(Bounds { x: 99, ..bounds }), Some(sequence - 1)).unwrap();
+                assert_eq!(with(|b| b.bounds.unwrap().x), x);
+                let (host, controller) = with(|b| (b.tabs[&1].host, b.tabs[&1].controller.clone()));
+                use windows_sys::Win32::{
+                    Foundation::POINT,
+                    Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion},
+                    UI::WindowsAndMessaging::GetParent,
+                };
+                unsafe {
+                    let mut parent_origin = POINT { x: 0, y: 0 };
+                    let mut host_origin = parent_origin;
+                    assert_ne!(ClientToScreen(GetParent(host.0 as _), &mut parent_origin), 0);
+                    assert_ne!(ClientToScreen(host.0 as _, &mut host_origin), 0);
+                    assert_eq!(host_origin.x - parent_origin.x, x);
+                    let mut rect = RECT::default();
+                    controller.Bounds(&mut rect).unwrap();
+                    assert_eq!((rect.right, rect.bottom), (800, 600));
+                    let region = CreateRectRgn(0, 0, 0, 0);
+                    assert_ne!(GetWindowRgn(host.0 as _, region), 0);
+                    for edge in [0, 799] {
+                        assert_ne!(PtInRegion(region, edge, 0), 0);
+                        assert_eq!(PtInRegion(region, edge, 599), 0);
+                    }
+                    assert_ne!(PtInRegion(region, 400, 599), 0);
+                    DeleteObject(region);
+                }
+            }
             with(|b| {
                 assert_eq!(b.active, Some(1));
                 assert!(!b.tabs.contains_key(&2));
@@ -2654,7 +2770,7 @@ mod imp {
     pub fn close(_: u32) -> Result<()> {
         Ok(())
     }
-    pub fn layout(_: Option<Bounds>) -> Result<()> {
+    pub fn layout(_: Option<Bounds>, _: Option<u64>) -> Result<()> {
         Ok(())
     }
     pub fn moved() -> Result<()> {

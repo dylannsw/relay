@@ -18,6 +18,9 @@ import type {
   NewEvent,
   Place,
   Config,
+  HistoryConfig,
+  HistorySuggestion,
+  HistoryVisit,
   FileInfo,
   Folder,
   SavedDraft,
@@ -77,7 +80,7 @@ export interface BrowserMenu {
 }
 
 /** A Relay shortcut pressed while a page had focus. */
-export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs";
+export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs" | "history";
 
 /** True inside the Tauri window; false when the UI runs in a plain browser (`npm run dev`). */
 export const isTauri = "__TAURI_INTERNALS__" in window;
@@ -259,11 +262,12 @@ export const api = {
     command: (id: number, action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_command", { id, action }),
     activate: (id: number, focus: boolean) => invoke<void>("browser_activate", { id, focus }),
     close: (id: number) => invoke<void>("browser_close", { id }),
-    /** Physical pixels of the window's client area, or null to hide the tab. */
     /** The most common colour along the top of a tab's visible page, or null. */
     topColor: (id: number) =>
       invoke<{ rgb: [number, number, number]; share: number } | null>("browser_top_color", { id }),
-    layout: (bounds: { x: number; y: number; width: number; height: number } | null) => invoke<void>("browser_layout", { bounds }),
+    /** Physical pixels of the window's client area, or null to hide the tab. */
+    layout: (bounds: { x: number; y: number; width: number; height: number; radius: number } | null, sequence?: number) =>
+      invoke<void>("browser_layout", { bounds, sequence }),
     onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
     onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
@@ -286,6 +290,24 @@ export const api = {
     watchScroll: (enabled: boolean) => invoke<void>("browser_watch_scroll", { enabled }),
     /** A visible page has moved. */
     onScrolled: (cb: (id: number) => void) => listen<number>("browser-scrolled", (e) => cb(e.payload)),
+  },
+
+  /** Browsing history, kept by Relay (src-tauri/src/history.rs): suggestions and autofill for the address bar. */
+  history: {
+    /** Pages matching every word typed, best first. Empty when suggestions are turned off. */
+    suggest: (query: string, limit: number) => call<HistorySuggestion[]>("history_suggest", { query, limit }),
+    /** The sites visited most, one page each: what the address bar lists before anything is typed. */
+    top: (limit: number) => call<HistorySuggestion[]>("history_top", { limit }),
+    /** What to add after `typed` to finish a site or page address from history, or null. */
+    autofill: (typed: string) => call<string | null>("history_autofill", { typed }),
+    /** A page of the History panel, newest first, a page once a day; `before` is the last row's `at`. */
+    list: (query: string, before: number | null, limit: number) =>
+      call<HistoryVisit[]>("history_list", { query, beforeMs: before, tzOffsetMs: -new Date().getTimezoneOffset() * 60_000, limit }),
+    forget: (url: string) => call<void>("history_forget", { url }),
+    /** Forgets history from this time (milliseconds since 1970) on; null clears all of it. */
+    clear: (sinceMs: number | null) => call<void>("history_clear", { sinceMs }),
+    count: () => call<number>("history_count"),
+    saveConfig: (history: HistoryConfig) => call<Config>("save_history_config", { history }),
   },
 
   openExternal: (url: string) =>

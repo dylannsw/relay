@@ -7,6 +7,8 @@ import { addressList, dedupeAddresses, prefixSubject } from "@/format";
 import { folderLabel } from "@/folders";
 import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } from "@/shortcuts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { LibraryPanel } from "@/components/library/library-panel";
+import { toggleLibrary } from "@/library/store";
 import { WindowStrip } from "@/components/title-bar";
 import { AppSidebar, isPageView, stepSidebarView, type View } from "@/components/app-sidebar";
 import { stepCodeSession } from "@/components/code/code-sidebar";
@@ -24,7 +26,7 @@ import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
-import { browserState, closeTab, focusAddress, newTab, unloadOtherTabs, step as stepBrowserTab, useBrowserSelect } from "@/browser/store";
+import { browserState, closeTab, focusAddress, newTab, unloadOtherTabs, activate as activateBrowserTab, useBrowserSelect } from "@/browser/store";
 import { BrowserNav } from "@/components/browser/browser-nav";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -57,7 +59,7 @@ const windowCorners = () => {
   return Array<number>(4).fill(full ? 0 : WINDOW_RADIUS);
 };
 
-const APP_WIDE = new Set<ShortcutId>(["commandBar", "addTask", "goAll", "compose", "sync", "settings"]);
+const APP_WIDE = new Set<ShortcutId>(["commandBar", "addTask", "goAll", "compose", "sync", "settings", "history"]);
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -685,6 +687,33 @@ export default function App() {
   /** The glow that sweeps the whole window when the command bar adds a task. */
   const windowHalo = useRef<ShockwaveHandle>(null);
 
+  /**
+   * One step round the sidebar, tabs included: Relay's screens, then each tab in order (New Tab's page
+   * counts as just before the first), then back to the top. Entering the tabs from a screen lands on the
+   * first (or, going back, the last) rather than the tab you were last on.
+   */
+  const cycle = (by: 1 | -1) => {
+    if (view.kind === "code") {
+      stepCodeSession(by);
+      return;
+    }
+    const b = browserState();
+    if (view.kind === "browser") {
+      const at = b.drafting ? -1 : b.tabs.findIndex((t) => t.id === b.activeId);
+      const next = b.tabs[at + by];
+      if (next && (at >= 0 || by === 1)) {
+        activateBrowserTab(next.id, true);
+        return;
+      }
+    }
+    const next = stepSidebarView(accounts, view, by);
+    if (next.kind === "browser" && view.kind !== "browser" && b.tabs.length) {
+      activateBrowserTab(b.tabs[by === 1 ? 0 : b.tabs.length - 1].id, true);
+    }
+    setView(next);
+    clearSelection();
+  };
+
   const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandler.current = (e: KeyboardEvent) => {
     // A key replayed from a web page (browser store) may come from window, which isn't an element.
@@ -695,17 +724,7 @@ export default function App() {
     // In Code the sidebar lists sessions, so it steps through those instead.
     if (e.key === "Tab" && e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
-      if (view.kind === "code") {
-        stepCodeSession(e.shiftKey ? -1 : 1);
-        return;
-      }
-      // In Browser it steps through the tabs, as in any browser.
-      if (view.kind === "browser") {
-        stepBrowserTab(e.shiftKey ? -1 : 1);
-        return;
-      }
-      setView(stepSidebarView(accounts, view, e.shiftKey ? -1 : 1));
-      clearSelection();
+      cycle(e.shiftKey ? -1 : 1);
       return;
     }
     // Browser keys from Relay's own interface (a page with focus sends them from Rust instead):
@@ -736,12 +755,7 @@ export default function App() {
       !t.closest("input, textarea, select, [contenteditable]")
     ) {
       e.preventDefault();
-      if (view.kind === "code") {
-        stepCodeSession(-1);
-        return;
-      }
-      setView(stepSidebarView(accounts, view, -1));
-      clearSelection();
+      cycle(-1);
       return;
     }
     const action = matchShortcut(e, readerOpen ? "reader" : "list");
@@ -758,9 +772,10 @@ export default function App() {
       if (bySenders && !pageView && e.key === "Escape" && checkedGroups.size) setCheckedGroups(new Set());
       return;
     }
-    // While typing, opening the command bar requires a modifier. Plain keys and text field shortcuts still work.
+    // History focuses its search field on open. Keep the toggle available there without stealing plain text.
+    const historyToggle = action === "history" && t.closest("[data-library] input");
     const typing = !!t.closest("input, textarea, select, [contenteditable], [role=menu], [role=listbox]");
-    if (typing && !((action === "commandBar" || action === "addTask") && (e.ctrlKey || e.metaKey || e.altKey))) return;
+    if (typing && !((action === "commandBar" || action === "addTask" || historyToggle) && (e.ctrlKey || e.metaKey || e.altKey))) return;
 
     // Escape is built in: in the list it clears the selection, then the highlight.
     // (The email card closes itself on Escape.)
@@ -818,6 +833,7 @@ export default function App() {
       settings: () => openSettings(),
       copyTasks: () => {},
       unloadOtherTabs: () => {},
+      history: () => { if (!e.repeat) toggleLibrary("history"); },
     };
     e.preventDefault();
     handlers[action]();
@@ -912,6 +928,7 @@ export default function App() {
           onOpenSettings={() => openSettings()}
           draftCounts={draftCounts}
         />
+        <LibraryPanel onBrowse={() => { setView({ kind: "browser" }); clearSelection(); }} />
         <SidebarInset
           className={cn(
             "frame min-w-0 overflow-hidden",
