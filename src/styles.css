@@ -927,11 +927,11 @@
   --menu-shadow: 0 0 0 1px rgb(0 0 0 / 45%), 0 12px 32px rgb(0 0 0 / 45%);
 }
 /* A page's right-click menu (browser-menu.tsx), in the menu layer: a transparent window of its own above the
-   live page (menu_layer.rs, menu.html). Its frost is the compositor's live blur, in a window beneath cut to the
-   menu's shape, so no backdrop-filter here (there's nothing behind it in this page to blur), and no entrance
-   animation: the blur is the menu's full shape from its first frame. Keep the border inside the hit box. */
+   live page (menu_layer.rs, menu.html). Its rim, corners and shadow are Relay's own (the layer shows the
+   shadow's reach round each menu, browser_menu_reveal). Its frost is the compositor's live blur, in a window
+   beneath cut to the menu's box, so no backdrop-filter here (there's nothing behind it in this page to blur),
+   and no entrance animation: the blur is the menu's full shape from its first frame. */
 [data-page-menu] {
-  box-shadow: inset 0 0 0 1px var(--border) !important;
   animation: none !important;
   backdrop-filter: none !important;
 }
@@ -1912,9 +1912,10 @@ html.menu-layer #root {
   background-color: var(--tab-selected-fill);
 }
 [data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
-.browser-tab-unloaded > :is(img, svg, span) { transition: opacity 200ms var(--ease-out-soft); }
-.browser-tab-unloaded > :is(img, svg) { opacity: .5; }
-.browser-tab-unloaded > span { opacity: .6; }
+/* Unloaded: a grey, faded icon and a dimmer label, clearly apart from loaded tabs. */
+.browser-tab-unloaded > :is(img, svg, span) { transition: opacity 200ms var(--ease-out-soft), filter 200ms var(--ease-out-soft); }
+.browser-tab-unloaded > :is(img, svg) { opacity: .25; filter: grayscale(1); }
+.browser-tab-unloaded > span { opacity: .32; }
 [data-browser-tab] .browser-tab-close {
   opacity: 0;
   pointer-events: none;
@@ -1940,4 +1941,6 @@ html.menu-layer #root {
   [data-browser-tab] .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
 }
 /* The native card's frost is supplied by the compositor, just like the page menu. */
-.menu-layer [data-tab-hover-card] { backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--border); }
+/* In the menu layer the frost is native (there's nothing behind it in the layer's page to blur); the rim,
+   corners and shadow are Relay's own (layer-frame.ts). */
+.menu-layer :is([data-tab-hover-card], [data-sonner-toast]) { backdrop-filter: none !important; }

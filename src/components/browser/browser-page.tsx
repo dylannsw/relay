@@ -7,7 +7,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { command, coverPage, decide, layoutPage, useBrowserSelect, usePageInFront } from "@/browser/store";
+import { activateRestored, command, coverPage, decide, layoutPage, useBrowserSelect, usePageInFront } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
@@ -34,6 +34,7 @@ function useOverlay(): boolean {
 export function BrowserPage() {
   const active = usePageInFront();
   const activeId = active?.id;
+  useEffect(() => { if (activeId) activateRestored(); }, [activeId]);
   const prompt = useBrowserSelect(s => s.prompt);
   const overlay = useOverlay();
   const tint = useTintMode();

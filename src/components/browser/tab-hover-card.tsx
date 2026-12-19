@@ -88,7 +88,7 @@ export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement |
       if (sameRow && settled && publishedX !== null && Math.abs(x - publishedX) < 0.1) return;
       publishedX = x;
       publish({ id: tab.id, title: tabTitle(tab), url: tab.url, keepLoaded: !!tab.keepLoaded, failed: !!tab.failed,
-        x, center: r.top + r.height / 2, width, dpr: window.devicePixelRatio });
+        x, edge, center: r.top + r.height / 2, width, dpr: window.devicePixelRatio });
     };
     const scaleSettled = (e: TransitionEvent) => {
       if (row && e.target === row && e.propertyName === "scale" && row.matches(":hover")) show(row, true);

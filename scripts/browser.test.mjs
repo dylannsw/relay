@@ -2,6 +2,26 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { toUrl, pageLabel } from "../src/browser/address.ts";
 import { faviconSources } from "../src/browser/favicon.ts";
+import { encodeSession, decodeSession } from "../src/browser/session.ts";
+
+test("sessions preserve duplicates, selection, queries and fragments", () => {
+  const tabs = [
+    { url: "https://example.org/a?q=1#x", title: "A" },
+    { url: "https://example.org/b", title: "B" },
+    { url: "https://example.org/a?q=1#x", title: "A again" },
+  ];
+  assert.deepEqual(decodeSession(encodeSession(tabs, 1)), { version: 1, tabs, activeIndex: 1 });
+});
+
+test("sessions filter invalid URLs before computing selection and reject malformed storage", () => {
+  const raw = JSON.stringify({ version: 1, activeIndex: 2, tabs: [
+    { url: "about:blank", title: "" }, { url: "https://user:pass@example.org/", title: "bad" },
+    { url: "https://example.org/", title: "valid" },
+  ] });
+  assert.deepEqual(decodeSession(raw), { version: 1, activeIndex: 0, tabs: [{ url: "https://example.org/", title: "valid" }] });
+  for (const value of [null, "{", "{}", '{"version":2,"tabs":[]}']) assert.equal(decodeSession(value), null);
+  assert.equal(encodeSession([], 0), null);
+});
 
 test("favicon candidates are local PNGs and use native and high-density frames", () => {
   const hi = "data:image/png;base64,YWJj";
@@ -61,6 +81,7 @@ test("command bar opens new tabs without navigating the active tab", async () =>
     if (context.parentURL === storeUrl) {
       if (specifier === "@/api") return { url: apiModule, shortCircuit: true };
       if (specifier === "./address") return nextResolve("./address.ts", context);
+      if (specifier === "./session") return nextResolve("./session.ts", context);
     }
     return nextResolve(specifier, context);
   } });
@@ -80,6 +101,98 @@ test("command bar opens new tabs without navigating the active tab", async () =>
   } finally {
     hooks.deregister();
     delete globalThis.__relayTestBrowserApi;
+    if (oldStorage) Object.defineProperty(globalThis, "localStorage", oldStorage);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("restore, tab menu rows and final close go through the real store", async () => {
+  const { registerHooks } = await import("node:module");
+  const calls = [];
+  let nextId = 0;
+  const noop = async () => () => {};
+  const mockedApi = { browser: {
+    open: async url => { calls.push(["open", url]); return ++nextId; },
+    activate: async (id, focus) => { calls.push(["activate", id, focus]); },
+    close: async id => { calls.push(["close", id]); },
+    command: async (id, action) => { calls.push(["command", id, action]); },
+    unload: async ids => { calls.push(["unload", ids]); return ids; },
+    layout: async () => {}, setSleep: async () => {},
+    onTab: noop, onUnloaded: noop, onOpened: noop, onClosed: noop, onKey: noop,
+  }, getConfig: async () => ({}) };
+  const storage = new Map([["relay.browser.session.v1", JSON.stringify({ version: 1, activeIndex: 2, tabs: [
+    { url: "javascript:alert(1)", title: "dropped" },
+    { url: "https://a.example/", title: "A" }, { url: "https://b.example/?q=1#x", title: "B" }, { url: "https://a.example/", title: "A again" },
+  ] })]]);
+  const toasts = [];
+  globalThis.__relayTestRestoreApi = mockedApi;
+  globalThis.__relayTestToasts = toasts;
+  const oldStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k),
+  } });
+  globalThis.window = { __TAURI_INTERNALS__: {}, devicePixelRatio: 1 };
+  const apiModule = "data:text/javascript," + encodeURIComponent("export const api = globalThis.__relayTestRestoreApi; export const errorText = String;");
+  const eventModule = "data:text/javascript," + encodeURIComponent("export const listen = async () => () => {};");
+  const sonnerModule = "data:text/javascript," + encodeURIComponent("export const toast = Object.assign(m => globalThis.__relayTestToasts.push(m), { error: m => globalThis.__relayTestToasts.push(m) });");
+  const storeUrl = new URL("../src/browser/store.ts", import.meta.url).href;
+  const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.startsWith(storeUrl)) {
+      if (specifier === "@/api") return { url: apiModule, shortCircuit: true };
+      if (specifier === "@tauri-apps/api/event") return { url: eventModule, shortCircuit: true };
+      if (specifier === "sonner") return { url: sonnerModule, shortCircuit: true };
+      if (specifier === "./address") return nextResolve("./address.ts", context);
+      if (specifier === "./session") return nextResolve("./session.ts", context);
+    }
+    return nextResolve(specifier, context);
+  } });
+  try {
+    const store = await import(storeUrl + "?restore");
+    const { browserState, layoutPage, activateRestored, tabMenuRows, runTabMenu, closeTab, openTab } = store;
+    // A link opened while Relay starts: the restore is queued first, and the newer choice wins.
+    await openTab("https://c.example/");
+    await layoutPage(null);
+
+    // Order, duplicates and titles survive, unloaded; the invalid row is dropped.
+    const s = browserState();
+    assert.deepEqual(s.tabs.map(t => [t.url, t.title, !!t.unloaded]), [
+      ["https://a.example/", "A", true], ["https://b.example/?q=1#x", "B", true], ["https://a.example/", "A again", true],
+      ["https://c.example/", "", false],
+    ]);
+    assert.deepEqual(calls.filter(([c]) => c === "open").map(([, u]) => u), ["https://a.example/", "https://b.example/?q=1#x", "https://a.example/", "https://c.example/"]);
+    assert.equal(s.activeId, s.tabs[3].id);
+    activateRestored(); // the saved selection lost to the link: nothing restored is loaded
+    await layoutPage(null);
+    assert.deepEqual(calls.filter(([c]) => c === "activate").map(([, id]) => id), [s.tabs[3].id]);
+    assert.equal(JSON.parse(storage.get("relay.browser.session.v1")).activeIndex, 3);
+
+    // The selected tab can't be unloaded; others can. A stale id runs nothing.
+    const [a] = s.tabs;
+    assert.equal(tabMenuRows(s.activeId).find(r => r.name === "unload").enabled, false); // selected
+    assert.equal(tabMenuRows(a.id).find(r => r.name === "unload").enabled, false); // already unloaded
+    runTabMenu(999, 4);
+    runTabMenu(a.id, 1);
+    await layoutPage(null);
+    assert.deepEqual(calls.filter(([c]) => c === "command"), [["command", a.id, "reload"]]);
+
+    // Duplicate goes right after its source and is selected.
+    runTabMenu(a.id, 3);
+    await layoutPage(null);
+    const dup = browserState().tabs;
+    assert.equal(dup.length, 5);
+    assert.equal(dup[1].url, "https://a.example/");
+    assert.equal(browserState().activeId, dup[1].id);
+    assert.equal(JSON.parse(storage.get("relay.browser.session.v1")).activeIndex, 1);
+
+    // Closing every tab forgets the session.
+    for (const t of [...browserState().tabs]) closeTab(t.id);
+    await layoutPage(null);
+    assert.equal(storage.has("relay.browser.session.v1"), false);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relayTestRestoreApi;
+    delete globalThis.__relayTestToasts;
+    delete globalThis.window;
     if (oldStorage) Object.defineProperty(globalThis, "localStorage", oldStorage);
     else delete globalThis.localStorage;
   }

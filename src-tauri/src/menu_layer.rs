@@ -38,6 +38,20 @@ pub struct Frame {
     pub width: f32,
     pub height: f32,
     pub radius: f32,
+    /// How far its shadow reaches past the box (the layer shows that much round it), if it has one.
+    #[serde(default)]
+    pub reach: Option<Shadow>,
+}
+
+/// How far a menu's shadow reaches past its box on each side, in physical pixels. The layer shows that
+/// much round each menu, so the menu's own anti-aliased edge and shadow are drawn by its webview, as in
+/// Relay's window; the frost stays cut to the box.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct Shadow {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
 }
 
 /// The layer's page is listening for menus.
@@ -58,6 +72,7 @@ pub struct HoverCard {
     keep_loaded: bool,
     failed: bool,
     x: f32,
+    edge: f32,
     center: f32,
     width: f32,
     dpr: f32,
@@ -108,6 +123,22 @@ pub async fn browser_hover_card_event(app: tauri::AppHandle, id: u32, action: St
     if !matches!(action.as_str(), "enter" | "leave" | "pin") { return Err(crate::error::msg("Invalid hover card action")); }
     app.emit_to("main", "relay-tab-hover-event", serde_json::json!({ "id": id, "action": action, "keep": keep }))
         .map_err(|e| crate::error::msg(e.to_string()))
+}
+
+/// Where the layer's toasts are drawn now (none when they're gone): the layer shows them, with their
+/// frost, and stays click-through everywhere else. From the layer's own page.
+#[tauri::command]
+pub async fn browser_toast_frames(app: tauri::AppHandle, frames: Vec<Frame>) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || { imp::toasts(frames); let _ = done.send(()); })
+            .map_err(|e| crate::error::msg(e.to_string()))?;
+        wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
+    }
+    #[cfg(not(windows))]
+    let _ = (app, frames);
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -168,6 +199,33 @@ mod imp {
         /// A menu is showing: the layer is whole and in front.
         static OPEN: Cell<bool> = const { Cell::new(false) };
         static HOVER: Cell<bool> = const { Cell::new(false) };
+        /// What shows while no menu is open: the hover card, if any, and the toasts.
+        static HOVER_FRAME: Cell<Option<Frame>> = const { Cell::new(None) };
+        static TOASTS: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// No menu open: the layer shows the hover card and the toasts, and nothing else.
+    fn show_idle() {
+        let layer = LAYER.get();
+        if layer.is_null() || OPEN.get() { return; }
+        let mut frames: Vec<Frame> = HOVER_FRAME.get().into_iter().collect();
+        TOASTS.with(|t| frames.extend(t.borrow().iter().copied()));
+        cover(layer, &frames);
+        draw_frost(&frames);
+    }
+
+    /// The toasts drawn in the layer moved, came or went.
+    pub fn toasts(frames: Vec<Frame>) {
+        let frames: Vec<Frame> = frames
+            .into_iter()
+            .filter(|f| [f.x, f.y, f.width, f.height, f.radius].iter().all(|v| v.is_finite()) && f.width > 0.0 && f.height > 0.0 && f.radius >= 0.0)
+            .take(8)
+            .collect();
+        if !frames.is_empty() && TOASTS.with(|t| t.borrow().is_empty()) && !HOVER.get() && !OPEN.get() {
+            place();
+        }
+        TOASTS.with(|t| *t.borrow_mut() = frames);
+        show_idle();
     }
 
     /// Makes the layer, once, in the background.
@@ -346,12 +404,31 @@ mod imp {
     /// Use the same geometry for frost and input. Decorative pixels outside the
     /// rounded boxes never receive a click or require synthetic input.
     fn cover(layer: HWND, frames: &[Frame]) {
+        cover_with(layer, frames, None);
+    }
+
+    /// With a shadow, each part is the box grown by the shadow (a plain rectangle: the webview draws the
+    /// shape and its edge); without, the rounded box itself.
+    fn cover_with(layer: HWND, frames: &[Frame], shadow: Option<super::Shadow>) {
         unsafe {
             let region = CreateRectRgn(0, 0, 0, 0);
             if region.is_null() {
                 return;
             }
             for f in frames {
+                if let Some(s) = shadow.or(f.reach).map(valid_shadow) {
+                    let part = CreateRectRgn(
+                        (f.x - s.left).floor() as i32,
+                        (f.y - s.top).floor() as i32,
+                        (f.x + f.width + s.right).ceil() as i32,
+                        (f.y + f.height + s.bottom).ceil() as i32,
+                    );
+                    if !part.is_null() {
+                        CombineRgn(region, region, part, RGN_OR);
+                        DeleteObject(part);
+                    }
+                    continue;
+                }
                 let diameter = (2.0 * f.radius).round() as i32;
                 let part = CreateRoundRectRgn(
                     f.x.round() as i32,
@@ -390,12 +467,12 @@ mod imp {
             f.width = right - f.x; f.height = bottom - f.y;
             if f.width <= 0.0 || f.height <= 0.0 { return; }
             f.radius = f.radius.min(f.width / 2.0).min(f.height / 2.0);
-            if !HOVER.replace(true) { place(); }
-            cover(layer, &[f]);
-            draw_frost(&[f]);
+            if !HOVER.replace(true) && TOASTS.with(|t| t.borrow().is_empty()) { place(); }
+            HOVER_FRAME.set(Some(f));
+            show_idle();
         } else if HOVER.replace(false) {
-            cover(layer, &[]);
-            draw_frost(&[]);
+            HOVER_FRAME.set(None);
+            show_idle();
             unsafe {
                 if GetForegroundWindow() == layer { SetForegroundWindow(owner); }
             }
@@ -406,15 +483,16 @@ mod imp {
     /// and comes to the front, and takes the keyboard. (The webview takes it from the
     /// window by itself: moving it there as well made the tab's page take it back a frame later, which
     /// closed the menu.)
-    pub fn reveal(frames: Vec<Frame>) {
+    pub fn reveal(frames: Vec<Frame>, shadow: Option<super::Shadow>) {
         let (layer, owner) = (LAYER.get(), OWNER.get());
         if layer.is_null() {
             return;
         }
         HOVER.set(false);
+        HOVER_FRAME.set(None);
         place();
         draw_frost(&frames);
-        cover(layer, &frames);
+        cover_with(layer, &frames, shadow);
         // SAFETY: main thread; Relay's own windows.
         unsafe {
             OPEN.set(true);
@@ -426,10 +504,16 @@ mod imp {
         }
     }
 
+    /// A shadow's reach, kept to something sane (at most 200 physical pixels a side).
+    fn valid_shadow(s: super::Shadow) -> super::Shadow {
+        let clamp = |v: f32| if v.is_finite() { v.clamp(0.0, 200.0) } else { 0.0 };
+        super::Shadow { left: clamp(s.left), top: clamp(s.top), right: clamp(s.right), bottom: clamp(s.bottom) }
+    }
+
     /// The menus' boxes changed (a submenu opened or closed): the frost and the area covered follow.
-    pub fn frost(frames: Vec<Frame>) {
+    pub fn frost(frames: Vec<Frame>, shadow: Option<super::Shadow>) {
         if OPEN.get() {
-            cover(LAYER.get(), &frames);
+            cover_with(LAYER.get(), &frames, shadow);
             draw_frost(&frames);
         }
     }
@@ -443,12 +527,12 @@ mod imp {
         let (layer, owner) = (LAYER.get(), OWNER.get());
         // SAFETY: main thread; Relay's own windows.
         unsafe {
-            SetWindowRgn(layer, CreateRectRgn(0, 0, 0, 0), 1);
             if GetForegroundWindow() == layer {
                 SetForegroundWindow(owner);
             }
         }
-        draw_frost(&[]);
+        // Back to what shows without a menu (toasts still up), else nothing.
+        show_idle();
         true
     }
 }

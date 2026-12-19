@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
 import { toUrl } from "./address";
+import { SESSION_KEY, decodeSession, encodeSession, validSessionUrl } from "./session";
 import { toast } from "sonner";
 
 export interface BrowserState {
@@ -29,9 +30,24 @@ export interface BrowserState {
 let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barRequest: "address", showSeq: 0 };
 const listeners = new Set<() => void>();
 let started = false;
+let hydrated = false;
+let savedSnapshot: string | null = null;
+let pendingRestore: { id: number; request: number } | null = null;
+
+function saveSession() {
+  if (!hydrated) return;
+  const snapshot = encodeSession(state.tabs, state.tabs.findIndex(t => t.id === state.activeId));
+  if (snapshot === savedSnapshot) return;
+  try {
+    if (snapshot === null) localStorage.removeItem(SESSION_KEY);
+    else localStorage.setItem(SESSION_KEY, snapshot);
+    savedSnapshot = snapshot;
+  } catch { /* Storage failure must not interrupt browsing. */ }
+}
 
 function set(patch: Partial<BrowserState>) {
   state = { ...state, ...patch };
+  if (patch.tabs || "activeId" in patch) saveSession();
   listeners.forEach((l) => l());
 }
 
@@ -39,7 +55,16 @@ const blank = (id: number, url = ""): BrowserTabInfo =>
   ({ id, url, title: "", favicon: null, loading: true, canGoBack: false, canGoForward: false });
 
 
-const fail = (error: unknown) => toast.error(errorText(error));
+/**
+ * The browser's own messages. While a page is on screen it covers Relay's toasts, so they show in the
+ * menu layer above it (layer-toasts.tsx); otherwise as usual.
+ */
+function notify(message: string, kind: "message" | "error" = "message") {
+  const show = () => void (kind === "error" ? toast.error(message) : toast(message));
+  if (!started) return show();
+  void api.browser.toast(message, kind).then((shown) => { if (!shown) show(); }, show);
+}
+const fail = (error: unknown) => notify(errorText(error), "error");
 
 // Native commands run asynchronously. Serialize selection, layout and focus changes so
 // a delayed IPC response cannot undo a newer click.
@@ -68,9 +93,12 @@ async function selectController(id: number, focus: boolean, request: number) {
   if (request === selection && state.activeId === id) set({ switching: false });
 }
 export function openTab(url: string) {
+  start();
   const request = ++selection;
   return ordered(async () => {
     const id = await api.browser.open(url);
+    // A new user-opened tab may replace a snapshot after restoration failed completely.
+    if (started && !hydrated) hydrated = true;
     const front = selection === request;
     set({ tabs: [...state.tabs, blank(id, url)], ...(front && { activeId: id, drafting: false, switching: true }) });
     if (front) await selectController(id, true, request);
@@ -88,6 +116,7 @@ export function go(input: string) {
 
 /** Ctrl+T or New Tab: the new tab page, with the bar open for an address. */
 export function newTab() {
+  pendingRestore = null;
   selection++;
   set({ drafting: true, barRequest: "new-tab", barSeq: state.barSeq + 1 });
 }
@@ -120,6 +149,7 @@ export const keptTyped = () => (kept && Date.now() - kept.at < KEEP_MS ? kept.te
 export const pageInFront = (s: BrowserState) => (s.drafting ? undefined : s.tabs.find((t) => t.id === s.activeId));
 
 export function activate(id: number, focus = false) {
+  pendingRestore = null;
   if (!state.tabs.some(t => t.id === id)) return;
   const request = ++selection;
   set({ activeId: id, drafting: false, switching: true });
@@ -136,6 +166,7 @@ export function onTabRemoved(fn: (id: number) => void) {
 export function closeTab(id: number) {
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
+  if (pendingRestore?.id === id) pendingRestore = null;
   closedListeners.forEach(fn => fn(id));
   const tabs = state.tabs.filter((t) => t.id !== id);
   void ordered(() => api.browser.close(id));
@@ -161,6 +192,81 @@ export function command(action: "back" | "forward" | "reload" | "stop") {
   }
 }
 
+export function reloadTab(id: number) {
+  void ordered(async () => { if (state.tabs.some(t => t.id === id)) await api.browser.command(id, "reload"); });
+}
+
+let unloading = false;
+export async function unloadTabs(ids: number[]) {
+  if (unloading) return;
+  const targets = ids.filter(id => state.tabs.some(t => t.id === id && !t.unloaded));
+  if (!targets.length) return notify("No tabs to unload");
+  unloading = true;
+  try {
+    const done = await api.browser.unload(targets);
+    const skipped = targets.length - done.length;
+    notify(done.length ? `Unloaded ${done.length} ${done.length === 1 ? "tab" : "tabs"}${skipped ? ` · ${skipped} skipped` : ""}` : `No tabs unloaded · ${skipped} skipped`);
+  } catch (error) { fail(error); }
+  finally { unloading = false; }
+}
+
+export function unloadOtherTabs() {
+  const front = pageInFront(state);
+  if (front) void unloadTabs(state.tabs.filter(t => t.id !== front.id && !t.unloaded).map(t => t.id));
+}
+
+/** A sidebar tab's right-click menu: the same rows in the menu layer and in Relay's own fallback. */
+export type TabMenuRow = { id: number; name: string; label: string; enabled: boolean; separator?: boolean };
+export function tabMenuRows(id: number): TabMenuRow[] {
+  const t = state.tabs.find(x => x.id === id);
+  return [
+    { id: 1, name: "reload", label: "Reload", enabled: !!t },
+    { id: 2, name: "unload", label: "Unload", enabled: !!t && id !== state.activeId && !t.keepLoaded && !t.loading && !t.unloaded },
+    { id: 3, name: "duplicate", label: "Duplicate", enabled: !!t && validSessionUrl(t.url) },
+    { id: 0, name: "", label: "", enabled: true, separator: true },
+    { id: 4, name: "closeTab", label: "Close Tab", enabled: !!t },
+  ];
+}
+
+/** A row chosen in a tab's menu, checked against the tab as it is now. */
+export function runTabMenu(id: number, row: number) {
+  if (!tabMenuRows(id).some(r => r.id === row && r.enabled && !r.separator)) return;
+  switch (row) {
+    case 1: return reloadTab(id);
+    case 2: return void unloadTabs([id]);
+    case 3: return duplicateTab(id);
+    case 4: return closeTab(id);
+  }
+}
+
+/**
+ * Opens a tab's menu in the menu layer above the live page (browser-menu.tsx), so the page is never
+ * covered. False when the layer can't: Relay then draws the menu itself.
+ */
+export async function openTabMenu(id: number, clientX: number, clientY: number): Promise<boolean> {
+  const dpr = window.devicePixelRatio;
+  try { return await api.browser.sidebarMenu(id, Math.round(clientX * dpr), Math.round(clientY * dpr), tabMenuRows(id)); }
+  catch { return false; }
+}
+
+export function duplicateTab(id: number) {
+  const source = state.tabs.find(t => t.id === id);
+  if (!source || !validSessionUrl(source.url)) return;
+  const request = ++selection;
+  void ordered(async () => {
+    const at = state.tabs.findIndex(t => t.id === id);
+    if (at < 0) return;
+    const copy = await api.browser.open(source.url);
+    const current = state.tabs.findIndex(t => t.id === id);
+    if (current < 0) { await api.browser.close(copy); return; }
+    const tabs = [...state.tabs];
+    tabs.splice(current + 1, 0, { ...blank(copy, source.url), unloaded: true, loading: false });
+    const front = request === selection;
+    set({ tabs, ...(front && { activeId: copy, drafting: false, switching: true, showSeq: state.showSeq + 1 }) });
+    if (front) await selectController(copy, true, request);
+  });
+}
+
 /** Relay's own shortcuts pressed in a page: replayed as the keys Relay listens for. */
 function replay(key: string, shift: boolean) {
   // On the page body, not window: handlers look at the target element.
@@ -177,6 +283,7 @@ function onKey(action: BrowserKey) {
     case "commandBar": return replay("k", false);
     case "addTask": return replay("K", true);
     case "bookmark": return void import("./bookmark").then((m) => m.bookmarkPage());
+    case "unloadOtherTabs": return unloadOtherTabs();
   }
 }
 
@@ -225,55 +332,86 @@ export function decide(request: number, allow: boolean) {
   void api.browser.decide(request, allow).catch(fail);
 }
 
+export function activateRestored() {
+  const pending = pendingRestore;
+  if (!pending || pending.request !== selection || state.activeId !== pending.id || state.drafting) return;
+  pendingRestore = null;
+  void ordered(() => selectController(pending.id, false, pending.request));
+}
+
 function start() {
-  if (started || !("__TAURI_INTERNALS__" in window)) return;
+  if (started || typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
   started = true;
-  void listen<[number, number, string, string]>("browser-prompt", ({ payload: [request, tab, origin, description] }) => {
+  const registrations = [listen<[number, number, string, string]>("browser-prompt", ({ payload: [request, tab, origin, description] }) => {
     if (pageInFront(state)?.id !== tab) return void api.browser.decide(request, false).catch(fail);
     set({ prompt: { request, tab, origin, description } });
-  });
-  void listen<number>("browser-prompt-closed", ({payload}) => {
+  }),
+  listen<number>("browser-prompt-closed", ({payload}) => {
     if (state.prompt?.request === payload) set({ prompt: undefined });
-  });
-  void listen<[number, string]>("browser-certificate-error", ({payload: [tab, origin]}) => {
-    if (pageInFront(state)?.id === tab) toast.error("Blocked an invalid certificate from " + origin);
-  });
-  void api.browser.onTab((info) => {
+  }),
+  listen<[number, string]>("browser-certificate-error", ({payload: [tab, origin]}) => {
+    if (pageInFront(state)?.id === tab) notify("Blocked an invalid certificate from " + origin, "error");
+  }),
+  api.browser.onTab((info) => {
     const was = state.tabs.find((t) => t.id === info.id);
     if (!was) return;
-    info = { ...info, keepLoaded: was.keepLoaded };
+    const reportedUrl = info.url;
+    info = { ...info, keepLoaded: was.keepLoaded, url: validSessionUrl(info.url) ? info.url : was.url };
     // An unloaded tab loading again keeps its title and icon until the page has its own, and stays
     // faded until it has loaded.
     if (was.unloaded) {
       info = { ...info, title: info.title || was.title, favicon: info.favicon ?? was.favicon,
-        faviconVariants: info.favicon ? info.faviconVariants : was.faviconVariants, unloaded: info.loading || !info.url.startsWith("http") };
+        faviconVariants: info.favicon ? info.faviconVariants : was.faviconVariants, unloaded: info.loading || !validSessionUrl(reportedUrl) };
     }
     // (WebView2 often reports the same state twice: nothing to redraw then.)
     if (sameTab(was, info)) return;
     set({ tabs: state.tabs.map((t) => (t.id === info.id ? info : t)) });
-  });
-  void api.browser.onUnloaded((id) =>
-    set({ tabs: state.tabs.map((t) => (t.id === id ? { ...t, unloaded: true, loading: false } : t)) }));
-  sendSleepTimes();
-  void api.browser.onOpened(({ id, opener }) => {
+  }),
+  api.browser.onUnloaded((id) =>
+    set({ tabs: state.tabs.map((t) => (t.id === id ? { ...t, unloaded: true, loading: false } : t)) })),
+  api.browser.onOpened(({ id, opener }) => {
     // Right after the tab that opened it, in front.
     const at = state.tabs.findIndex((t) => t.id === opener);
     const tabs = [...state.tabs];
     tabs.splice(at < 0 ? tabs.length : at + 1, 0, blank(id));
     set({ tabs });
     activate(id, true);
-  });
-  void listen<[number, string]>("browser-failed", ({ payload: [id, url] }) => {
+  }),
+  listen<[number, string]>("browser-failed", ({ payload: [id, url] }) => {
     set({ tabs: state.tabs.map(t => t.id === id ? { ...blank(id, url), failed: true, loading: false } : t),
       ...(state.activeId === id && { switching: false }) });
-  });
-  void api.browser.onClosed((id) => closeTab(id));
-  void api.browser.onKey(onKey);
+  }),
+  api.browser.onClosed((id) => closeTab(id)),
+  api.browser.onKey(onKey),
+  // A row chosen in a sidebar tab's menu, drawn in the menu layer (openTabMenu).
+  listen<[number, number]>("browser-tab-menu", ({ payload: [id, row] }) => runTabMenu(id, row)),
   // Save Image to Bookmarks, chosen in a page's menu (the menu layer, browser-menu.tsx): Add bookmark
   // opens here, in Relay's window.
-  void listen<BrowserMenu["saveImage"]>("browser-save-image", (e) => {
+  listen<BrowserMenu["saveImage"]>("browser-save-image", (e) => {
     const save = e.payload;
     if (save) void import("./bookmark").then((m) => m.saveImage(save));
+  })];
+  sendSleepTimes();
+  const restoreRequest = selection;
+  void ordered(async () => {
+    await Promise.all(registrations);
+    let saved = null;
+    try { savedSnapshot = localStorage.getItem(SESSION_KEY); saved = decodeSession(savedSnapshot); } catch { /* unavailable */ }
+    if (!saved) { hydrated = true; return; }
+    const rows: { source: number; tab: BrowserTabInfo }[] = [];
+    for (const [source, row] of saved.tabs.entries()) {
+      try {
+        const id = await api.browser.open(row.url);
+        rows.push({ source, tab: { ...blank(id, row.url), title: row.title, loading: false, unloaded: true } });
+      } catch { /* Continue with other reservations. */ }
+    }
+    if (!rows.length) return; // Keep the snapshot if every reservation failed.
+    const chosen = rows.find(row => row.source === saved.activeIndex) ?? rows[0];
+    const unchanged = selection === restoreRequest;
+    if (unchanged) pendingRestore = { id: chosen.tab.id, request: restoreRequest };
+    set({ tabs: rows.map(row => row.tab), activeId: chosen.tab.id, ...(unchanged && { drafting: false }) });
+    hydrated = true;
+    saveSession();
   });
 }
 

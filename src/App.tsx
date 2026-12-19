@@ -5,7 +5,7 @@ import { api, errorText, isTauri } from "@/api";
 import type { Account, ComposeMode, Folder, ListQuery, MessageDetail, MessageSummary, Provider, SavedDraft, SenderGroup } from "@/types";
 import { addressList, dedupeAddresses, prefixSubject } from "@/format";
 import { folderLabel } from "@/folders";
-import { loadShortcuts, matchShortcut, type ShortcutId } from "@/shortcuts";
+import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } from "@/shortcuts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { WindowStrip } from "@/components/title-bar";
 import { AppSidebar, isPageView, stepSidebarView, type View } from "@/components/app-sidebar";
@@ -24,7 +24,7 @@ import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
-import { browserState, closeTab, focusAddress, newTab, step as stepBrowserTab, useBrowserSelect } from "@/browser/store";
+import { browserState, closeTab, focusAddress, newTab, unloadOtherTabs, step as stepBrowserTab, useBrowserSelect } from "@/browser/store";
 import { BrowserNav } from "@/components/browser/browser-nav";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -745,6 +745,13 @@ export default function App() {
       return;
     }
     const action = matchShortcut(e, readerOpen ? "reader" : "list");
+    if (action === "unloadOtherTabs") {
+      if (view.kind === "browser" && !browserState().drafting && browserState().activeId !== null && !e.repeat && !e.isComposing && !isRecordingShortcut()) {
+        e.preventDefault();
+        unloadOtherTabs();
+      }
+      return;
+    }
     // Home and Tasks have no message list, and neither does the sender list: only the
     // app-wide shortcuts apply there.
     if ((pageView || (bySenders && !group)) && !readerOpen && !(action && APP_WIDE.has(action))) {
@@ -810,6 +817,7 @@ export default function App() {
       sync: () => void syncNow(),
       settings: () => openSettings(),
       copyTasks: () => {},
+      unloadOtherTabs: () => {},
     };
     e.preventDefault();
     handlers[action]();

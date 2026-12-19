@@ -35,7 +35,7 @@ fn only_relays_interface_webview_gets_capabilities() {
         let webviews = &cap["webviews"];
         if webviews == &serde_json::json!(["page-menu"]) {
             // The menu layer, Relay's own page over a tab: only the commands its menu needs.
-            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose", "allow-browser-hover-card-frame", "allow-browser-hover-card-event"];
+            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose", "allow-browser-hover-card-frame", "allow-browser-hover-card-event", "allow-browser-toast-frames"];
             for permission in cap["permissions"].as_array().unwrap() {
                 assert!(allowed.iter().any(|a| permission == a), "{name}: the menu layer gets only its menu's commands, not {permission}");
             }

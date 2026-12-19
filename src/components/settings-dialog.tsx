@@ -113,6 +113,7 @@ import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
 import { clearSiteColors, TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
+import { clearBrowserSession } from "@/browser/session";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
@@ -1232,7 +1233,7 @@ function BrowserTab() {
     setClearing(true);
     try {
       await api.browser.clear(permissionsOnly);
-      if (!permissionsOnly) clearSiteColors();
+      if (!permissionsOnly) { clearSiteColors(); clearBrowserSession(); }
       toast.success(permissionsOnly ? "Browser permissions and settings reset" : "Browser data cleared");
     } catch (error) { toast.error(errorText(error)); }
     finally { setClearing(false); }

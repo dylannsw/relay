@@ -3,10 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { IconAlertCircle, IconCheck, IconCopy, IconPin } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
+import { frameOf, SHADOW_REACH, type Reach } from "@/browser/layer-frame";
 
 export const GAP = 8;
 const CLOSE_MS = 120;
-export type Card = { id: number; title: string; url: string; keepLoaded: boolean; failed: boolean; x: number; center: number; width: number; dpr: number };
+/** `edge`: where Relay's sidebar ends (the card's shadow in the layer stops there, never covering a tab row). */
+export type Card = { id: number; title: string; url: string; keepLoaded: boolean; failed: boolean; x: number; edge: number; center: number; width: number; dpr: number };
 export type CardEvent = { id: number; action: "enter" | "leave" | "pin"; keep?: boolean };
 function domain(url: string) {
   try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; }
@@ -22,7 +24,7 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
   const prior = useRef<number | null>(null);
   const frameRef = useRef<string>("");
   // Only one region update in flight. Coalesce animation frames rather than queueing stale positions.
-  const next = useRef<{ x: number; y: number; width: number; height: number; radius: number } | null>(null);
+  const next = useRef<{ x: number; y: number; width: number; height: number; radius: number; reach?: Reach } | null>(null);
   const busy = useRef(false);
   const pending = useRef(false);
   const send = (frame: typeof next.current) => {
@@ -78,8 +80,11 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
     let raf = 0;
     const end = performance.now() + 300;
     const update = () => {
-      const r = el.getBoundingClientRect(); const dpr = window.devicePixelRatio;
-      if (r.width && r.height) send({ x: Math.round(r.left * dpr), y: Math.round(r.top * dpr), width: Math.round(r.width * dpr), height: Math.round(r.height * dpr), radius: Math.round(Math.min(12, r.height / 2) * dpr) });
+      const r = el.getBoundingClientRect();
+      // Its own shadow and edge, as in Relay's window; on the left only as far as the sidebar's edge, so the
+      // layer never takes clicks meant for a tab row.
+      const left = shown ? Math.max(0, Math.min(SHADOW_REACH.left, r.left - shown.edge)) : 0;
+      if (r.width && r.height) send(frameOf(el, { ...SHADOW_REACH, left }));
       if (performance.now() < end) raf = requestAnimationFrame(update);
     };
     // The native layer starts with an empty HWND region. Chromium may throttle RAF

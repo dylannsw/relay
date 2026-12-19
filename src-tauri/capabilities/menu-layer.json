@@ -13,6 +13,7 @@
     "allow-browser-menu-layer-ready",
     "allow-browser-menu-reveal",
     "allow-browser-menu-frost",
-    "allow-browser-menu-choose"
+    "allow-browser-menu-choose",
+    "allow-browser-toast-frames"
   ]
 }

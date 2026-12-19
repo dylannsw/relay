@@ -26,7 +26,8 @@ export type ShortcutId =
   | "compose"
   | "sync"
   | "settings"
-  | "copyTasks";
+  | "copyTasks"
+  | "unloadOtherTabs";
 
 /** Where a key applies: the email list, or the open email card. */
 export type ShortcutContext = "list" | "reader";
@@ -42,6 +43,7 @@ export interface ShortcutDef {
 }
 
 export const SHORTCUTS: ShortcutDef[] = [
+  { id: "unloadOtherTabs", label: "Unload other tabs", group: "Browser", key: "ctrl+shift+x" },
   { id: "commandBar", label: "Open / close command bar", group: "Navigate", key: "ctrl+k" },
   { id: "addTask", label: "Open command bar in Add Task mode", group: "Navigate", key: "ctrl+shift+k" },
   { id: "next", label: "Next message", group: "Navigate", key: "j", also: { list: ["ArrowDown"], reader: ["ArrowRight"] } },
@@ -97,6 +99,7 @@ const subscribe = (l: () => void) => {
 /** Called once at startup with the saved overrides. */
 export function loadShortcuts(saved: Record<string, string> | undefined) {
   overrides = Object.fromEntries(Object.entries(saved ?? {}).filter(([id]) => DEFS.has(id as ShortcutId)));
+  syncBrowserShortcut();
   emit();
 }
 
@@ -118,7 +121,12 @@ async function persist(next: Record<string, string>) {
   const cfg = await api.getConfig();
   await api.saveConfig({ ...cfg, shortcuts: next });
   overrides = next;
+  syncBrowserShortcut();
   emit();
+}
+
+function syncBrowserShortcut() {
+  if ("__TAURI_INTERNALS__" in window) void api.browser.setUnloadShortcut(bindingOf("unloadOtherTabs")).catch(() => {});
 }
 
 /** Binds `key` ("" to unassign) to an action; going back to the default drops the override. */

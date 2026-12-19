@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "next-themes";
 import { NativeTabHoverCard } from "@/components/browser/tab-card";
 import { PageMenu } from "@/components/browser/browser-menu";
+import { LayerToasts } from "@/components/browser/layer-toasts";
 import { initAppearance } from "./appearance";
 import "./styles.css";
 
@@ -23,6 +24,7 @@ createRoot(document.getElementById("root")!).render(
     <ThemeProvider attribute="class" themes={["light", "dark", "mixed"]} defaultTheme="mixed" enableSystem={false} disableTransitionOnChange>
       <NativeTabHoverCard />
       <PageMenu />
+      <LayerToasts />
     </ThemeProvider>
   </StrictMode>,
 );

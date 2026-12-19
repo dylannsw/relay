@@ -72,10 +72,12 @@ export interface BrowserMenu {
   y: number;
   items: BrowserMenuItem[];
   saveImage: { image: string; page: string; link: string | null } | null;
+  /** A sidebar tab's own menu (Reload, Unload...), not the page's. */
+  sidebar: boolean;
 }
 
 /** A Relay shortcut pressed while a page had focus. */
-export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark";
+export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs";
 
 /** True inside the Tauri window; false when the UI runs in a plain browser (`npm run dev`). */
 export const isTauri = "__TAURI_INTERNALS__" in window;
@@ -269,6 +271,13 @@ export const api = {
     cover: (covered: boolean) => invoke<void>("browser_cover", { covered }),
     /** A tab was unloaded after a long time out of sight. */
     onUnloaded: (cb: (id: number) => void) => listen<number>("browser-unloaded", (e) => cb(e.payload)),
+    unload: (ids: number[]) => invoke<number[]>("browser_unload", { ids }),
+    setUnloadShortcut: (binding: string) => invoke<void>("browser_unload_shortcut", { binding }),
+    /** A sidebar tab's menu in the menu layer, at physical pixels of the window's client area; false when the layer can't show it. */
+    /** A browser message shown above the page, in the menu layer; false when no page is showing (show it as usual). */
+    toast: (message: string, kind: "message" | "error") => invoke<boolean>("browser_toast", { message, kind }),
+    sidebarMenu: (tab: number, x: number, y: number, rows: { id: number; name: string; label: string; enabled: boolean; separator?: boolean }[]) =>
+      invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
     /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */
     keepLoaded: (id: number, keep: boolean) => invoke<void>("browser_keep_loaded", { id, keep }),
     setSleep: (sleepMinutes: number | null, unloadMinutes: number | null) =>

@@ -56,9 +56,9 @@ import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from "motion/react";
 import { glide } from "@/lib/motion";
-import { Spinner } from "@/components/ui/spinner";
-import { activate as activateTab, closeTab, newTab, useBrowser } from "@/browser/store";
-import type { BrowserTabInfo } from "@/api";
+import { activate as activateTab, closeTab, newTab, openTabMenu, runTabMenu, tabMenuRows, useBrowser } from "@/browser/store";
+import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
+import { isTauri, type BrowserTabInfo } from "@/api";
 import { TabHoverCards, tabTitle } from "@/components/browser/tab-hover-card";
 import { BrowserFavicon } from "@/components/browser/favicon";
 
@@ -568,22 +568,45 @@ function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
  */
 const MotionTabRow = motion.create(SidebarMenuItem);
 
-function BrowserTabRow({ tab: t, active, onOpen }: { tab: BrowserTabInfo; active: boolean; onOpen: () => void }) {
+/** Set while Relay draws a tab's menu itself, because the menu layer couldn't (see onTabMenu). */
+let drawTabMenu = false;
+
+/**
+ * A tab's menu opens in the menu layer, above the live page, as a page's own menu does: a menu in Relay's
+ * HTML would put the page beneath Relay while it's open. Relay draws it only where there's no layer.
+ */
+function onTabMenu(e: React.MouseEvent<HTMLElement>, id: number) {
+  if (!isTauri || drawTabMenu) { drawTabMenu = false; return; }
+  e.preventDefault();
+  const target = e.currentTarget;
+  const { clientX, clientY } = e;
+  void openTabMenu(id, clientX, clientY).then((shown) => {
+    if (shown || !target.isConnected) return;
+    drawTabMenu = true;
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY }));
+  });
+}
+
+function BrowserTabRow({ tab: t, active, onOpen, onMenu }: { tab: BrowserTabInfo; active: boolean; onOpen: () => void; onMenu: (open: boolean) => void }) {
   const present = useIsPresent();
   return (
-    <MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
+    <ContextMenu onOpenChange={onMenu}><ContextMenuTrigger asChild onContextMenu={(e) => onTabMenu(e, t.id)}><MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
       layout="position" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.85 }} transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}>
       <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} aria-label={tabTitle(t)}
         onClick={onOpen} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } }}
         className={cn("browser-tab-button text-meta", t.unloaded && "browser-tab-unloaded")}>
-        {t.loading ? <Spinner /> : <BrowserFavicon page={t} />}
+        <BrowserFavicon page={t} />
         <span className="min-w-0 flex-1 truncate">{tabTitle(t)}</span>
       </SidebarMenuButton>
       <SidebarMenuAction aria-label={`Close ${tabTitle(t)}`} className="browser-tab-close rounded-sm" onClick={() => closeTab(t.id)}>
         <IconX />
       </SidebarMenuAction>
-    </MotionTabRow>
+    </MotionTabRow></ContextMenuTrigger>
+    <ContextMenuContent>
+      {tabMenuRows(t.id).map((r, i) => r.separator ? <ContextMenuSeparator key={`s${i}`} />
+        : <ContextMenuItem key={r.id} disabled={!r.enabled} onSelect={() => runTabMenu(t.id, r.id)}>{r.label}</ContextMenuItem>)}
+    </ContextMenuContent></ContextMenu>
   );
 }
 
@@ -591,6 +614,7 @@ function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
   const { tabs, activeId, drafting } = useBrowser();
   const browsing = view.kind === "browser";
   const [host, setHost] = useState<HTMLUListElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   return (
     <SidebarMenu ref={setHost}>
       <SidebarMenuItem>
@@ -601,10 +625,10 @@ function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
         </SidebarMenuButton>
       </SidebarMenuItem>
       <AnimatePresence initial={false}>
-        {tabs.map(t => <BrowserTabRow key={t.id} tab={t} active={browsing && !drafting && t.id === activeId}
+        {tabs.map(t => <BrowserTabRow key={t.id} tab={t} onMenu={setMenuOpen} active={browsing && !drafting && t.id === activeId}
           onOpen={() => { activateTab(t.id, true); onView({ kind: "browser" }); }} />)}
       </AnimatePresence>
-      <TabHoverCards host={host} enabled={view.kind !== "code"} activeId={browsing && !drafting ? activeId : null} />
+      <TabHoverCards host={host} enabled={view.kind !== "code" && !menuOpen} activeId={browsing && !drafting ? activeId : null} />
     </SidebarMenu>
   );
 }

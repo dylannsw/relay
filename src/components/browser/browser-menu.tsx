@@ -1,8 +1,9 @@
 // A browser tab's right-click menu, drawn in Relay's style in the menu layer: a transparent window of
 // its own above the page (src-tauri/src/menu_layer.rs, its page menu.html). The page beneath stays live
 // the whole time; the menu's frost is the compositor's blur of what's on screen now, drawn by the layer's
-// window beneath this page, cut to each menu's box (`frameOf`). The layer covers only the menus
-// themselves. Windows routes every other click to the page or Relay.
+// window beneath this page, cut to each menu's box (`frameOf`, layer-frame.ts). The layer covers only the
+// menus and their shadows' reach, so each draws its own rim, corners and shadow as in Relay's window.
+// Windows routes every other click to the page or Relay.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -47,7 +48,9 @@ import {
   IconTool,
   IconVolume,
   IconVolumeOff,
+  IconX,
   IconZoomIn,
+  IconZzz,
 } from "@tabler/icons-react";
 import type { BrowserMenu, BrowserMenuItem } from "@/api";
 import {
@@ -62,6 +65,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { frameOf, physicalReach } from "@/browser/layer-frame";
 
 /**
  * Relay's icon for each of WebView2's own rows, by the row's name: its English label in lower camel case
@@ -147,6 +151,10 @@ const ICONS: Record<string, ComponentType> = {
   openaudioinnewtab: IconExternalLink,
   openvideoinnewwindow: IconExternalLink,
   openaudioinnewwindow: IconExternalLink,
+  // A sidebar tab's own rows
+  unload: IconZzz,
+  duplicate: IconCopy,
+  closetab: IconX,
 };
 
 const iconKey = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -235,19 +243,6 @@ function closeMenu(command: number | null, save = false, restore = false) {
   });
 }
 
-function frameOf(el: Element) {
-  const r = el.getBoundingClientRect();
-  const style = getComputedStyle(el);
-  const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, r.width / 2, r.height / 2);
-  // corner-shape: superellipse(k) is |x|^(2^k) + |y|^(2^k) = 1 in the corner's box; round is k = 1. On the
-  // diagonal its curve is radius·(1 − 2^(−1/2^k)) in from the corner, a circle's radius·(1 − 1/√2).
-  const shape = style.getPropertyValue("corner-top-left-shape");
-  const k = shape === "squircle" ? 2 : Number(/superellipse\(([-\d.]+)\)/.exec(shape)?.[1] ?? 1);
-  const round = (radius * (1 - 2 ** (-1 / 2 ** k))) / (1 - Math.SQRT1_2);
-  const dpr = window.devicePixelRatio;
-  return { x: r.left * dpr, y: r.top * dpr, width: r.width * dpr, height: r.height * dpr, radius: round * dpr };
-}
-
 /** Every menu showing (the menu and any open submenu) once Radix has placed it. */
 const placedMenus = () => [...document.querySelectorAll(PAGE_MENU)].filter((m) => m.hasAttribute("data-side"));
 
@@ -333,16 +328,16 @@ export function PageMenu() {
     const send = () => {
       const menus = placedMenus();
       if (!menus.length || closing === request) return;
-      const frames = menus.map(frameOf);
+      const frames = menus.map((m) => frameOf(m));
       const key = JSON.stringify(frames);
       const covered = () => menus.forEach((m) => m.setAttribute("data-covered", ""));
       if (key === last) return covered();
       last = key;
       if (!revealed) {
         revealed = true;
-        void invoke("browser_menu_reveal", { request, frames }).then(covered, covered);
+        void invoke("browser_menu_reveal", { request, frames, shadow: physicalReach() }).then(covered, covered);
       } else {
-        void invoke("browser_menu_frost", { request, frames }).then(covered, covered);
+        void invoke("browser_menu_frost", { request, frames, shadow: physicalReach() }).then(covered, covered);
       }
     };
     const changed = () => {
@@ -365,12 +360,16 @@ export function PageMenu() {
       <ContextMenuTrigger asChild onContextMenu={(e) => e.isTrusted && e.preventDefault()}>
         <div ref={trigger} className="fixed inset-0" />
       </ContextMenuTrigger>
-      <ContextMenuContent forceMount={opened === open.request || undefined} data-page-menu="" onEscapeKeyDown={() => closeMenu(null, false, true)}>
-        <ContextMenuItem disabled={!save} onSelect={() => closeMenu(null, true)}>
-          <IconBookmark />
-          Save Image to Bookmarks
-        </ContextMenuItem>
-        <ContextMenuSeparator />
+      <ContextMenuContent forceMount={opened === open.request || undefined} data-page-menu="" onEscapeKeyDown={() => closeMenu(null, false, !open.sidebar)}>
+        {!open.sidebar && (
+          <>
+            <ContextMenuItem disabled={!save} onSelect={() => closeMenu(null, true)}>
+              <IconBookmark />
+              Save Image to Bookmarks
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
         <Rows items={open.items} />
       </ContextMenuContent>
     </ContextMenu>

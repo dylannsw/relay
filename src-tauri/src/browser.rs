@@ -90,6 +90,18 @@ pub struct MenuItem {
     pub children: Vec<MenuItem>,
 }
 
+/// A row of a sidebar tab's menu (Reload, Unload...), as the interface lists it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarMenuRow {
+    pub id: i32,
+    pub name: String,
+    pub label: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub separator: bool,
+}
+
 /// A page's right-click menu, for the menu layer to draw in Relay's own style, in a window above the
 /// live page (menu_layer.rs): the page is never covered or swapped for a picture while it's open.
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +116,39 @@ pub struct TabMenu {
     pub items: Vec<MenuItem>,
     /// Set on a picture with a web address: Save Image to Bookmarks.
     pub save_image: Option<SaveImage>,
+    /// A sidebar tab's own menu (Relay's rows), not the page's: chosen rows go back to the interface.
+    pub sidebar: bool,
+}
+
+/// A message from the browser (Unloaded 3 tabs, a blocked certificate): while a page is on screen,
+/// Relay's own toasts are beneath it, so it shows in the menu layer, above the page. False when no page
+/// is showing or the layer isn't ready: the interface shows it as usual.
+#[tauri::command]
+pub async fn browser_toast(app: AppHandle, message: String, kind: String) -> Result<bool> {
+    use tauri::Emitter;
+    let kind = if kind == "error" { "error" } else { "message" };
+    if !TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || { let _ = done.send(crate::menu_layer::is_ready()); })
+            .map_err(|e| crate::error::msg(e.to_string()))?;
+        if !wait.await.unwrap_or(false) {
+            return Ok(false);
+        }
+    }
+    let message: String = message.chars().take(300).collect();
+    Ok(app.emit_to(crate::menu_layer::LABEL, "relay-toast", serde_json::json!({ "message": message, "kind": kind })).is_ok())
+}
+
+/// A sidebar tab's right-click menu, drawn in the same layer as a page's, so the page beneath stays live
+/// and uncovered. False when the layer isn't ready: the interface draws the menu itself. A chosen row
+/// comes back to the main window as `browser-tab-menu` (tab, row id).
+#[tauri::command]
+pub async fn browser_sidebar_menu(app: AppHandle, tab: u32, x: i32, y: i32, rows: Vec<SidebarMenuRow>) -> Result<bool> {
+    imp::run_wait(&app, move |app| imp::sidebar_menu(app, tab, x, y, rows)).await
 }
 
 /// The interface's answer to `browser-menu`: the row chosen, or `None` when the menu closed.
@@ -121,14 +166,14 @@ pub fn cancel_layer() {
 /// menus' boxes and the layer covering only the menu boxes (physical pixels of the
 /// window's client area). Answers once it's done, so the layer can show what it covers.
 #[tauri::command]
-pub async fn browser_menu_reveal(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::menu_reveal(request, frames)).await
+pub async fn browser_menu_reveal(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_reveal(request, frames, shadow)).await
 }
 
 /// The open menus' boxes changed (a submenu opened or closed): the frost and the layer's area follow.
 #[tauri::command]
-pub async fn browser_menu_frost(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::menu_frost(request, frames)).await
+pub async fn browser_menu_frost(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_frost(request, frames, shadow)).await
 }
 
 /// Save Image to Bookmarks, chosen on a picture in a page: the picture, the page it's on, and where
@@ -166,6 +211,17 @@ pub async fn browser_open(app: AppHandle, url: String) -> Result<u32> {
     let url = web_url(&url)?;
     imp::open(&app, url.as_str()).await
 }
+
+#[tauri::command]
+pub async fn browser_unload(app: AppHandle, ids: Vec<u32>) -> Result<Vec<u32>> {
+    imp::unload(&app, ids).await
+}
+
+#[tauri::command]
+pub async fn browser_unload_shortcut(app: AppHandle, binding: String) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::set_unload_shortcut(binding)).await
+}
+
 
 #[tauri::command]
 pub async fn browser_navigate(app: AppHandle, id: u32, url: String) -> Result<()> {
@@ -443,6 +499,7 @@ mod imp {
         covered: bool,
         /// Unloaded tabs: their page is gone and only the address is kept, to load again on showing.
         unloaded: HashMap<u32, String>,
+        unload_shortcut: String,
         /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
         sleep_after: Option<Option<Duration>>,
         unload_after: Option<Option<Duration>>,
@@ -491,7 +548,7 @@ mod imp {
     }
 
     /// Runs `f` on the main thread and waits for it: for changes the interface times its drawing by.
-    pub async fn run_wait(app: &AppHandle, f: impl FnOnce(&AppHandle) -> Result<()> + Send + 'static) -> Result<()> {
+    pub async fn run_wait<T: Send + 'static>(app: &AppHandle, f: impl FnOnce(&AppHandle) -> Result<T> + Send + 'static) -> Result<T> {
         let (done, wait) = tokio::sync::oneshot::channel();
         let handle = app.clone();
         app.run_on_main_thread(move || {
@@ -1043,6 +1100,11 @@ mod imp {
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
                 let Some(action) = shortcut(key) else { return Ok(()) };
+                if action == "unloadOtherTabs" {
+                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    if args.PhysicalKeyStatus(&mut status).is_err() { return Ok(()); }
+                    if status.WasKeyDown.as_bool() { args.SetHandled(true)?; return Ok(()); }
+                }
                 if !foreground(id, generation, false) {
                     return Ok(());
                 }
@@ -1126,8 +1188,8 @@ mod imp {
     struct PageMenu {
         request: u32,
         tab: u32,
-        args: ICoreWebView2ContextMenuRequestedEventArgs,
-        deferral: ICoreWebView2Deferral,
+        /// The page's own request, held open until answered; `None` for a sidebar tab's menu.
+        native: Option<(ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2Deferral)>,
         image: Option<SaveImage>,
         revealed: bool,
         lifetime: Option<tokio::sync::oneshot::Sender<()>>,
@@ -1137,8 +1199,10 @@ mod imp {
         fn drop(&mut self) {
             self.lifetime.take();
             // Complete on cancellation, delivery failure and successful selection alike.
-            unsafe {
-                let _ = self.deferral.Complete();
+            if let Some((_, deferral)) = &self.native {
+                unsafe {
+                    let _ = deferral.Complete();
+                }
             }
         }
     }
@@ -1177,14 +1241,13 @@ mod imp {
             lifetime: Some(lifetime),
             request,
             tab,
-            args: args.clone(),
-            deferral: args.GetDeferral()?,
+            native: Some((args.clone(), args.GetDeferral()?)),
             image: save_image.clone(),
             revealed: false,
         };
         args.SetHandled(true)?;
         MENU.with(|m| m.replace(Some(pending)));
-        let menu = TabMenu { request, tab, x, y, items, save_image };
+        let menu = TabMenu { request, tab, x, y, items, save_image, sidebar: false };
         if app.emit_to(crate::menu_layer::LABEL, "browser-menu", &menu).is_err() {
             let _ = args.SetHandled(false);
             cancel_menu(Some(tab));
@@ -1280,7 +1343,12 @@ mod imp {
                 let _ = app.emit_to("main", "browser-save-image", image);
             }
         } else if let Some(command) = command {
-            unsafe { p.args.SetSelectedCommandId(command) }.map_err(|e| msg(e.to_string()))?;
+            match &p.native {
+                Some((args, _)) => unsafe { args.SetSelectedCommandId(command) }.map_err(|e| msg(e.to_string()))?,
+                None => {
+                    let _ = app.emit_to("main", "browser-tab-menu", (tab, command));
+                }
+            }
         }
         drop(p);
         if restore && with(|b| b.active == Some(tab) && !b.covered && b.bounds.is_some()) {
@@ -1291,21 +1359,64 @@ mod imp {
         Ok(())
     }
 
-    pub fn menu_reveal(request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
+    /// Opens a sidebar tab's menu in the layer, at a point in physical pixels of the window's client area.
+    pub fn sidebar_menu(app: &AppHandle, tab: u32, x: i32, y: i32, rows: Vec<super::SidebarMenuRow>) -> Result<bool> {
+        if !crate::menu_layer::is_ready() || with(|b| b.covered || (!b.instances.contains_key(&tab) && !b.unloaded.contains_key(&tab))) {
+            return Ok(false);
+        }
+        let items = rows
+            .into_iter()
+            .map(|r| MenuItem {
+                id: r.id,
+                name: r.name,
+                label: r.label,
+                kind: if r.separator { "separator" } else { "command" },
+                enabled: r.enabled,
+                checked: false,
+                shortcut: String::new(),
+                children: Vec::new(),
+            })
+            .collect();
+        cancel_menu(None);
+        let request = NEXT_MENU.fetch_add(1, Ordering::Relaxed);
+        let (lifetime, mut closed) = tokio::sync::oneshot::channel();
+        MENU.with(|m| m.replace(Some(PageMenu { request, tab, native: None, image: None, revealed: false, lifetime: Some(lifetime) })));
+        let menu = TabMenu { request, tab, x, y, items, save_image: None, sidebar: true };
+        if app.emit_to(crate::menu_layer::LABEL, "browser-menu", &menu).is_err() {
+            cancel_menu(Some(tab));
+            return Ok(false);
+        }
+        // A layer that never draws it must not leave a menu pending.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if tokio::time::timeout(Duration::from_secs(3), &mut closed).await.is_ok() {
+                return;
+            }
+            let _ = run(&handle, move |_| {
+                if MENU.with(|m| m.borrow().as_ref().is_some_and(|p| p.request == request && !p.revealed)) {
+                    cancel_menu(Some(tab));
+                }
+                Ok(())
+            });
+        });
+        Ok(true)
+    }
+
+    pub fn menu_reveal(request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
         if current_menu(request) {
             MENU.with(|m| {
                 if let Some(p) = m.borrow_mut().as_mut() {
                     p.revealed = true;
                 }
             });
-            crate::menu_layer::reveal(frames);
+            crate::menu_layer::reveal(frames, shadow);
         }
         Ok(())
     }
 
-    pub fn menu_frost(request: u32, frames: Vec<crate::menu_layer::Frame>) -> Result<()> {
+    pub fn menu_frost(request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
         if current_menu(request) {
-            crate::menu_layer::frost(frames);
+            crate::menu_layer::frost(frames, shadow);
         }
         Ok(())
     }
@@ -1316,6 +1427,8 @@ mod imp {
         // SAFETY: reads the keyboard state of this thread's current message.
         let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
         let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
+        let binding = with(|b| b.unload_shortcut.clone());
+        if shortcut_matches(&binding, key, ctrl, shift, alt) { return Some("unloadOtherTabs"); }
         if alt {
             return None;
         }
@@ -1336,6 +1449,27 @@ mod imp {
             (k, false) if k == b'D' as u32 => "bookmark",
             _ => return None,
         })
+    }
+
+    fn shortcut_matches(binding: &str, key: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if binding.is_empty() { return false; }
+        let mut parts: Vec<&str> = binding.split('+').collect();
+        let Some(name) = parts.pop() else { return false };
+        if parts.contains(&"ctrl") != ctrl || parts.contains(&"shift") != shift || parts.contains(&"alt") != alt { return false; }
+        let vk = match name {
+            "Space" => 0x20, "Enter" => 0x0d, "Backspace" => 0x08, "Delete" => 0x2e,
+            "ArrowLeft" => 0x25, "ArrowUp" => 0x26, "ArrowRight" => 0x27, "ArrowDown" => 0x28,
+            "Home" => 0x24, "End" => 0x23, "PageUp" => 0x21, "PageDown" => 0x22,
+            s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => s.as_bytes()[0].to_ascii_uppercase() as u32,
+            s if s.starts_with('F') => match s[1..].parse::<u32>() { Ok(n @ 1..=24) => 0x6f + n, _ => return false },
+            _ => return false,
+        };
+        vk == key
+    }
+
+    pub fn set_unload_shortcut(binding: String) -> Result<()> {
+        with(|b| b.unload_shortcut = binding);
+        Ok(())
     }
 
     pub(super) fn foreground(id: u32, generation: u32, allow_cover: bool) -> bool {
@@ -1993,6 +2127,23 @@ mod imp {
         return ![...document.querySelectorAll('audio, video')].some(e => !e.paused && !e.ended);
     })()"#;
 
+    /// For an unload the user asked for (the tab menu, Unload Other Tabs): only what would really be lost,
+    /// typed text and playing media. A text field or text area on screen whose text differs from what the
+    /// page gave it, a page in design mode, or media playing keeps the tab. An iframe, canvas or rich-text
+    /// box alone doesn't (nearly every site has one, so the automatic check above refuses almost every tab),
+    /// and neither do checkboxes, radios and selects, which sites set from their own code (YouTube ticks a
+    /// hidden checkbox, Wikipedia's appearance settings are radios) and whose loss costs nothing. Audio and
+    /// downloads are checked natively as well.
+    const SAFE_TO_UNLOAD: &str = r#"(() => {
+        if (document.designMode === "on") return false;
+        const text = /^(|text|search|email|url|tel|number|password)$/;
+        for (const e of document.querySelectorAll('input, textarea')) {
+            if (!e.getClientRects().length) continue;
+            if ((e instanceof HTMLTextAreaElement || text.test(e.type)) && e.value !== e.defaultValue) return false;
+        }
+        return ![...document.querySelectorAll('audio, video')].some(e => !e.paused && !e.ended);
+    })()"#;
+
     #[derive(Clone, Copy)]
     struct Idle {
         id: u32,
@@ -2024,6 +2175,73 @@ mod imp {
         busy
     }
 
+    // Called outside WebView2 callbacks. Validate again immediately before retiring the controller,
+    // since a tab can have been selected or navigated while its safety check was pending.
+    fn discard_idle(app: &AppHandle, idle: Idle) -> bool {
+        let id = idle.id;
+        if !with(|b| idle.valid(b) && b.active != Some(id)) {
+            return false;
+        }
+        let Some((_, w)) = tab_parts(id) else { return false };
+        if playing_audio(&w) || downloading(id) {
+            return false;
+        }
+        let url = read(|s| unsafe { w.Source(s) });
+        if super::web_url(&url).is_err() || !with(|b| idle.valid(b) && b.active != Some(id)) {
+            return false;
+        }
+        if close(id).is_err() {
+            return false;
+        }
+        with(|b| b.unloaded.insert(id, url));
+        let _ = app.emit_to("main", "browser-unloaded", id);
+        true
+    }
+
+    pub async fn unload(app: &AppHandle, ids: Vec<u32>) -> Result<Vec<u32>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut unloaded = Vec::new();
+        for id in ids.into_iter().filter(|id| seen.insert(*id)) {
+            let (started, start_rx) = tokio::sync::oneshot::channel();
+            let (answer, answer_rx) = tokio::sync::oneshot::channel();
+            run_wait(app, move |_| {
+                let idle = with(|b| {
+                    let t = b.tabs.get(&id)?;
+                    let since = t.hidden_since?;
+                    let i = b.instances.get(&id)?;
+                    let idle = Idle { id, generation: i.generation, since };
+                    if t.checking || b.active == Some(id) || !idle.valid(b) { return None; }
+                    b.tabs.get_mut(&id)?.checking = true;
+                    Some(idle)
+                });
+                let _ = started.send(idle);
+                if idle.is_some() {
+                    devtools(id, "Runtime.evaluate", serde_json::json!({"expression": SAFE_TO_UNLOAD, "returnByValue": true}), move |result| {
+                        let safe = result.as_ref().and_then(|v| v.pointer("/result/value")).and_then(|v| v.as_bool()) == Some(true);
+                        let _ = answer.send(safe);
+                    });
+                }
+                Ok(())
+            }).await?;
+            let Some(idle) = start_rx.await.ok().flatten() else { continue };
+            let safe = tokio::time::timeout(Duration::from_secs(2), answer_rx).await.ok().and_then(|v| v.ok()) == Some(true);
+            let (done, done_rx) = tokio::sync::oneshot::channel();
+            run_wait(app, move |app| {
+                let result = safe && discard_idle(app, idle);
+                with(|b| {
+                    if b.current(id, idle.generation) {
+                        if let Some(t) = b.tabs.get_mut(&id).filter(|t| t.hidden_since == Some(idle.since)) { t.checking = false; }
+                    }
+                });
+                let _ = done.send(result);
+                Ok(())
+            }).await?;
+            if done_rx.await.unwrap_or(false) { unloaded.push(id); }
+        }
+        Ok(unloaded)
+    }
+
+
     fn finish_idle(app: &AppHandle, idle: Idle, safe: bool) {
         let id = idle.id;
         let (unload, suspend) = with(|b| {
@@ -2043,19 +2261,11 @@ mod imp {
         if !unload && !suspend {
             return;
         }
-        let Some((_, w)) = tab_parts(id) else { return };
-        if playing_audio(&w) || downloading(id) {
-            return;
-        }
         if unload {
-            let url = read(|s| unsafe { w.Source(s) });
-            if super::web_url(&url).is_err() {
-                return;
-            }
-            let _ = close(id);
-            with(|b| b.unloaded.insert(id, url));
-            let _ = app.emit_to("main", "browser-unloaded", id);
+            discard_idle(app, idle);
         } else if suspend {
+            let Some((_, w)) = tab_parts(id) else { return };
+            if playing_audio(&w) || downloading(id) { return; }
             if let Ok(w3) = w.cast::<ICoreWebView2_3>() {
                 let done = TrySuspendCompletedHandler::create(Box::new(move |result, success| {
                     with(|b| {
@@ -2218,6 +2428,12 @@ mod imp {
             assert!(verify(&mut app, SAFE_TO_DISCARD));
             assert!(verify(&mut app, "document.body.innerHTML = '<textarea></textarea>'; document.body.firstChild.value = 'draft'; true"));
             assert!(!verify(&mut app, SAFE_TO_DISCARD));
+            assert!(!verify(&mut app, SAFE_TO_UNLOAD), "a visible edited field keeps the tab when asked too");
+            // What nearly every site has (an iframe, checkboxes and radios the page sets itself) blocks only
+            // the automatic unload.
+            assert!(verify(&mut app, "document.body.innerHTML = '<iframe></iframe><input type=checkbox hidden><input type=radio>'; document.body.children[1].checked = true; document.body.children[2].checked = true; true"));
+            assert!(!verify(&mut app, SAFE_TO_DISCARD));
+            assert!(verify(&mut app, SAFE_TO_UNLOAD));
             for id in 1..=11 {
                 close(id).unwrap();
             }
@@ -2290,6 +2506,47 @@ mod imp {
             });
             pump(&mut app, &|| answer.borrow().is_some());
             assert_eq!(answer.borrow_mut().take().unwrap().unwrap().pointer("/result/value"), Some(&serde_json::Value::Null), "recovery must respect CORS");
+
+            // Manual unload (the tab menu, Unload Other Tabs) with the timers off: a duplicate id is
+            // tried once; the tab in front, a pinned tab and a missing one are skipped.
+            set_sleep(None, None).unwrap();
+            for id in [20, 21, 22] {
+                create_tab(&handle, id, site.url.clone(), None).unwrap();
+                activate(&handle, id, false).unwrap();
+                pump(&mut app, &|| with(|b| b.tabs.get(&id).is_some_and(|t| t.visible) && b.instances[&id].navigation.is_none()));
+            }
+            keep_loaded(21, true).unwrap();
+            // (A tab still navigating is skipped by design: wait until all three are idle.)
+            pump(&mut app, &|| with(|b| [20, 21, 22].iter().all(|id| b.instances[id].navigation.is_none())));
+            let manual = |app: &mut tauri::App, ids: Vec<u32>| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tx.send(unload(&h, ids).await);
+                });
+                let result = RefCell::new(None);
+                pump(app, &|| {
+                    if let Ok(r) = rx.try_recv() {
+                        *result.borrow_mut() = Some(r);
+                    }
+                    result.borrow().is_some()
+                });
+                result.into_inner().unwrap().unwrap()
+            };
+            assert_eq!(manual(&mut app, vec![20, 20, 21, 22, 99]), vec![20]);
+            with(|b| {
+                assert!(!b.tabs.contains_key(&20) && !b.instances.contains_key(&20));
+                assert!(b.unloaded.get(&20).is_some_and(|u| u.starts_with(site.url.trim_end_matches('/'))), "keeps the same id and address");
+                assert!(b.tabs.contains_key(&21) && b.tabs.contains_key(&22));
+            });
+            assert_eq!(manual(&mut app, vec![20]), Vec::<u32>::new(), "already unloaded");
+            // Selecting it loads it again under the same id.
+            activate(&handle, 20, false).unwrap();
+            pump(&mut app, &|| with(|b| b.tabs.get(&20).is_some_and(|t| t.visible) && !b.unloaded.contains_key(&20)));
+            println!("Manual unload: 1 of 5 requests unloaded, reloaded under the same id");
+            for id in [20, 21, 22] {
+                close(id).unwrap();
+            }
             close(12).unwrap();
             assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty()));
             with(|b| b.env = None);
@@ -2307,6 +2564,18 @@ mod imp {
             assert!(!b.current(2, first));
             assert!(b.current(2, second));
             assert_eq!(b.active, Some(1));
+        }
+
+        #[test]
+        fn unload_shortcut_matches_only_its_own_chord() {
+            let x = 'X' as u32;
+            assert!(shortcut_matches("ctrl+shift+x", x, true, true, false));
+            assert!(!shortcut_matches("ctrl+shift+x", x, true, false, false));
+            assert!(!shortcut_matches("ctrl+shift+x", x, true, true, true));
+            assert!(!shortcut_matches("ctrl+shift+x", 'Y' as u32, true, true, false));
+            assert!(!shortcut_matches("", x, true, true, false), "unbound");
+            assert!(shortcut_matches("alt+F4", 0x73, false, false, true));
+            assert!(!shortcut_matches("ctrl+F25", 0x88, true, false, false));
         }
 
         #[test]
@@ -2339,13 +2608,16 @@ mod imp {
     use crate::error::{msg, Result};
     use tauri::AppHandle;
 
-    pub async fn run_wait(_: &AppHandle, _: impl FnOnce(&AppHandle) -> Result<()> + Send + 'static) -> Result<()> {
-        Ok(())
+    pub async fn run_wait<T: Default>(_: &AppHandle, _: impl FnOnce(&AppHandle) -> Result<T> + Send + 'static) -> Result<T> {
+        Ok(T::default())
     }
     pub fn run(_: &AppHandle, _: impl FnOnce(&AppHandle) -> Result<()> + Send + 'static) -> Result<()> {
         Err(msg("The browser is only available on Windows."))
     }
     pub async fn open(_: &AppHandle, _: &str) -> Result<u32> {
+        Err(msg("The browser is only available on Windows."))
+    }
+    pub async fn unload(_: &AppHandle, _: Vec<u32>) -> Result<Vec<u32>> {
         Err(msg("The browser is only available on Windows."))
     }
     pub fn navigate(_: &AppHandle, _: u32, _: &str) -> Result<()> {
@@ -2363,13 +2635,17 @@ mod imp {
     pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> {
         Ok(())
     }
+    pub fn set_unload_shortcut(_: String) -> Result<()> { Ok(()) }
     pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> {
         Ok(())
     }
-    pub fn menu_reveal(_: u32, _: Vec<crate::menu_layer::Frame>) -> Result<()> {
+    pub fn sidebar_menu(_: &AppHandle, _: u32, _: i32, _: i32, _: Vec<super::SidebarMenuRow>) -> Result<bool> {
+        Ok(false)
+    }
+    pub fn menu_reveal(_: u32, _: Vec<crate::menu_layer::Frame>, _: Option<crate::menu_layer::Shadow>) -> Result<()> {
         Ok(())
     }
-    pub fn menu_frost(_: u32, _: Vec<crate::menu_layer::Frame>) -> Result<()> {
+    pub fn menu_frost(_: u32, _: Vec<crate::menu_layer::Frame>, _: Option<crate::menu_layer::Shadow>) -> Result<()> {
         Ok(())
     }
     pub fn cover(_: &AppHandle, _: bool) -> Result<()> {
