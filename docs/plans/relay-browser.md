@@ -69,7 +69,7 @@ The two opt-in tests create hidden windows with temporary profiles. The first us
 
 ### Where to pick up
 
-[relay-browser-tabs.md](relay-browser-tabs.md) is implemented. Left from it: Ctrl+Shift+X while a page has focus, rebinding and unbinding it, the menu with a real mouse, and pinned, audio, edited and downloading tabs in a live session. Then searchable history and a downloads list. Leave the existing Windows release checks for later.
+[relay-browser-tabs.md](relay-browser-tabs.md) is implemented. Left from it: Ctrl+Shift+X while a page has focus, rebinding and unbinding it, menus, hover cards and toasts over a page with a real mouse (checked on screen in Dark with DevTools input only), and pinned, audio, edited and downloading tabs in a live session. Then searchable history and a downloads list. Leave the existing Windows release checks for later.
 
 Before a future release, check the signed build on a Windows desktop. Test rapid right-clicks on different targets, keyboard menus, modifiers, submenus, dismissal, Ctrl+K, focus transfer, site permission denial and approval, real downloads and OAuth popup sign-in. Use maximized and restored windows, multiple displays, 100/125/150% scale, Windows text size and 80/100/125% zoom. Record frame-by-frame transitions and check that the clicked element matches the menu target.
 
@@ -149,7 +149,7 @@ Native tabs, sidebar navigation, shared command and address bar, bookmarks, link
 - [x] User-initiated popups, one-time permission prompts, download approval, certificate blocking and a crash retry path.
 - [x] Restore tab order and active selection after restart. Load the selected tab first and defer background pages until selected.
 - [x] Add the frosted tab menu with Reload, Unload, Duplicate and Close Tab.
-- [ ] Add Unload Other Tabs (default Ctrl+Shift+X) with a Relay toast.
+- [x] Add Unload Other Tabs (default Ctrl+Shift+X) with a Relay toast.
 - [ ] Add searchable history and a downloads list.
 - [ ] Add find in page, zoom controls and per-site permission management.
 - [ ] Validate look-alike domain handling and full-screen warnings.
