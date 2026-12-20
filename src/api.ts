@@ -453,6 +453,7 @@ export const api = {
       call<AgentSession>("agent_new_session", { projectId, mode, plan, provider }),
     setProvider: (sessionId: string, provider: AgentProvider) => call<AgentSession>("agent_set_provider", { sessionId, provider }),
     codexModels: () => call<CodexModel[]>("agent_codex_models"),
+    geminiModels: () => call<CodexModel[]>("agent_gemini_models"),
     connections: () => call<AgentConnection[]>("agent_connections"),
     /** How full a session's context window is; read now for one that isn't running (the session event follows). */
     context: (sessionId: string, force = false) => call<ContextUsage | null>("agent_session_context", { sessionId, force }),

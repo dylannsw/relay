@@ -1425,7 +1425,7 @@ function CodeTab() {
     <div className="flex flex-col divide-y">
       <Subsection
         title="Agents"
-        description="Relay runs Claude Code and Codex on this PC, each with its own sign-in and plan limits."
+        description="Relay runs Claude Code, Codex and Gemini (through Antigravity CLI) on this PC, each with its own sign-in and plan limits."
         action={
           <Button variant="outline" size="sm" className="shrink-0" disabled={agents.loading} onClick={() => void agents.reload()}>
             {agents.loading ? <Spinner /> : <IconRefresh />}

@@ -1,7 +1,8 @@
-// Settings → Code: how Relay reaches Claude and Codex (each CLI and the login it uses) and how
+// Settings → Code: how Relay reaches Claude, Codex and Gemini (each CLI and the login it uses) and how
 // much of each plan's usage limits is used.
 import { useCallback, useEffect, useState } from "react";
 import { IconAlertCircle } from "@tabler/icons-react";
+import { AGENTS } from "@/agent/model-pick";
 import { ProviderIcon } from "@/agent/provider-icon";
 import type { AgentConnection, AgentUsage } from "@/agent/types";
 import { api, errorText } from "@/api";
@@ -11,7 +12,9 @@ import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const NAMES = { claude: "Claude Code", codex: "Codex" } as const;
+const NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini (Antigravity CLI)" } as const;
+/** What to run once to sign in, by agent. */
+const SIGN_IN = { claude: "claude", codex: "codex login", gemini: "agy" } as const;
 
 /** Reads both agents' connections; `reload` asks again (both agents' usage is read fresh each time). */
 export function useAgentConnections() {
@@ -46,7 +49,7 @@ export function AgentConnections({ list, error }: { list: AgentConnection[] | nu
     <div className="flex flex-col gap-3">
       {list
         ? list.map((c) => <ConnectionCard key={c.provider} c={c} />)
-        : (["claude", "codex"] as const).map((p) => <Skeleton key={p} className="h-40 rounded-xl" />)}
+        : (["claude", "codex", "gemini"] as const).map((p) => <Skeleton key={p} className="h-40 rounded-xl" />)}
     </div>
   );
 }
@@ -59,12 +62,12 @@ function ConnectionCard({ c }: { c: AgentConnection }) {
     <div className="rounded-xl border">
       <div className="flex items-center gap-4 p-4">
         <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted">
-          <ProviderIcon provider={c.provider === "codex" ? "openai" : "anthropic"} className="size-6" />
+          <ProviderIcon provider={AGENTS[c.provider].maker} className="size-6" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium">{NAMES[c.provider]}</div>
           <div className="truncate text-sm text-muted-foreground">
-            {who || (installed ? `Run ${c.provider === "codex" ? "codex login" : "claude"} once to sign in.` : "Relay can't find it on this PC.")}
+            {who || (installed ? `Run ${SIGN_IN[c.provider]} once to sign in.` : "Relay can't find it on this PC.")}
           </div>
         </div>
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -117,7 +120,7 @@ function UsageWindows({ provider, usage }: { provider: AgentConnection["provider
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        Read from {provider === "claude" ? "Claude Code" : "Codex"} {relativeTime(usage.at)}
+        Read from {provider === "gemini" ? "Antigravity CLI" : NAMES[provider]} {relativeTime(usage.at)}
       </p>
     </div>
   );

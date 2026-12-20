@@ -531,7 +531,7 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
     case "agent_new_session": {
       const s = session(`s${sessions.length + 1}-${Date.now()}`, args.projectId as string, "", 0, {
         started: false, mode: args.mode as AgentMode, plan: Boolean(args.plan), model: null, effort: null,
-        provider: args.provider === "codex" ? "codex" : "claude",
+        provider: args.provider === "codex" || args.provider === "gemini" ? args.provider : "claude",
       });
       sessions.unshift(s);
       items[s.id] = [];
@@ -540,8 +540,8 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
     case "agent_set_provider": {
       const s = sessions.find((x) => x.id === sid);
       if (!s) throw new Error("No such session.");
-      s.provider = args.provider === "codex" ? "codex" : "claude";
-      if (s.provider === "codex") s.plan = false;
+      s.provider = args.provider === "codex" || args.provider === "gemini" ? args.provider : "claude";
+      if (s.provider !== "claude") s.plan = false;
       return delay({ ...s }) as Promise<T>;
     }
     case "agent_session_context": {
@@ -566,7 +566,14 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
             { label: "5-hour limit", used: 86, resetsAt: at + 0.9 * h },
             { label: "Weekly limit", used: 3, resetsAt: at + 6 * 24 * h },
           ] } },
+        { provider: "gemini", path: "C:\\Users\\you\\AppData\\Local\\agy\\bin\\agy.exe", version: "1.6.1", signedIn: true, account: "you@gmail.com", plan: null, error: null,
+          usage: { at, windows: [{ label: "Weekly limit", used: 3, resetsAt: at + 6 * 24 * h }] } },
       ], 700) as Promise<T>;
+    }
+    case "agent_gemini_models": {
+      const steps = ["low", "medium", "high", "xhigh"];
+      const m = (id: string, label: string, isDefault = false) => ({ id, label, efforts: steps, defaultEffort: "high", isDefault });
+      return delay([m("gemini-helium", "Gemini Helium", true), m("gemini-4-hydrogen", "Gemini Hydrogen")]) as Promise<T>;
     }
     case "agent_codex_models": {
       const steps = ["low", "medium", "high", "xhigh", "max", "ultra"];

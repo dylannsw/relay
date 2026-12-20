@@ -253,6 +253,7 @@ fn main() {
             agent::agent_new_session,
             agent::agent_set_provider,
             agent::agent_codex_models,
+            agent::agent_gemini_models,
             agent::agent_connections,
             agent::agent_session_context,
             agent::agent_items,

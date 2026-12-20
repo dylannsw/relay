@@ -14,7 +14,7 @@ export interface AgentProject {
 export type AgentMode = "supervised" | "auto" | "acceptEdits" | "fullAccess";
 
 /** Which agent runs a session, fixed for its life. */
-export type AgentProvider = "claude" | "codex";
+export type AgentProvider = "claude" | "codex" | "gemini";
 
 /** A chat in the Claude app or Codex that can be imported into Relay. */
 export interface AgentImportable {
@@ -87,7 +87,7 @@ export interface ContextPart {
   deferred?: boolean;
 }
 
-/** A model Codex offers, from its `model/list`. */
+/** A model Codex or Gemini offers, from its CLI (Codex's `model/list`, `agy models`). */
 export interface CodexModel {
   id: string;
   label: string;

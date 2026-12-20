@@ -38,7 +38,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { ProviderIcon } from "@/agent/provider-icon";
-import { modelFor } from "@/agent/model-pick";
+import { AGENTS, modelFor } from "@/agent/model-pick";
 import { ago } from "./ago";
 import { ImportDialog } from "./import-dialog";
 import { RowChevron } from "@/components/sidebar-row";
@@ -85,7 +85,7 @@ export function ArchivedMenu() {
               onSelect={() => restoreSession(s.id).catch((e) => toast.error(errorText(e)))}
               className="gap-2.5"
             >
-              <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3.5 shrink-0" />
+              <ProviderIcon provider={AGENTS[s.provider].maker} className="size-3.5 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{s.title || "Untitled"}</span>
                 <span className="block truncate text-xs text-muted-foreground">{folder(s.projectId)}</span>
@@ -127,10 +127,10 @@ function SessionStatus({ s, done }: { s: AgentSession; done: boolean }) {
  */
 function SessionMeta({ s, children }: { s: AgentSession; children?: React.ReactNode }) {
   // The icon says which agent, so the model goes without it: "Opus 5.5", not "Claude Opus 5.5".
-  const model = s.model ? modelFor(s.model, s.provider).label.replace(/^(Claude|Codex|OpenAI)\s+/i, "") : "";
+  const model = s.model ? modelFor(s.model, s.provider).label.replace(/^(Claude|Codex|OpenAI|Gemini)\s+/i, "") : "";
   return (
     <span className="flex h-4 min-w-0 items-center gap-1.5 text-xs font-normal text-muted-foreground">
-      <ProviderIcon provider={s.provider === "codex" ? "openai" : "anthropic"} className="size-3 shrink-0 opacity-60" />
+      <ProviderIcon provider={AGENTS[s.provider].maker} className="size-3 shrink-0 opacity-60" />
       <span className="min-w-0 truncate">{model}</span>
       {/* Imported from the Claude app or Codex: a refresh icon, the source in its tooltip. */}
       {s.origin && (
@@ -476,7 +476,7 @@ export function CodeSidebarItems() {
       <SidebarGroupLabel>Projects</SidebarGroupLabel>
       <SidebarGroupContent>
         {agent.loaded && agent.projects.length === 0 && (
-          <p className="px-2 py-2 text-xs text-muted-foreground">Start a session with New Session, or bring one in from the Claude app or Codex with Import Chat.</p>
+          <p className="px-2 py-2 text-xs text-muted-foreground">Start a session with New Session, or bring one in from the Claude app, Codex or Antigravity with Import Chat.</p>
         )}
         <SidebarMenu>
           {projects.map((p) => (
@@ -508,7 +508,7 @@ export function CodeSidebarItems() {
             <AlertDialogDescription>
               {removing?.sessions.length === 1 ? "Its session leaves" : `Its ${removing?.sessions.length} sessions leave`} Relay too
               {removing?.sessions.some((s) => s.running) ? ", and any that are working are stopped" : ""}. Nothing is deleted: the
-              folder and its chats stay, in the Claude app and Codex too. Add the folder again to bring them back.
+              folder and its chats stay, in the Claude app, Codex and Antigravity too. Add the folder again to bring them back.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -527,11 +527,11 @@ export function CodeSidebarItems() {
             <AlertDialogDescription>
               {one
                 ? allImported
-                  ? `"${deleting?.sessions[0]?.title || "New session"}" will be removed from Relay. The chat itself stays in the Claude app or Codex, and you can import it again.`
+                  ? `"${deleting?.sessions[0]?.title || "New session"}" will be removed from Relay. The chat itself stays in the app it came from, and you can import it again.`
                   : `"${deleting?.sessions[0]?.title || "New session"}" and its history will be deleted for good. Archive it instead to keep it.`
                 : allImported
-                  ? `Every session in ${deleting?.project?.name} will be removed from Relay. The chats stay in the Claude app or Codex, and you can import them again.`
-                  : `Every session in ${deleting?.project?.name} and their history will be deleted for good${someImported ? ", except chats you imported, which stay in the Claude app or Codex" : ""}. Archive them instead to keep them.`}
+                  ? `Every session in ${deleting?.project?.name} will be removed from Relay. The chats stay in the apps they came from, and you can import them again.`
+                  : `Every session in ${deleting?.project?.name} and their history will be deleted for good${someImported ? ", except chats you imported, which stay in the apps they came from" : ""}. Archive them instead to keep them.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

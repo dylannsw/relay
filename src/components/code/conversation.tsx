@@ -35,7 +35,7 @@ import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { clearSuggestion, deleteSession, isImported, justStepped, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
-import { EFFORTS, effortsFor, loadCodexModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
+import { EFFORTS, effortsFor, AGENTS, AGENT_ORDER, loadModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
@@ -177,7 +177,7 @@ function ModeKey({ n, on }: { n: number; on: boolean }) {
 }
 
 /** The agent running a session, as the UI names it. */
-const agentName = (s: AgentSession) => (s.provider === "codex" ? "Codex" : "Claude");
+const agentName = (s: AgentSession) => AGENTS[s.provider].name;
 
 /** Low stays grey; Medium to Ultra run teal, blue, indigo, purple, rose (see --effort-* in styles.css). */
 const EFFORT_TINT: (string | undefined)[] = [
@@ -235,21 +235,23 @@ export function ModelMenu({ session, onProvider }: {
 }) {
   usePickVersion();
   const provider = session.provider;
-  // Claude or Codex: chosen before the first message, then kept.
+  // Claude, Codex or Gemini: chosen before the first message, then kept.
   const canSwitch = !session.started;
   useEffect(() => {
-    if (provider === "codex" || canSwitch) void loadCodexModels();
+    if (canSwitch) AGENT_ORDER.forEach((p) => void loadModels(p));
+    else void loadModels(provider);
   }, [provider, canSwitch]);
   const { model, effort } = pickFor(session);
   const current = modelFor(model, provider);
-  // One list: Claude's models, then Codex's under a divider (only the session's own once it has started).
+  // One list: Claude's models, then Codex's and Gemini's under dividers (only the session's own once it has started;
+  // an agent that isn't installed lists nothing, so it has no section).
   // A model the saved file names that isn't in its list still shows, checked, at the top; also while
   // Codex's list is empty (not loaded yet, or Codex unavailable).
   const section = (p: AgentSession["provider"]) => {
     const list = modelsFor(p);
     return p !== provider || !model || list.some((m) => m.id === model) ? list : [current, ...list];
   };
-  const sections = (canSwitch ? (["claude", "codex"] as const) : [provider]).map((p) => ({ p, models: section(p) }));
+  const sections = (canSwitch ? AGENT_ORDER : [provider]).map((p) => ({ p, models: section(p) })).filter((s) => s.models.length > 0);
   // The model's own steps (Codex models differ); the slider moves along them.
   const steps = effortsFor(provider, model);
   const picked = steps.indexOf((effort ?? current.defaultEffort ?? "medium") as Effort);
@@ -611,7 +613,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
 
   // Your messages' Rewind and Edit (items.tsx), as in the Claude app. Claude sessions only, and
   // not while a turn is going here or in another app.
-  const canRewind = session.provider !== "codex" && !session.running && !session.busyElsewhere;
+  const canRewind = session.provider === "claude" && !session.running && !session.busyElsewhere;
   const sessionNow = useRef(session);
   sessionNow.current = session;
   const messageActions = useMemo(() => {

@@ -8,14 +8,24 @@ import { api } from "@/api";
 import type { AgentProvider, AgentSession } from "./types";
 
 /** Who makes a model, for its icon. */
-export type Provider = "anthropic" | "openai";
+export type Provider = "anthropic" | "openai" | "google";
+
+/** Each agent's maker (for its icon) and its name in the UI. */
+export const AGENTS: Record<AgentProvider, { maker: Provider; name: string }> = {
+  claude: { maker: "anthropic", name: "Claude" },
+  codex: { maker: "openai", name: "Codex" },
+  gemini: { maker: "google", name: "Gemini" },
+};
+
+/** Every agent, in the order the model menu lists them. */
+export const AGENT_ORDER: AgentProvider[] = ["claude", "codex", "gemini"];
 
 export interface AgentModel {
   /** What `claude --model` (or Codex's `model`) takes; "" leaves it to the agent's own default. */
   id: string;
   label: string;
   provider: Provider;
-  /** Codex: the effort steps this model offers, and its default. Claude's are `CLAUDE_EFFORTS`. */
+  /** Codex and Gemini: the effort steps this model offers, and its default. Claude's are `CLAUDE_EFFORTS`. */
   efforts?: string[];
   defaultEffort?: string | null;
 }
@@ -43,34 +53,40 @@ export type Effort = (typeof EFFORTS)[number]["id"];
 /** Claude Code's steps: low to max. */
 const CLAUDE_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
-/** Codex's models, from `model/list` (the Codex app's own list, so new models appear by themselves). */
-let codexModels: AgentModel[] = [];
-let codexLoading: Promise<void> | null = null;
+/**
+ * Codex's and Gemini's models, asked of each CLI (Codex's `model/list`, `agy models`), so new models
+ * appear by themselves.
+ */
+const listed: Record<"codex" | "gemini", AgentModel[]> = { codex: [], gemini: [] };
+const loading: Partial<Record<"codex" | "gemini", Promise<void>>> = {};
 
-/** Asks the backend for Codex's models, once (again after a failure). */
-export function loadCodexModels() {
-  codexLoading ??= api.agent
-    .codexModels()
+/** Asks the backend for an agent's models, once (again after a failure). Claude's are built in. */
+export function loadModels(provider: AgentProvider) {
+  if (provider === "claude") return Promise.resolve();
+  const ask = provider === "codex" ? api.agent.codexModels : api.agent.geminiModels;
+  loading[provider] ??= ask()
     .then((list) => {
-      codexModels = list.map((m) => ({ id: m.id, label: m.label, provider: "openai", efforts: m.efforts, defaultEffort: m.defaultEffort }));
+      const maker = AGENTS[provider].maker;
+      listed[provider] = list.map((m) => ({ id: m.id, label: m.label, provider: maker, efforts: m.efforts, defaultEffort: m.defaultEffort }));
       notify();
     })
     .catch(() => {
-      codexLoading = null;
+      delete loading[provider];
     });
-  return codexLoading;
+  return loading[provider];
 }
 
 /** The models the menu lists for a provider. */
 export function modelsFor(provider: AgentProvider): AgentModel[] {
   if (provider === "claude") return MODELS;
-  return codexModels;
+  return listed[provider];
 }
 
 /** The effort steps a model offers, low to high. */
 export function effortsFor(provider: AgentProvider, model: string): Effort[] {
   if (provider === "claude") return CLAUDE_EFFORTS;
-  const m = codexModels.find((x) => x.id === model) ?? codexModels[0];
+  const list = listed[provider];
+  const m = list.find((x) => x.id === model) ?? list[0];
   const steps = (m?.efforts ?? []).filter((e): e is Effort => EFFORTS.some((x) => x.id === e));
   return steps.length ? steps : CLAUDE_EFFORTS;
 }
@@ -86,7 +102,7 @@ export interface ModelPick {
 type PickSession = Pick<AgentSession, "id" | "model" | "effort" | "provider">;
 
 /** Each provider remembers its own last pick: a Claude model means nothing to Codex. */
-const KEYS: Record<AgentProvider, string> = { claude: "code-model-pick", codex: "code-model-pick-codex" };
+const KEYS: Record<AgentProvider, string> = { claude: "code-model-pick", codex: "code-model-pick-codex", gemini: "code-model-pick-gemini" };
 
 function readLast(provider: AgentProvider): ModelPick {
   try {
@@ -100,13 +116,14 @@ function readLast(provider: AgentProvider): ModelPick {
 const asEffort = (v: unknown): Effort | null => EFFORTS.find((e) => e.id === v)?.id ?? null;
 
 /** The last pick made in any session of each provider: where a session with no history yet starts. */
-const lastBy: Record<AgentProvider, ModelPick> = { claude: readLast("claude"), codex: readLast("codex") };
+const lastBy: Record<AgentProvider, ModelPick> = { claude: readLast("claude"), codex: readLast("codex"), gemini: readLast("gemini") };
 
 const PROVIDER_KEY = "code-provider";
 /** The agent a new session starts with: the one picked last. */
 export function lastProvider(): AgentProvider {
   try {
-    return localStorage.getItem(PROVIDER_KEY) === "codex" ? "codex" : "claude";
+    const p = localStorage.getItem(PROVIDER_KEY);
+    return p === "codex" || p === "gemini" ? p : "claude";
   } catch {
     return "claude";
   }
@@ -171,7 +188,7 @@ export function usePickVersion() {
 export function modelFor(id: string, provider: AgentProvider = "claude"): AgentModel {
   const known = modelsFor(provider).find((m) => m.id === id);
   if (known) return known;
-  if (provider === "codex") return { id, label: id, provider: "openai" };
+  if (provider !== "claude") return { id, label: id, provider: AGENTS[provider].maker };
   // claude-opus-4-1-20250805 -> Claude Opus 4.1
   const words: string[] = [];
   for (const part of id.replace(/-\d{8}$/, "").split("-")) {

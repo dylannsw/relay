@@ -1,8 +1,8 @@
-//! The Code page's backend: Claude Code and Codex sessions, run by the `claude` and `codex` CLIs
-//! installed on this PC with their own logins. One process per open session. `claude.rs` and
-//! `codex.rs` know each one's format; this file runs the processes and tells the UI. Relay's
-//! projects and sessions are kept in agent.db (`store.rs`); chats started in the Claude app or
-//! Codex join the list only when imported.
+//! The Code page's backend: Claude Code, Codex and Gemini sessions, run by the `claude`, `codex`
+//! and `agy` (Antigravity) CLIs installed on this PC with their own logins. One process per open
+//! session. `claude.rs`, `codex.rs` and `gemini.rs` know each one's format; this file runs the
+//! processes and tells the UI. Relay's projects and sessions are kept in agent.db (`store.rs`);
+//! chats started in the Claude app, Codex or Antigravity join the list only when imported.
 //!
 //! History comes from the file each CLI saves for a conversation, the same one its desktop app
 //! reads and writes, so a conversation looks the same in both. While a session runs in Relay, it
@@ -14,6 +14,7 @@
 
 mod claude;
 mod codex;
+mod gemini;
 pub mod git;
 mod store;
 mod types;
@@ -116,6 +117,8 @@ pub struct Agent {
     desktop: FileCache<DesktopSession>,
     /// Codex: the reader process and your threads as last listed.
     codex: Mutex<CodexState>,
+    /// Gemini (Antigravity): the reader process and your conversations as last listed.
+    gemini: Mutex<GeminiState>,
     /// Claude's usage limits as its last reply in Relay reported them, kept in `usage_file`.
     claude_usage: Mutex<Option<Usage>>,
     usage_file: PathBuf,
@@ -138,10 +141,22 @@ struct CodexState {
     threads: Vec<codex::Thread>,
 }
 
-/// A live session's adapter: Claude's or Codex's. Both give the same actions.
+/// What Relay knows of Gemini outside the sessions it runs, as for Codex: your conversations,
+/// listed again only when one changes, by a long-lived `agy acp` kept for reading.
+#[derive(Default)]
+struct GeminiState {
+    /// Off in tests, which mustn't start the real Antigravity.
+    enabled: bool,
+    reader: Option<gemini::Reader>,
+    stamp: Option<Vec<(u64, SystemTime)>>,
+    threads: Vec<gemini::Thread>,
+}
+
+/// A live session's adapter: Claude's, Codex's or Gemini's. All give the same actions.
 enum Driver {
     Claude(Adapter),
     Codex(codex::Adapter),
+    Gemini(gemini::Adapter),
 }
 
 impl Driver {
@@ -149,30 +164,43 @@ impl Driver {
         match self {
             Driver::Claude(a) => a.handle(v),
             Driver::Codex(a) => a.handle(v),
+            Driver::Gemini(a) => a.handle(v),
         }
     }
     fn has_pending(&self) -> bool {
         match self {
             Driver::Claude(a) => a.has_pending(),
             Driver::Codex(a) => a.has_pending(),
+            Driver::Gemini(a) => a.has_pending(),
         }
     }
     fn pending_count(&self) -> usize {
         match self {
             Driver::Claude(a) => a.pending_count(),
             Driver::Codex(a) => a.pending_count(),
+            Driver::Gemini(a) => a.pending_count(),
         }
     }
     fn cancel_pending(&mut self) -> Vec<Item> {
         match self {
             Driver::Claude(a) => a.cancel_pending(),
             Driver::Codex(a) => a.cancel_pending(),
+            Driver::Gemini(a) => a.cancel_pending(),
         }
     }
     fn request_input(&self, request_id: &str) -> Option<(String, Value)> {
         match self {
             Driver::Claude(a) => a.request_input(request_id),
             Driver::Codex(a) => a.request_input(request_id),
+            Driver::Gemini(a) => a.request_input(request_id),
+        }
+    }
+    /// The agent's name, for messages.
+    fn name(&self) -> &'static str {
+        match self {
+            Driver::Claude(_) => "Claude Code",
+            Driver::Codex(_) => "Codex",
+            Driver::Gemini(_) => "Antigravity CLI",
         }
     }
 }
@@ -278,6 +306,7 @@ impl Agent {
             desktop_dirs: claude::desktop_session_dirs(),
             desktop: Mutex::new(HashMap::new()),
             codex: Mutex::new(CodexState { enabled: cfg!(not(test)), ..Default::default() }),
+            gemini: Mutex::new(GeminiState { enabled: cfg!(not(test)), ..Default::default() }),
             claude_usage: Mutex::new(std::fs::read(data_dir.join("claude-usage.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())),
             usage_file: data_dir.join("claude-usage.json"),
             context: Mutex::new(HashMap::new()),
@@ -300,6 +329,7 @@ impl Agent {
                 let mut roots: Vec<_> = projects.iter().filter_map(Self::transcript_dir).map(|d| (d, NonRecursive)).collect();
                 roots.extend(agent.desktop_dirs.iter().map(|d| (d.clone(), NonRecursive)));
                 roots.extend(codex::home().map(|d| (d, NonRecursive)));
+                roots.extend(gemini::conversations_dir().map(|d| (d, NonRecursive)));
                 roots
             }
         };
@@ -346,7 +376,8 @@ impl Agent {
             *seen = Some(now);
             changed
         };
-        let threads = self.codex_refresh();
+        let mut threads = self.codex_refresh();
+        threads.extend(self.gemini_refresh());
         if changed.is_empty() && threads.is_empty() {
             return;
         }
@@ -372,7 +403,7 @@ impl Agent {
                 notify(id);
             }
         }
-        // Codex threads used or added anywhere, by the session that shows each.
+        // Codex threads and Gemini conversations used or added anywhere, by the session that shows each.
         for thread in threads {
             if let Some(s) = stored.iter().find(|s| s.thread_id.as_deref() == Some(thread.as_str()) || s.id == thread) {
                 notify(&s.id);
@@ -478,6 +509,80 @@ impl Agent {
         self.codex.lock().unwrap().threads.iter().filter(|t| !codex::scratch_folder(&t.cwd)).cloned().collect()
     }
 
+    /// Gemini as Settings shows it: Antigravity CLI, its Google login and its quota. Antigravity has
+    /// no sign-in check of its own: reading the quota needs an account, so it's what says signed in.
+    fn gemini_connection(&self) -> AgentConnection {
+        let mut c = AgentConnection { provider: Provider::Gemini, path: None, version: None, signed_in: false, account: None, plan: None, usage: None, error: None };
+        let Some(path) = gemini::find_cli() else {
+            c.error = Some(gemini::NOT_INSTALLED.into());
+            return c;
+        };
+        c.version = gemini::version(&path);
+        c.path = Some(path.display().to_string());
+        match gemini::usage(&path) {
+            Ok(windows) => {
+                c.signed_in = true;
+                c.account = gemini::account();
+                c.usage = (!windows.is_empty()).then(|| Usage { windows, at: now_ms() });
+            }
+            Err(e) => c.error = Some(e.to_string()),
+        }
+        c
+    }
+
+    /// Runs `f` with the Gemini reader, starting it (again) if needed. None when Antigravity CLI
+    /// isn't installed, or in tests.
+    fn gemini_read<T>(&self, f: impl FnOnce(&mut gemini::Reader) -> Result<T>) -> Option<Result<T>> {
+        let mut st = self.gemini.lock().unwrap();
+        if !st.enabled {
+            return None;
+        }
+        if !st.reader.as_mut().is_some_and(|r| r.alive()) {
+            let exe = gemini::find_cli()?;
+            match gemini::Reader::start(&exe) {
+                Ok(r) => st.reader = Some(r),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(f(st.reader.as_mut().unwrap()))
+    }
+
+    /// Lists your Gemini conversations again if one was added or used. Returns the ones that are
+    /// new or changed since the last list (none the first time).
+    fn gemini_refresh(&self) -> Vec<String> {
+        let stamp = gemini::index_stamp();
+        {
+            let st = self.gemini.lock().unwrap();
+            if !st.enabled || stamp.is_none() || (st.stamp == stamp && st.stamp.is_some()) {
+                return vec![];
+            }
+        }
+        let threads = match self.gemini_read(|r| r.threads()) {
+            Some(Ok(t)) => t,
+            Some(Err(e)) => {
+                eprintln!("[agent] couldn't list Gemini conversations: {e}");
+                return vec![];
+            }
+            None => return vec![],
+        };
+        let mut st = self.gemini.lock().unwrap();
+        let first = st.stamp.is_none();
+        let before: HashMap<&str, i64> = st.threads.iter().map(|t| (t.id.as_str(), t.updated_at)).collect();
+        let changed = if first {
+            vec![]
+        } else {
+            threads.iter().filter(|t| before.get(t.id.as_str()) != Some(&t.updated_at)).map(|t| t.id.clone()).collect()
+        };
+        st.stamp = stamp;
+        st.threads = threads;
+        changed
+    }
+
+    fn gemini_threads(&self) -> Vec<gemini::Thread> {
+        self.gemini_refresh();
+        self.gemini.lock().unwrap().threads.clone()
+    }
+
     fn db<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.db.lock().map_err(|_| msg("Agent database lock poisoned"))?;
         f(&conn)
@@ -526,6 +631,9 @@ impl Agent {
         // An imported Codex chat keeps Codex's thread id as its own.
         if s.provider == Provider::Codex && s.thread_id.as_deref() == Some(s.id.as_str()) {
             s.origin = Some("Codex app".into());
+        }
+        if s.provider == Provider::Gemini && s.thread_id.as_deref() == Some(s.id.as_str()) {
+            s.origin = Some("Antigravity".into());
         }
         s.context = s.context.take().map(|c| Self::as_app_shows(&s, c));
         s
@@ -633,8 +741,10 @@ impl Agent {
             self.stop_session_process(id);
         }
         let session = self.db(|c| store::session(c, id))?;
-        if session.provider == Provider::Codex {
-            return self.start_codex(session, model, effort);
+        match session.provider {
+            Provider::Codex => return self.start_codex(session, model, effort),
+            Provider::Gemini => return self.start_gemini(session, model, effort),
+            Provider::Claude => {}
         }
         let project = self.db(|c| store::project(c, &session.project_id))?;
         if !Path::new(&project.path).is_dir() {
@@ -686,7 +796,7 @@ impl Agent {
         let items = self.saved_items(&session.id)?;
         let runtime = tauri::async_runtime::handle();
         let _guard = runtime.inner().enter();
-        let mut child = cmd.spawn().map_err(|e| msg(format!("Couldn't start {}: {e}", if matches!(driver, Driver::Codex(_)) { "Codex" } else { "Claude Code" })))?;
+        let mut child = cmd.spawn().map_err(|e| msg(format!("Couldn't start {}: {e}", driver.name())))?;
 
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let live = Arc::new(Live {
@@ -782,6 +892,33 @@ impl Agent {
         self.run_process(&session, cmd, Driver::Codex(adapter), first, model, effort)
     }
 
+    /// A Gemini session's `agy acp`, started in its project: a new conversation, or the one it has,
+    /// resumed. Full access is a flag it takes only as it starts, like Codex's mode.
+    fn start_gemini(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>) -> Result<Arc<Live>> {
+        let project = self.db(|c| store::project(c, &session.project_id))?;
+        if !Path::new(&project.path).is_dir() {
+            return Err(msg(format!("The project folder {} doesn't exist any more.", project.path)));
+        }
+        let cli = gemini::find_cli().ok_or_else(|| msg(gemini::NOT_INSTALLED))?;
+        // Turn ends are numbered by the messages you've sent, as history numbers them.
+        let turns = self.saved_items(&session.id)?.iter().filter(|i| matches!(i.body, ItemBody::User { .. })).count();
+        let runtime = tauri::async_runtime::handle();
+        let _guard = runtime.inner().enter();
+        let mut cmd = tokio::process::Command::new(&cli);
+        cmd.args(gemini::args(session.mode))
+            .current_dir(&project.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let acp_id = session.thread_id.clone().or_else(|| session.started.then(|| session.id.clone()));
+        let mut adapter = gemini::Adapter::new(&session.id, acp_id, &project.path, session.mode, model.clone(), effort.clone(), turns);
+        let first = adapter.start();
+        self.run_process(&session, cmd, Driver::Gemini(adapter), first, model, effort)
+    }
+
     fn on_line(self: &Arc<Self>, id: &str, live: &Arc<Live>, v: &Value) {
         let actions = live.adapter.lock().unwrap().handle(v);
         for action in actions {
@@ -854,7 +991,8 @@ impl Agent {
         // Mid-turn means it didn't stop because we asked it to.
         if live.running.swap(false, Ordering::SeqCst) {
             let tail: Vec<String> = live.stderr.lock().unwrap().iter().cloned().collect();
-            let mut text = format!("Claude stopped unexpectedly (exit code {}).", code.map_or("unknown".into(), |c| c.to_string()));
+            let who = if matches!(&*live.adapter.lock().unwrap(), Driver::Gemini(_)) { "Gemini" } else { "Claude" };
+            let mut text = format!("{who} stopped unexpectedly (exit code {}).", code.map_or("unknown".into(), |c| c.to_string()));
             if !tail.is_empty() {
                 text.push_str("\n\n");
                 text.push_str(&tail.join("\n"));
@@ -944,6 +1082,7 @@ impl Agent {
         let mut out: Vec<(String, i64)> = self.desktop_sessions().into_iter().filter(|d| !d.archived).map(|d| (d.cwd, d.updated_at)).collect();
         // A thread in a temp folder (a throwaway run, like Relay's own live test) makes no project.
         out.extend(self.codex_threads().into_iter().filter(|t| !codex::temp_folder(&t.cwd)).map(|t| (t.cwd, t.updated_at)));
+        out.extend(self.gemini_threads().into_iter().filter(|t| !codex::temp_folder(&t.cwd)).map(|t| (t.cwd, t.updated_at)));
         out
     }
 
@@ -1049,6 +1188,19 @@ impl Agent {
                 }
             }
         }
+        // A Gemini session shows its conversation's latest activity, and Antigravity's title for it
+        // where it has no name of its own yet.
+        if out.iter().any(|s| s.provider == Provider::Gemini) {
+            let threads = self.gemini_threads();
+            for s in out.iter_mut().filter(|s| s.provider == Provider::Gemini) {
+                if let Some(t) = threads.iter().find(|t| s.thread_id.as_deref() == Some(t.id.as_str())) {
+                    s.updated_at = s.updated_at.max(t.updated_at);
+                    if !s.renamed && !t.title.is_empty() && s.title.is_empty() {
+                        s.title = t.title.clone();
+                    }
+                }
+            }
+        }
         out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         Ok(out)
     }
@@ -1073,6 +1225,14 @@ impl Agent {
                 continue;
             }
             out.push(Importable { id: t.id, provider: Provider::Codex, title: t.title, folder: t.cwd, updated_at: t.updated_at });
+        }
+        // Relay's own Gemini sessions keep Antigravity's id as their thread, so they aren't offered.
+        let threads: HashSet<String> = self.db(store::sessions)?.into_iter().filter_map(|s| s.thread_id).collect();
+        for t in self.gemini_threads() {
+            if taken.contains(&t.id) || threads.contains(&t.id) || codex::temp_folder(&t.cwd) {
+                continue;
+            }
+            out.push(Importable { id: t.id, provider: Provider::Gemini, title: t.title, folder: t.cwd, updated_at: t.updated_at });
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         Ok(out)
@@ -1153,6 +1313,10 @@ impl Agent {
     }
 
     async fn read_context_now(self: &Arc<Self>, s: &Session, live: Option<Arc<Live>>) -> Option<ContextUsage> {
+        // Antigravity reports it only while a session runs, after each model call.
+        if s.provider == Provider::Gemini {
+            return None;
+        }
         if s.provider == Provider::Codex {
             let thread = s.thread_id.clone().or_else(|| s.started.then(|| s.id.clone()))?;
             let listed = self.codex.lock().unwrap().threads.iter().find(|t| t.id == thread).and_then(|t| t.path.clone());
@@ -1187,6 +1351,9 @@ impl Agent {
 
     /// Claude Code's saved file, with what Relay knows on top. Empty before the first message.
     fn saved_items(&self, session_id: &str) -> Result<Vec<Item>> {
+        if let Some(thread) = self.gemini_thread_for(session_id) {
+            return self.gemini_items(session_id, thread);
+        }
         let mut items = match self.codex_thread_for(session_id) {
             Some(Some(thread)) => match self.codex_read(|r| r.read(&thread)) {
                 Some(Ok(t)) => codex::read_thread(&t, session_id),
@@ -1230,11 +1397,121 @@ impl Agent {
         Ok(items)
     }
 
+    /// The Gemini conversation a session shows, if it's a Gemini session: Some(None) for one that
+    /// hasn't started its conversation yet.
+    fn gemini_thread_for(&self, session_id: &str) -> Option<Option<gemini::Thread>> {
+        let find = |id: &str| self.gemini.lock().unwrap().threads.iter().find(|t| t.id == id).cloned();
+        match self.db(|c| store::session(c, session_id)) {
+            Ok(s) if s.provider == Provider::Gemini => {
+                let Some(id) = s.thread_id.or_else(|| s.started.then(|| s.id.clone())) else { return Some(None) };
+                // One just started may not be listed yet: list again, then fall back to its folder.
+                let thread = find(&id).or_else(|| {
+                    self.gemini_refresh();
+                    find(&id)
+                });
+                let thread = thread.or_else(|| {
+                    let project = self.db(|c| store::project(c, &s.project_id)).ok()?;
+                    Some(gemini::Thread { id, cwd: project.path, title: String::new(), updated_at: s.updated_at })
+                });
+                Some(thread)
+            }
+            Ok(_) => None,
+            Err(_) => find(session_id).map(Some),
+        }
+    }
+
+    /// A Gemini conversation's history, replayed by Antigravity, with what Relay knows on top. Its
+    /// history has no times, so Relay's own turn ends (with their times and lengths) stand in for
+    /// the ones it makes, and each turn's changed-files card follows the turn it was recorded for.
+    fn gemini_items(&self, session_id: &str, thread: Option<gemini::Thread>) -> Result<Vec<Item>> {
+        let mut items = match thread {
+            Some(t) => match self.gemini_read(|r| r.read(&t)) {
+                Some(Ok(updates)) => gemini::read_history(&updates, session_id, t.updated_at),
+                Some(Err(e)) => {
+                    eprintln!("[agent] couldn't read Gemini conversation {}: {e}", t.id);
+                    vec![]
+                }
+                None => vec![],
+            },
+            None => vec![],
+        };
+        let mut rest: Vec<Item> = vec![];
+        if let Some(x) = self.extras.lock().unwrap().get(session_id) {
+            for item in &mut items {
+                if let ItemBody::Tool { approval, .. } = &mut item.body {
+                    if let Some(a) = x.approvals.get(&item.id) {
+                        *approval = Some(a.clone());
+                    }
+                }
+            }
+            for extra in &x.items {
+                match items.iter_mut().find(|i| i.id == extra.id) {
+                    Some(old) => *old = extra.clone(),
+                    None => rest.push(extra.clone()),
+                }
+            }
+        }
+        // Times run forward: each item takes the earliest time of a turn end after it.
+        let mut at = i64::MAX;
+        for item in items.iter_mut().rev() {
+            at = at.min(item.created_at);
+            item.created_at = at;
+        }
+        for change in self.db(|c| store::changes(c, session_id)).unwrap_or_default() {
+            let after = change.id.split_once('@').map(|(_, turn)| turn.to_string());
+            match after.and_then(|turn| items.iter().position(|i| i.id == turn)) {
+                Some(i) => {
+                    let mut change = change;
+                    change.created_at = items[i].created_at;
+                    items.insert(i + 1, change);
+                }
+                None => rest.push(change),
+            }
+        }
+        for extra in rest {
+            let at = items.partition_point(|i| i.created_at <= extra.created_at);
+            items.insert(at, extra);
+        }
+        for (i, item) in items.iter_mut().enumerate() {
+            item.seq = i as i64 + 1;
+        }
+        Ok(items)
+    }
+
     /// Brings a conversation from the Claude app into Relay, the first time you send in it. Only
     /// its settings are kept: its history stays in Claude Code's file.
     fn adopt(&self, session_id: &str) -> Result<()> {
         if self.db(|c| store::session(c, session_id)).is_ok() {
             return Ok(());
+        }
+        let gemini_thread = self.gemini.lock().unwrap().threads.iter().find(|t| t.id == session_id).cloned();
+        if let Some(t) = gemini_thread {
+            let project = self.db(store::projects)?.into_iter().find(|p| folder_key(&p.path) == folder_key(&t.cwd)).ok_or(crate::error::Error::NotFound)?;
+            let mode = self.db(store::sessions)?.first().map(|s| s.mode).unwrap_or(Mode::Supervised);
+            let session = Session {
+                id: t.id.clone(),
+                project_id: project.id,
+                title: t.title,
+                mode,
+                plan: false,
+                started: true,
+                model: None,
+                effort: None,
+                created_at: t.updated_at,
+                updated_at: t.updated_at,
+                from_claude: false,
+                renamed: false,
+                hidden: false,
+                live: false,
+                running: false,
+                waiting: 0,
+                busy_elsewhere: false,
+                context: None,
+                origin: Some("Antigravity".into()),
+                provider: Provider::Gemini,
+                thread_id: Some(t.id),
+            };
+            return self.db(|c| store::save_session(c, &session));
         }
         let thread = self.codex.lock().unwrap().threads.iter().find(|t| t.id == session_id).cloned();
         if let Some(t) = thread {
@@ -1350,6 +1627,7 @@ impl Agent {
         let lines = match &mut *live.adapter.lock().unwrap() {
             Driver::Claude(_) => vec![claude::user_message_with(text, images, &uuid)],
             Driver::Codex(a) => a.turn(text, images),
+            Driver::Gemini(a) => a.turn(text, images),
         };
         for line in lines {
             if let Err(e) = self.write(&live, line) {
@@ -1395,6 +1673,11 @@ impl Agent {
         let Some(start) = live.turn_start.lock().unwrap().take() else { return };
         // Placed at the turn's end even if your next message has gone out by the time git answers.
         let ended = claude::now();
+        // Gemini's history has no times, so its card names the turn it follows (`changes:<id>@turn:<n>`).
+        let turn = matches!(&*live.adapter.lock().unwrap(), Driver::Gemini(_))
+            .then(|| live.items.lock().unwrap().iter().rev().find(|i| matches!(i.body, ItemBody::TurnEnd { .. })).map(|i| format!("@{}", i.id)))
+            .flatten()
+            .unwrap_or_default();
         let agent = self.clone();
         let id = id.to_string();
         tauri::async_runtime::spawn(async move {
@@ -1405,7 +1688,7 @@ impl Agent {
                 Ok(_) => return,
                 Err(e) => return eprintln!("[agent] couldn't read a turn's changes: {e}"),
             };
-            let item = Item { id: format!("changes:{}", new_id()), session_id: id, seq: 0, created_at: ended, body: ItemBody::Changes { files } };
+            let item = Item { id: format!("changes:{}{turn}", new_id()), session_id: id, seq: 0, created_at: ended, body: ItemBody::Changes { files } };
             if let Err(e) = agent.db(|c| store::save_changes(c, &item)) {
                 eprintln!("[agent] couldn't keep a turn's changes: {e}");
             }
@@ -1441,6 +1724,7 @@ impl Agent {
             .ok_or_else(|| msg("This request was already answered or has expired."))?;
         let codex = match &mut *live.adapter.lock().unwrap() {
             Driver::Codex(a) => Some(a.answer(request_id, answer.allow, answer.answers.clone(), answer.message.clone())),
+            Driver::Gemini(a) => Some(a.answer(request_id, answer.allow, answer.message.clone())),
             Driver::Claude(_) => None,
         };
         if let Some(answered) = codex {
@@ -1459,7 +1743,7 @@ impl Agent {
         self.write(&live, claude::permission_reply(request_id, answer.allow, &input, answer.message.as_deref()))?;
         let item = match &mut *live.adapter.lock().unwrap() {
             Driver::Claude(a) => a.answered(request_id, answer.allow, answer.answers, answer.message),
-            Driver::Codex(_) => None,
+            Driver::Codex(_) | Driver::Gemini(_) => None,
         };
         if let Some(item) = item {
             self.save_item(&item);
@@ -1769,7 +2053,7 @@ pub fn agent_set_provider(agent: Ag<'_>, session_id: String, provider: Provider)
         }
         s.provider = provider;
         // Plan mode is Claude's alone for now.
-        if provider == Provider::Codex {
+        if provider != Provider::Claude {
             s.plan = false;
         }
         store::save_session(c, &s)?;
@@ -1811,12 +2095,14 @@ async fn read_claude_usage(path: &str) -> Option<Vec<types::UsageWindow>> {
     out
 }
 
-/// How Relay reaches Claude and Codex: each CLI, the login it uses and its usage limits.
+/// How Relay reaches Claude, Codex and Gemini: each CLI, the login it uses and its usage limits.
 #[tauri::command]
 pub async fn agent_connections(agent: Ag<'_>) -> Result<Vec<AgentConnection>> {
     let agent = agent.inner().clone();
     let reader = agent.clone();
     let codex = tauri::async_runtime::spawn_blocking(move || reader.codex_connection());
+    let reader = agent.clone();
+    let gemini = tauri::async_runtime::spawn_blocking(move || reader.gemini_connection());
 
     let cli = agent_cli_status().await;
     let mut claude = AgentConnection {
@@ -1854,7 +2140,19 @@ pub async fn agent_connections(agent: Ag<'_>) -> Result<Vec<AgentConnection>> {
         }
     }
     let codex = codex.await.map_err(|e| msg(e.to_string()))?;
-    Ok(vec![claude, codex])
+    let gemini = gemini.await.map_err(|e| msg(e.to_string()))?;
+    Ok(vec![claude, codex, gemini])
+}
+
+/// The Gemini models Antigravity offers you, with each one's thinking levels. Empty without it.
+#[tauri::command]
+pub async fn agent_gemini_models() -> Result<Vec<codex::Model>> {
+    tauri::async_runtime::spawn_blocking(|| match gemini::find_cli() {
+        Some(exe) => gemini::models(&exe),
+        None => Ok(vec![]),
+    })
+    .await
+    .map_err(|e| msg(e.to_string()))?
 }
 
 /// The models Codex offers you, with each one's effort steps. Empty without Codex.
@@ -1889,6 +2187,7 @@ pub fn agent_stop(agent: Ag<'_>, session_id: String) -> Result<()> {
                 Some(claude::interrupt(&new_id()))
             }
             Driver::Codex(a) => a.interrupt(),
+            Driver::Gemini(a) => a.interrupt(),
         };
         if let Some(line) = line {
             agent.write(&live, line)?;
@@ -2306,6 +2605,84 @@ mod tests {
         let listed = agent.all_sessions().unwrap();
         assert!(listed.iter().any(|x| x.id == s.id && x.provider == Provider::Codex), "{listed:?}");
         assert!(!listed.iter().any(|x| x.id == thread), "the thread shows once, as Relay's session");
+    }
+
+    /// One real Gemini conversation through the manager, as `live_codex`: a reply, a resume after
+    /// the process ends, an approval, then its history replayed by Antigravity with Relay's turn ends
+    /// kept. It leaves one conversation (in a deleted temp folder) in Antigravity's history.
+    /// `cargo test agent::tests::live_gemini -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_gemini() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(Box::new(|_, _| {}), data.path()).unwrap();
+        agent.desktop_dirs = vec![];
+        agent.gemini.lock().unwrap().enabled = true;
+        let agent = Arc::new(agent);
+        // The one-time moves in agent.db first: they'd clear the session made below.
+        agent.discover_projects().unwrap();
+        let project = Project { id: new_id(), name: "work".into(), path: work.path().display().to_string(), created_at: 0 };
+        agent.db(|c| store::insert_project(c, &project).and_then(|_| store::list_project(c, &project.id))).unwrap();
+        let s = Session {
+            id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
+            from_claude: false, renamed: false, hidden: false, origin: None, provider: Provider::Gemini, thread_id: None,
+        };
+        agent.db(|c| store::save_session(c, &s)).unwrap();
+        let pick = || (Some("gemini-helium".to_string()), Some("low".to_string()));
+
+        let (m, e) = pick();
+        agent.send(&s.id, "Reply with just the word: pineapple", m, e).unwrap();
+        let after = wait_until(&agent, &s.id, "first reply", |x| !x.running);
+        let thread = agent.db(|c| store::session(c, &s.id)).unwrap().thread_id.expect("the conversation's id is kept");
+        println!("conversation {thread}");
+        assert!(after.started && after.live, "{after:?}");
+        assert!(texts(&agent, &s.id).to_lowercase().contains("pineapple"), "{}", texts(&agent, &s.id));
+        assert!(after.context.is_some_and(|c| c.used > 0), "context from usage updates");
+
+        // The process ends; the next message resumes the same conversation.
+        agent.shutdown();
+        wait_until(&agent, &s.id, "process to end", |x| !x.live);
+        let (m, e) = pick();
+        agent.send(&s.id, "Which word did I ask you to reply with? Reply with just that word.", m, e).unwrap();
+        wait_until(&agent, &s.id, "resumed reply", |x| !x.running);
+        let all = texts(&agent, &s.id).to_lowercase();
+        assert_eq!(all.matches("pineapple").count(), 2, "{all}");
+
+        // An approval: Manual asks before a command.
+        let (m, e) = pick();
+        agent.send(&s.id, "Run this shell command exactly: echo hi > hi.txt   Then reply with just: done", m, e).unwrap();
+        wait_until(&agent, &s.id, "approval request", |x| x.waiting > 0 || !x.running);
+        let request = agent.items(&s.id).unwrap().into_iter().find_map(|i| match i.body {
+            ItemBody::Tool { approval: Some(a), .. } if a.state == types::ApprovalState::Pending => Some(a.request_id),
+            _ => None,
+        }).unwrap_or_else(|| panic!("a pending approval item: {:#?}", agent.items(&s.id).unwrap().iter().rev().take(4).collect::<Vec<_>>()));
+        agent.answer(&s.id, &request, Answer { allow: true, message: None, answers: None }).unwrap();
+        wait_until(&agent, &s.id, "turn after approval", |x| !x.running);
+        assert!(work.path().join("hi.txt").exists());
+
+        let kinds = |items: &[Item]| -> Vec<&'static str> { items.iter().map(|i| match i.body {
+            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
+            ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::Changes { .. } => "changes",
+        }).collect() };
+        let live = kinds(&agent.items(&s.id).unwrap());
+        println!("live {live:?}");
+        assert_eq!(live.iter().filter(|k| **k == "turnEnd").count(), 3);
+
+        // Once it ends, the history is Antigravity's replay, with Relay's turn ends (and their lengths) in it.
+        let s = wait_until(&agent, &s.id, "idle shutdown", |x| !x.live);
+        let items = agent.items(&s.id).unwrap();
+        let saved = kinds(&items);
+        println!("saved {saved:?}");
+        assert_eq!(saved.iter().filter(|k| **k == "user").count(), 3, "{saved:?}");
+        assert_eq!(saved.iter().filter(|k| **k == "turnEnd").count(), 3, "{saved:?}");
+        assert!(saved.contains(&"tool"), "{saved:?}");
+        assert!(items.iter().any(|i| matches!(i.body, ItemBody::TurnEnd { duration_ms, .. } if duration_ms > 0)), "Relay's turn ends kept");
+        assert!(items.windows(2).all(|w| w[0].created_at <= w[1].created_at), "times run forward");
+        let listed = agent.all_sessions().unwrap();
+        assert!(listed.iter().any(|x| x.id == s.id && x.provider == Provider::Gemini), "{listed:?}");
+        assert!(!agent.importable().unwrap().iter().any(|x| x.id == thread), "Relay's own conversation isn't offered for import");
     }
 
     /// `cargo test agent::tests::live_session -- --ignored --nocapture`

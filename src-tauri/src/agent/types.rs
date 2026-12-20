@@ -25,6 +25,8 @@ pub enum Provider {
     Claude,
     /// Codex (`codex app-server`), with your ChatGPT login.
     Codex,
+    /// Gemini, through Antigravity CLI (`agy acp`), with your Google login.
+    Gemini,
 }
 
 impl Provider {
@@ -32,11 +34,22 @@ impl Provider {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
+            Provider::Gemini => "gemini",
         }
     }
 
     pub fn parse(s: &str) -> Provider {
-        if s == "codex" { Provider::Codex } else { Provider::Claude }
+        match s {
+            "codex" => Provider::Codex,
+            "gemini" => Provider::Gemini,
+            _ => Provider::Claude,
+        }
+    }
+
+    /// Codex and Gemini keep their own id for a conversation (`Session::thread_id`), and their own
+    /// history, read through their CLI; Claude's is Relay's id and Claude Code's file.
+    pub fn threaded(self) -> bool {
+        self != Provider::Claude
     }
 }
 
@@ -353,6 +366,6 @@ pub struct ContextPart {
 impl Session {
     /// Brought in from the Claude app, the CLI or Codex rather than started in Relay.
     pub fn is_imported(&self) -> bool {
-        self.from_claude || (self.provider == Provider::Codex && self.thread_id.as_deref() == Some(self.id.as_str()))
+        self.from_claude || (self.provider.threaded() && self.thread_id.as_deref() == Some(self.id.as_str()))
     }
 }
