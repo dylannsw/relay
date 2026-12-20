@@ -535,7 +535,7 @@ function MoveToMenu({ current, onMove }: { current: Folder; onMove: (to: Folder)
         <IconFolder />
         Move to
       </ContextMenuSubTrigger>
-      <ContextMenuSubContent className="w-44">
+      <ContextMenuSubContent className="min-w-44">
         {FOLDERS.map((f) => (
           <ContextMenuItem key={f.id} disabled={f.id === current} onSelect={() => onMove(f.id)}>
             <f.icon />
@@ -553,7 +553,7 @@ function RowMenu({ m, ...p }: Props & { m: MessageSummary }) {
   const selection = p.checked.has(m.id) ? p.messages.filter((x) => p.checked.has(x.id)) : [];
   if (selection.length > 1) {
     return (
-      <ContextMenuContent className="w-60">
+      <ContextMenuContent className="min-w-60">
         <ContextMenuLabel>{selection.length} selected</ContextMenuLabel>
         {movesFrom(p.folder).map((a) => (
           <ContextMenuItem key={a.to} variant={a.to === "trash" ? "destructive" : "default"} onSelect={() => p.onBulkMove(a.to)}>
@@ -583,7 +583,7 @@ function RowMenu({ m, ...p }: Props & { m: MessageSummary }) {
   }
   const checked = p.checked.has(m.id);
   return (
-    <ContextMenuContent className="w-60">
+    <ContextMenuContent className="min-w-60">
       <ContextMenuItem onSelect={() => p.onOpen(m)}>
         <IconEye />
         Open

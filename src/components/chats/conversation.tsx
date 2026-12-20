@@ -1185,7 +1185,7 @@ function ReactorList({ reactors, total }: { reactors: Reactor[] | "loading" | "f
             <IconMoodSmile />
             All {total} Reactions
           </ContextMenuSubTrigger>
-          <ContextMenuSubContent className="max-h-80 w-56 overflow-y-auto">
+          <ContextMenuSubContent className="max-h-80 min-w-56 overflow-y-auto">
             {reactors.map((r, i) => (
               <ReactorRow key={i} r={r} />
             ))}

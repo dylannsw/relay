@@ -59,7 +59,7 @@ export function EventMenu({ event: e, editable, group, onOpen, onDeleted, childr
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="w-56">
+      <ContextMenuContent className="min-w-56">
         <ContextMenuItem onSelect={onOpen}>
           <IconEye />
           Open
@@ -76,7 +76,7 @@ export function EventMenu({ event: e, editable, group, onOpen, onDeleted, childr
               <Going.icon className={Going.className} />
               Going?
             </ContextMenuSubTrigger>
-            <ContextMenuSubContent className="w-40">
+            <ContextMenuSubContent className="min-w-40">
               {REPLIES.map((r) => {
                 const active = e.myResponse === r.value;
                 const Icon = RESPONSE[r.value].icon;

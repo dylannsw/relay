@@ -106,7 +106,7 @@ function Row({ chat, selected, onOpen, onArchive, onDelete }: { chat: TgChat; se
       </div>
     </button>
     </ContextMenuTrigger>
-    <ContextMenuContent className="w-48">
+    <ContextMenuContent className="min-w-48">
       {(unread || chat.mentions > 0) && (
         <ContextMenuItem onSelect={markRead}>
           <IconChecks />

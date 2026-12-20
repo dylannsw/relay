@@ -200,7 +200,7 @@ function SenderMenu({ g, s }: { g: SenderGroup; s: SendersProps }) {
   if (s.checked.has(g.key) && ticked.length > 1) {
     const total = ticked.reduce((n, x) => n + x.count, 0);
     return (
-      <ContextMenuContent className="w-60">
+      <ContextMenuContent className="min-w-60">
         <ContextMenuLabel>
           {ticked.length} senders · {emails(total)}
         </ContextMenuLabel>
@@ -222,7 +222,7 @@ function SenderMenu({ g, s }: { g: SenderGroup; s: SendersProps }) {
   // A domain group copies its domain; a single sender, its address.
   const copyText = g.isDomain ? g.name : (g.addresses[0] ?? g.name);
   return (
-    <ContextMenuContent className="w-60">
+    <ContextMenuContent className="min-w-60">
       <ContextMenuItem onSelect={() => s.onOpen(g)}>
         <IconEye />
         Open

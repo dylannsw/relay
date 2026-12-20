@@ -208,7 +208,7 @@ function SessionItem({ s, selected, done, onDelete }: { s: AgentSession; selecte
               </button>
             </SidebarMenuSubButton>
           </ContextMenuTrigger>
-          <ContextMenuContent className="w-48">
+          <ContextMenuContent className="min-w-48">
             <ContextMenuItem onSelect={() => setRenaming(true)}>
               <IconPencil />
               Rename
@@ -346,7 +346,7 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
               <RowChevron open={open} className="group-has-[:focus-visible]/project:opacity-0 group-hover/project:opacity-0" />
             </SidebarMenuButton>
           </ContextMenuTrigger>
-          <ContextMenuContent className="w-52">
+          <ContextMenuContent className="min-w-52">
             <ContextMenuItem onSelect={startHere}>
               <IconSquareRoundedPlus />
               New Session

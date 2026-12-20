@@ -15,16 +15,28 @@ function ContextMenu({
 
 function ContextMenuTrigger({
   className,
+  onContextMenu,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Trigger>) {
   return (
     <ContextMenuPrimitive.Trigger
       data-slot="context-menu-trigger"
       className={cn("select-none", className)}
+      onContextMenu={(event) => {
+        onContextMenu?.(event)
+        // Radix anchors the menu at the click and reads the point from this same event right after
+        // this handler. A click inside the edge gap would otherwise anchor a flipped menu inside it
+        // (collision shifting only slides a menu along its side, never off the cursor), so the
+        // anchor is pulled out to the gap: the menu then keeps EDGE_GAP from every window edge.
+        event.clientX = clamp(event.clientX, EDGE_GAP, window.innerWidth - EDGE_GAP)
+        event.clientY = clamp(event.clientY, EDGE_GAP, window.innerHeight - EDGE_GAP)
+      }}
       {...props}
     />
   )
 }
+
+const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max)
 
 function ContextMenuGroup({
   ...props
@@ -59,9 +71,25 @@ function ContextMenuRadioGroup({
   )
 }
 
+/**
+ * How far a menu keeps from the window's edges: near an edge it slides inward (or flips) rather
+ * than touching or running past it.
+ */
+const EDGE_GAP = 12
+
+/*
+ * Menus size to their longest row (w-max) and never wrap a label, up to the room the window has.
+ * Callers set a minimum width (min-w-*), never a fixed one, so a long label widens the menu.
+ */
+const FIT = "w-max max-w-(--radix-context-menu-content-available-width) whitespace-nowrap"
+
 function ContextMenuContent({
   className,
   children,
+  collisionPadding = EDGE_GAP,
+  // "always": keep the whole gap even when the click is within it; the default ("partial") stops
+  // shifting at the cursor, so a click at the window's bottom edge leaves the menu touching it.
+  sticky = "always",
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
@@ -70,7 +98,9 @@ function ContextMenuContent({
     <ContextMenuPrimitive.Portal forceMount={props.forceMount}>
       <ContextMenuPrimitive.Content
         data-slot="context-menu-content"
-        className={cn("z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden relative isolate overflow-y-auto rounded-[14px] corner-smooth bg-popover p-2 text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+        collisionPadding={collisionPadding}
+        sticky={sticky}
+        className={cn(FIT, "z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden relative isolate overflow-y-auto rounded-[14px] corner-smooth bg-popover p-2 text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
         {...props}
       >
         <MenuHoverPill />
@@ -135,6 +165,7 @@ function ContextMenuSubContent({
   children,
   sideOffset = SUB_SIDE_OFFSET,
   alignOffset = SUB_ALIGN_OFFSET,
+  collisionPadding = EDGE_GAP,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
   // Portalled: the parent menu's backdrop-filter makes it the containing block for the submenu's fixed
@@ -145,7 +176,8 @@ function ContextMenuSubContent({
         data-slot="context-menu-sub-content"
         sideOffset={sideOffset}
         alignOffset={alignOffset}
-        className={cn("z-50 min-w-32 origin-(--radix-context-menu-content-transform-origin) relative isolate overflow-hidden rounded-[14px] corner-smooth bg-popover p-2 text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+        collisionPadding={collisionPadding}
+        className={cn(FIT, "z-50 max-h-(--radix-context-menu-content-available-height) min-w-32 origin-(--radix-context-menu-content-transform-origin) relative isolate overflow-x-hidden overflow-y-auto rounded-[14px] corner-smooth bg-popover p-2 text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
         {...props}
       >
         <MenuHoverPill />

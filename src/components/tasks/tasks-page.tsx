@@ -812,7 +812,7 @@ function TaskCardMenu({ task, status, done, sections, onToggle, onEdit, onDelete
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="w-52">
+      <ContextMenuContent className="min-w-52">
         <ContextMenuItem onSelect={onToggle}>
           {done ? <IconArrowBackUp /> : <IconCircleCheck />}
           {done ? "Untick" : "Complete"}
@@ -826,7 +826,7 @@ function TaskCardMenu({ task, status, done, sections, onToggle, onEdit, onDelete
             <StatusIcon status={status} />
             Status
           </ContextMenuSubTrigger>
-          <ContextMenuSubContent className="w-44">
+          <ContextMenuSubContent className="min-w-44">
             {STATUSES.map((s) => (
               <ContextMenuItem key={s} disabled={s === status} onSelect={() => onStatus(s)}>
                 <StatusIcon status={s} />
@@ -841,7 +841,7 @@ function TaskCardMenu({ task, status, done, sections, onToggle, onEdit, onDelete
             <IconFolder />
             Section
           </ContextMenuSubTrigger>
-          <ContextMenuSubContent className="max-h-80 w-48">
+          <ContextMenuSubContent className="max-h-80 min-w-48">
             {sections.map((s) => {
               const here = sectionKey(s) === sectionKey(task.section);
               return (

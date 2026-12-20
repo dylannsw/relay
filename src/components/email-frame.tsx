@@ -125,7 +125,7 @@ export function EmailFrame({ html, text, onMailto }: Props) {
       />
     </div>
     </ContextMenuTrigger>
-    <ContextMenuContent className="w-auto min-w-44">
+    <ContextMenuContent className="min-w-44">
       <ContextMenuItem onSelect={() => void quickAddTask(picked)}>
         <IconChecklist />
         Add Selection as Task
