@@ -1,3 +1,4 @@
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   IconArrowDown, IconArrowUp, IconBookmark, IconBriefcase, IconCamera, IconCoffee, IconFolder, IconFolderCog, IconHeart, IconHome,
@@ -170,15 +171,17 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
             )}><IconPhoto /> Choose…</Button>
           </div>
           {files.length > 0 ? (
-            <ul className="grid max-h-32 gap-1 overflow-y-auto">
-              {files.map((file) => (
-                <li key={file} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm">
-                  <span className="min-w-0 flex-1 truncate" title={file}>{file.split(/[\\/]/).at(-1)}</span>
-                  <Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${file.split(/[\\/]/).at(-1)}`}
-                    onClick={() => setFiles((current) => current.filter((item) => item !== file))}><IconX /></Button>
-                </li>
-              ))}
-            </ul>
+            <ScrollArea className="max-h-32" clearEdge>
+              <ul className="grid gap-1">
+                {files.map((file) => (
+                  <li key={file} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm">
+                    <span className="min-w-0 flex-1 truncate" title={file}>{file.split(/[\\/]/).at(-1)}</span>
+                    <Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${file.split(/[\\/]/).at(-1)}`}
+                      onClick={() => setFiles((current) => current.filter((item) => item !== file))}><IconX /></Button>
+                  </li>
+                ))}
+              </ul>
+            </ScrollArea>
           ) : (
             <p className="-mt-1 text-sm text-muted-foreground">Optional. Pictures or videos to save with the link, or on their own.</p>
           )}
@@ -284,7 +287,8 @@ export function BoardManager({ snapshot, onClose, onSelect }: EditorProps & { on
         </form>
       ) : (
         <>
-          <ul className="max-h-80 divide-y overflow-y-auto">
+          <ScrollArea className="max-h-80" clearEdge>
+          <ul className="divide-y">
             <li className="flex items-center gap-2 px-1 py-2"><IconBookmark className="size-4" /> Home</li>
             {snapshot.boards.map((board, index) => (
               <li className="flex items-center gap-1 px-1 py-2" key={board.id}>
@@ -298,6 +302,7 @@ export function BoardManager({ snapshot, onClose, onSelect }: EditorProps & { on
               </li>
             ))}
           </ul>
+          </ScrollArea>
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={onClose}>Done</Button>
             <Button disabled={busy} onClick={() => { setMode({ kind: "new" }); setName(""); setIcon("bookmark"); }}><IconPlus /> New board</Button>
@@ -415,7 +420,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
         });
         if (ok) onClose();
       })}>
-        <div className="grid max-h-[55vh] gap-4 overflow-y-auto pr-1">
+        <ScrollArea className="max-h-[55vh]" viewportClassName="grid gap-4 pr-1" clearEdge>
           <div className="grid gap-2">
             <Label>Status</Label>
             <Select value={status} onValueChange={setStatus}>
@@ -429,7 +434,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
           </div>
           <div className="grid gap-2">
             <Label>Categories</Label>
-            {categoryNames.length > 0 && <ul className="grid max-h-32 gap-1 overflow-y-auto">
+            {categoryNames.length > 0 && <ScrollArea className="max-h-32" clearEdge><ul className="grid gap-1">
               {categoryNames.map((name) => {
                 const count = notes.filter((note) => note.categories.includes(name)).length;
                 const stored = Object.hasOwn(categories, name) ? categories[name] : undefined;
@@ -439,7 +444,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
                   {notes.length > 1 && <span className="text-xs text-muted-foreground">{checked === true ? "All" : checked === "indeterminate" ? "Some" : "None"}</span>}
                 </label></li>;
               })}
-            </ul>}
+            </ul></ScrollArea>}
             <div className="flex gap-2">
               <Input aria-label="New category" placeholder="New category" value={category} onChange={(e) => setCategory(e.target.value)} />
               <Button type="button" variant="outline" disabled={!category.trim()} onClick={() => { updateCategory(category, true); setCategory(""); }}>Add category</Button>
@@ -447,7 +452,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
           </div>
           <div className="grid gap-2">
             <Label>Custom properties</Label>
-            {propertyNames.length > 0 && <ul className="max-h-28 space-y-1 overflow-y-auto text-xs">
+            {propertyNames.length > 0 && <ScrollArea className="max-h-28" clearEdge><ul className="space-y-1 text-xs">
               {propertyNames.map((name) => {
                 const values = notes.flatMap((note) => Object.hasOwn(note.customProperties ?? {}, name) ? [note.customProperties![name]] : []);
                 const shared = values.every((value) => equalBookmarkValues(value, values[0]));
@@ -455,7 +460,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
                   shared ? notes.length > 1 ? `All · ${JSON.stringify(values[0])}` : JSON.stringify(values[0]) : "All · Mixed values";
                 return <li className="flex gap-2" key={name}><button type="button" className="font-medium underline decoration-muted-foreground/40" onClick={() => setCustomName(name)}>{name}</button><span className="truncate text-muted-foreground">{label}</span></li>;
               })}
-            </ul>}
+            </ul></ScrollArea>}
             <div className="flex gap-2">
               <Input aria-label="Property name" placeholder="Property name" value={customName} onChange={(e) => setCustomName(e.target.value)} />
               <Select value={customMode} onValueChange={(value) => setCustomMode(value as CustomMode)}>
@@ -480,7 +485,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
             </li>)}</ul>}
           </div>
           {source && <p className="truncate text-xs text-muted-foreground" title={source.href}>Source · {source.href}</p>}
-        </div>
+        </ScrollArea>
         <EditorFooter busy={busy} disabled={!changed} onClose={onClose} />
       </form>
     </Editor>

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   IconAlertCircle, IconBookmark, IconDownload, IconFolder, IconFolderOpen,
   IconPencil, IconPlus, IconTrash,
@@ -238,9 +239,11 @@ export function BookmarksPage({ onOpenSettings }: { onOpenSettings: () => void }
           {snapshot.issues.length > 0 && (
             <details className="mx-4 mt-3 shrink-0 rounded-lg border bg-card px-3 py-2 text-sm text-muted-foreground">
               <summary className="cursor-pointer">{snapshot.issues.length} {snapshot.issues.length === 1 ? "note couldn’t" : "notes couldn’t"} be loaded</summary>
-              <ul className="mt-2 max-h-24 list-inside list-disc overflow-y-auto break-words">
-                {snapshot.issues.map((issue) => <li key={issue}>{issue}</li>)}
-              </ul>
+              <ScrollArea className="mt-2 max-h-24">
+                <ul className="list-inside list-disc break-words">
+                  {snapshot.issues.map((issue) => <li key={issue}>{issue}</li>)}
+                </ul>
+              </ScrollArea>
             </details>
           )}
           <CaptureCards boards={snapshot.boards} activeBoard={activeId} />

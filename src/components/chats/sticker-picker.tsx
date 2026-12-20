@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { IconClock, IconSticker } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { api, errorText } from "@/api";
@@ -167,11 +168,11 @@ export function StickerPicker({ onPick, onClosed, disabled }: {
                 </Tooltip>
               ))}
             </div>
-            <div ref={scroller} onScroll={onScroll} className="relative h-[332px] overflow-y-auto px-2 pb-2">
+            <ScrollArea className="h-[332px]" viewportRef={scroller} onViewportScroll={onScroll} viewportClassName="relative px-2 pb-2">
               {sets.map((s, i) => (
                 <Section key={s.id} set={s} index={i} last={i === sets.length - 1} root={scroller} register={register} onPick={pick} />
               ))}
-            </div>
+            </ScrollArea>
           </>
         )}
       </PopoverContent>

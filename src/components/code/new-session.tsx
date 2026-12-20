@@ -2,6 +2,7 @@
 // message. The session only starts when that message goes, so nothing is made until you send.
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { IconCheck, IconChevronDown, IconDeviceLaptop, IconFolder, IconFolderPlus } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
@@ -146,7 +147,7 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
 
       <div className="@container/chat relative min-h-0 flex-1" style={{ "--chat-max": `${CHAT_WIDTHS[chatWidth].px}px` } as CSSProperties}>
         {/* The folders, centred above the composer. Card 10px, rows 7px inside its 3px padding. */}
-        <div className="flex h-full items-center justify-center overflow-y-auto px-4 pb-32">
+        <ScrollArea className="h-full" viewportClassName="flex items-center justify-center px-4 pb-32">
           <div className="w-full max-w-md">
             <p className="mb-2 px-1 text-sm text-muted-foreground">Where should it work?</p>
             <div role="listbox" aria-label="Folder" className="flex flex-col gap-1 rounded-[10px] border bg-card p-[3px]">
@@ -181,7 +182,7 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
               </button>
             </div>
           </div>
-        </div>
+        </ScrollArea>
 
         {/* The composer where a conversation's sits, so the first message stays put as the session opens. */}
         <div className="absolute inset-x-0 bottom-0 px-2 pb-3 @3xl/chat:px-[max(92px,calc((100cqw_-_var(--chat-max))/2_-_8px))]">

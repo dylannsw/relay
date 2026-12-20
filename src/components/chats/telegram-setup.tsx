@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { AnimatePresence, motion } from "motion/react";
 import { IconAlertCircle, IconArrowLeft, IconBrandTelegram, IconExternalLink, IconRefresh } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
@@ -38,7 +39,7 @@ export function TelegramSetup({ status }: { status: TgStatus }) {
   const stepIndex = stage === "password" ? 2 : STEPS.indexOf(stage as (typeof STEPS)[number]);
 
   return (
-    <div className="flex h-full items-center justify-center overflow-y-auto p-6">
+    <ScrollArea className="h-full" viewportClassName="flex items-center justify-center p-6">
       <div className="w-full max-w-md">
         <div className="mb-6 flex items-center gap-3">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-[#2aabee] text-white">
@@ -91,7 +92,7 @@ export function TelegramSetup({ status }: { status: TgStatus }) {
           Telegram under Settings → Devices, where you can end it any time.
         </p>
       </div>
-    </div>
+    </ScrollArea>
   );
 }
 

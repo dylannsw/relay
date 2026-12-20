@@ -16,6 +16,7 @@ import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -232,7 +233,7 @@ function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
       <div className="px-3.5 pt-4 pb-2">
         <SearchField autoFocus value={query} onValueChange={setQuery} placeholder="Search Downloads…" aria-label="Search Downloads" />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
+      <ScrollArea className="flex-1" viewportClassName="px-2.5 pb-2.5">
         {!matches ? <div className="flex justify-center py-3"><Spinner /></div> : !matches.length ? (
           <Empty className="flex-none px-3 py-8">
             <EmptyHeader><EmptyDescription>{term ? "No downloads found" : "Files you download will show up here."}</EmptyDescription></EmptyHeader>
@@ -250,7 +251,7 @@ function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
             ))}
           </div>
         )}
-      </div>
+      </ScrollArea>
       <AlertDialog open={!!confirming} onOpenChange={(o) => !o && setConfirming(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -401,7 +402,7 @@ function HistorySection({ onBrowse }: { onBrowse: () => void }) {
       <div className="px-3.5 pt-4 pb-2">
         <SearchField ref={search} value={query} onValueChange={setQuery} placeholder="Search History…" aria-label="Search History" />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
+      <ScrollArea className="flex-1" viewportClassName="px-2.5 pb-2.5">
         {state !== "loading" && rows.length === 0 ? (
           <Empty className="flex-none px-3 py-8">
             <EmptyHeader>
@@ -425,7 +426,7 @@ function HistorySection({ onBrowse }: { onBrowse: () => void }) {
             )}
           </div>
         )}
-      </div>
+      </ScrollArea>
     </section>
   );
 }

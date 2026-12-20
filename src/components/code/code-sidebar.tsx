@@ -70,7 +70,7 @@ export function ArchivedMenu() {
         </SidebarMenuButton>
       </DropdownMenuTrigger>
       {/* As wide as the sidebar's rows (its trigger). */}
-      <DropdownMenuContent side="top" align="start" className="max-h-96 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto">
+      <DropdownMenuContent side="top" align="start" className="max-h-96 w-(--radix-dropdown-menu-trigger-width) min-w-0">
         {!list ? (
           <div className="flex justify-center py-3">
             <Spinner className="text-muted-foreground" />

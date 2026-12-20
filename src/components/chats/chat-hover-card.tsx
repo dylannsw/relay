@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { createPortal } from "react-dom";
 import {
   IconChartBar,
@@ -400,8 +401,9 @@ export function ChatHoverCards({ host, chats, onOpen }: { host: HTMLElement | nu
           onOpen(chat);
         }}
         role="tooltip"
-        className="menu-glass fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-80 origin-top-left animate-in overflow-y-auto rounded-[14px] corner-smooth p-2 text-sm text-popover-foreground duration-150 ease-(--ease-out-soft) select-none fade-in-0 zoom-in-95 slide-in-from-left-2"
+        className="menu-glass fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-80 origin-top-left animate-in flex flex-col overflow-hidden rounded-[14px] corner-smooth text-sm text-popover-foreground duration-150 ease-(--ease-out-soft) select-none fade-in-0 zoom-in-95 slide-in-from-left-2"
       >
+        <ScrollArea menu viewportClassName="p-2">
         <div className="px-2.5 py-1.5">
           {showsSenders(chat) && (
             <div
@@ -413,6 +415,7 @@ export function ChatHoverCards({ host, chats, onOpen }: { host: HTMLElement | nu
           )}
           <p className={cn("break-words whitespace-pre-wrap", fullShown.service && "italic")}>{messageText(fullShown)}</p>
         </div>
+        </ScrollArea>
       </div>
     )}
     </>,

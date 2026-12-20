@@ -6,6 +6,7 @@ import { wrapLabels } from "@/lib/labels"
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui"
 import { IconChevronRight, IconCheck } from "@tabler/icons-react"
 import { MenuHoverPill, SUB_ALIGN_OFFSET, SUB_SIDE_OFFSET } from "@/components/ui/menu-hover-pill"
+import { ScrollArea } from "@/components/ui/scroll-area"
 
 function ContextMenu({
   ...props
@@ -100,11 +101,14 @@ function ContextMenuContent({
         data-slot="context-menu-content"
         collisionPadding={collisionPadding}
         sticky={sticky}
-        className={cn(FIT, "z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden relative isolate overflow-y-auto rounded-[14px] corner-smooth bg-popover p-2 text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+        className={cn(FIT, "z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) relative flex flex-col overflow-hidden rounded-[14px] corner-smooth bg-popover text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
         {...props}
       >
-        <MenuHoverPill />
-        {children}
+        {/* The rows scroll inside the menu, under Relay's floating bar (the menu itself doesn't). */}
+        <ScrollArea menu viewportClassName="relative isolate p-2">
+          <MenuHoverPill />
+          {children}
+        </ScrollArea>
       </ContextMenuPrimitive.Content>
     </ContextMenuPrimitive.Portal>
   )
@@ -177,11 +181,13 @@ function ContextMenuSubContent({
         sideOffset={sideOffset}
         alignOffset={alignOffset}
         collisionPadding={collisionPadding}
-        className={cn(FIT, "z-50 max-h-(--radix-context-menu-content-available-height) min-w-32 origin-(--radix-context-menu-content-transform-origin) relative isolate overflow-x-hidden overflow-y-auto rounded-[14px] corner-smooth bg-popover p-2 text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+        className={cn(FIT, "z-50 max-h-(--radix-context-menu-content-available-height) min-w-32 origin-(--radix-context-menu-content-transform-origin) relative flex flex-col overflow-hidden rounded-[14px] corner-smooth bg-popover text-popover-foreground smooth-shadow-ring-lg duration-150 ease-(--ease-out-soft) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
         {...props}
       >
-        <MenuHoverPill />
-        {children}
+        <ScrollArea menu viewportClassName="relative isolate p-2">
+          <MenuHoverPill />
+          {children}
+        </ScrollArea>
       </ContextMenuPrimitive.SubContent>
     </ContextMenuPrimitive.Portal>
   )

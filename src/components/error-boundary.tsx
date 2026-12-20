@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -20,7 +21,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; label: strin
     const { error } = this.state;
     if (!error) return this.props.children;
     return (
-      <div className="flex h-full min-h-0 flex-col gap-3 overflow-auto p-6">
+      <ScrollArea className="h-full" viewportClassName="flex flex-col gap-3 p-6">
         <p className="text-sm font-medium">{this.props.label} hit an error</p>
         <pre className="rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap select-text">
           {error.message}
@@ -32,7 +33,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; label: strin
             Try Again
           </Button>
         </div>
-      </div>
+      </ScrollArea>
     );
   }
 }

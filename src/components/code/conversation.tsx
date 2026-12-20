@@ -357,8 +357,9 @@ function QueueDock({
     <div
       data-slot="queue-dock"
       aria-label="Queued messages"
-      className="menu-glass flex max-h-[30vh] min-h-0 flex-col gap-1 overflow-y-auto rounded-[14px] p-2 text-popover-foreground duration-150 ease-(--ease-out-soft) animate-in fade-in-0 slide-in-from-bottom-2"
+      className="menu-glass flex max-h-[30vh] min-h-0 flex-col overflow-hidden rounded-[14px] text-popover-foreground duration-150 ease-(--ease-out-soft) animate-in fade-in-0 slide-in-from-bottom-2"
     >
+      <ScrollArea menu viewportClassName="flex flex-col gap-1 p-2">
       {items.map((q, i) => (
         <div key={q.id} className="flex items-center gap-2 py-0.5 pl-2.5">
           <p className="line-clamp-2 min-w-0 flex-1 text-sm whitespace-pre-wrap">
@@ -379,6 +380,7 @@ function QueueDock({
           </Button>
         </div>
       ))}
+      </ScrollArea>
     </div>
   );
 }

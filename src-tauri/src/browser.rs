@@ -655,6 +655,10 @@ mod imp {
         let options = CoreWebView2EnvironmentOptions::default();
         // SAFETY: plain setter on an options object we own.
         unsafe { options.set_additional_browser_arguments("--force-color-profile=srgb".to_string()) };
+        // Pages' scroll bars float over the page, thin until pointed at, instead of taking ~17px of
+        // its width (Windows' classic bars). Older runtimes ignore it and keep the classic ones.
+        // SAFETY: plain setter on an options object we own.
+        unsafe { options.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY) };
         let options: ICoreWebView2EnvironmentOptions = options.into();
         // SAFETY: on the main thread; the handler runs later on this same thread.
         unsafe {

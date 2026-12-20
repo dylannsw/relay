@@ -228,7 +228,9 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
           orientation="vertical"
           className="min-h-0 flex-1 gap-0"
         >
-          <TabsList className="relative isolate h-full w-48 shrink-0 items-stretch justify-start gap-0.5 overflow-y-auto rounded-none border-r bg-transparent p-2 group-data-vertical/tabs:h-full">
+          {/* A lane for the thumb while it scrolls, as in menus, so it never sits on the selected row. */}
+          <ScrollArea menu className="h-full w-48 shrink-0 border-r" viewportClassName="p-2">
+          <TabsList className="relative isolate min-h-full w-full items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0">
             {/* One hover fill that slides between the sections, like the app sidebar's. */}
             <SidebarHoverPill rows='[data-slot="tabs-trigger"]' active='[aria-selected="true"]' className="rounded-[7px] corner-smooth bg-tint-hover" />
             {SECTIONS.map((x, i) => (
@@ -249,6 +251,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               </Fragment>
             ))}
           </TabsList>
+          </ScrollArea>
           {/* Radix wraps the content in a `display: table` box that grows to fit unbroken text
               (a long path) instead of truncating it; a block keeps it to the pane's width. */}
           <ScrollArea className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
@@ -658,12 +661,12 @@ function OrikoCounts({ preview }: { preview: OrikoPreview }) {
       {details > 0 && (
         <details>
           <summary className="cursor-pointer">View import details</summary>
-          <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto break-all">
+          <ScrollArea className="mt-2 max-h-40"><ul className="space-y-1 break-all">
             {preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}
             {preview.unresolved.map(({ note, reference, reason }) => (
               <li key={JSON.stringify([note, reference])}><strong>{note}</strong> · {reference} · {reason}</li>
             ))}
-          </ul>
+          </ul></ScrollArea>
         </details>
       )}
     </div>

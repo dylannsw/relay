@@ -1,4 +1,5 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   IconAlertTriangle,
   IconArrowBackUp,
@@ -1558,7 +1559,7 @@ function ApprovalDock({ item }: { item: AgentToolItem }) {
     <>
       <DockHeader>{approvalQuestion(item.name)}</DockHeader>
       <DockDivider />
-      <div className="min-h-0 space-y-2 overflow-y-auto scroll-fade-y">
+      <ScrollArea viewportClassName="space-y-2 scroll-fade-y">
         {why && <p className="px-2.5 pt-0.5 text-sm text-muted-foreground">{why}</p>}
         {plain ? (
           <div className="[&_.file-diff]:rounded-[6px]">
@@ -1569,7 +1570,7 @@ function ApprovalDock({ item }: { item: AgentToolItem }) {
         ) : (
           details && <div className={cn(PANEL, "divide-y rounded-[6px]")}>{details.node}</div>
         )}
-      </div>
+      </ScrollArea>
       <DockDivider />
       <DockAnswer item={item} notePlaceholder="Tell Claude what to do instead" />
     </>
