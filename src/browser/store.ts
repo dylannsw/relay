@@ -284,7 +284,8 @@ export function duplicateTab(id: number) {
     const current = state.tabs.findIndex(t => t.id === id);
     if (current < 0) { await api.browser.close(copy); return; }
     const tabs = [...state.tabs];
-    tabs.splice(current + 1, 0, { ...blank(copy, source.url), unloaded: true, loading: false });
+    tabs.splice(current + 1, 0, { ...blank(copy, source.url), title: source.title, favicon: source.favicon,
+      faviconVariants: source.faviconVariants, unloaded: true, loading: false });
     const front = request === selection;
     set({ tabs, ...(front && { activeId: copy, drafting: false, switching: true, showSeq: state.showSeq + 1 }) });
     if (front) await selectController(copy, true, request);
@@ -448,7 +449,7 @@ function start() {
     for (const [source, row] of saved.tabs.entries()) {
       try {
         const id = await api.browser.open(row.url);
-        rows.push({ source, tab: { ...blank(id, row.url), title: row.title, loading: false, unloaded: true } });
+        rows.push({ source, tab: { ...blank(id, row.url), title: row.title, favicon: row.favicon ?? null, loading: false, unloaded: true } });
       } catch { /* Continue with other reservations. */ }
     }
     if (!rows.length) return; // Keep the snapshot if every reservation failed.
