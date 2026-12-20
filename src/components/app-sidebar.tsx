@@ -46,6 +46,8 @@ import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/shortcut-kbd";
 import { Sprite, type SpriteCue } from "@/components/library/sprite";
 import { toggleLibrary, useLibrary } from "@/library/store";
+import { useDownloads } from "@/downloads/store";
+import { DownloadCard } from "@/components/downloads/download-card";
 import librarySprite from "@/assets/zen/library-sprite.svg?raw";
 import { ColorDot } from "@/components/color-dot";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
@@ -699,7 +701,14 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
  */
 function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
   const [cue, setCue] = useState<SpriteCue>(null);
-  const next = (kind: "in" | "out") => setCue((c) => ({ kind, n: (c?.n ?? 0) + 1 }));
+  const next = (kind: "in" | "out" | "play") => setCue((c) => ({ kind, n: (c?.n ?? 0) + 1 }));
+  // A download's icon has just landed on this button: the icon plays once, as it does for the pointer.
+  const { landed } = useDownloads();
+  const lastLanded = useRef(landed);
+  useEffect(() => {
+    if (landed !== lastLanded.current) next("play");
+    lastLanded.current = landed;
+  }, [landed]);
   return (
     <div className="flex items-center justify-between">
       <Tooltip>
@@ -708,6 +717,7 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
             variant="ghost"
             size="icon"
             aria-label="Library"
+            data-library-button=""
             onClick={() => toggleLibrary("history")}
             onPointerEnter={() => next("in")}
             onPointerLeave={() => next("out")}
@@ -782,6 +792,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
             </SidebarMenuItem>
           </SidebarMenu>
         )}
+        <DownloadCard />
         <FooterButtons onOpenSettings={onOpenSettings} />
       </SidebarFooter>
     </Sidebar>

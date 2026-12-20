@@ -95,11 +95,20 @@ export function layoutPage(bounds: Parameters<typeof api.browser.layout>[0]) {
 let selection = 0;
 
 // Keep the address label neutral until the native layer has hidden the previous document.
+/** Tabs that were unloaded and are loading their page again. */
+const waking = new Set<number>();
 async function selectController(id: number, focus: boolean, request: number) {
   if (state.activeId !== id || state.drafting) return;
+  // Showing an unloaded tab brings its page back: the tab leaves its faded look at once, while the
+  // page loads (its title and icon are kept until the page has its own: see waking).
+  if (state.tabs.some(t => t.id === id && t.unloaded)) {
+    waking.add(id);
+    set({ tabs: state.tabs.map(t => t.id === id ? { ...t, unloaded: false, loading: true } : t) });
+  }
   try {
     await api.browser.activate(id, focus);
   } catch (error) {
+    waking.delete(id);
     if (state.activeId === id && request === selection) {
       await api.browser.layout(null);
       set({ switching: false, tabs: state.tabs.map(t => t.id === id ? { ...t, failed: true, loading: false } : t) });
@@ -196,6 +205,14 @@ export function command(action: "back" | "forward" | "reload" | "stop") {
   if (state.activeId !== null && !state.drafting) {
     const id = state.activeId;
     void ordered(() => api.browser.command(id, action));
+  }
+}
+
+/** Zooms the page in front; its site keeps the level. */
+export function zoomPage(action: "in" | "out" | "reset") {
+  if (state.activeId !== null && !state.drafting) {
+    const id = state.activeId;
+    void ordered(() => api.browser.zoom(id, action));
   }
 }
 
@@ -366,19 +383,26 @@ function start() {
     const was = state.tabs.find((t) => t.id === info.id);
     if (!was) return;
     const reportedUrl = info.url;
-    info = { ...info, keepLoaded: was.keepLoaded, url: validSessionUrl(info.url) ? info.url : was.url };
-    // An unloaded tab loading again keeps its title and icon until the page has its own, and stays
-    // faded until it has loaded.
-    if (was.unloaded) {
+    info = { ...info, keepLoaded: was.keepLoaded, zoom: was.zoom, url: validSessionUrl(info.url) ? info.url : was.url };
+    // A tab loading again after being unloaded keeps its title and icon until the page has its own.
+    // It is no longer faded: that ended when it was shown.
+    if (was.unloaded || waking.has(info.id)) {
+      const blankPage = !validSessionUrl(reportedUrl);
+      if (!info.loading && !blankPage) waking.delete(info.id);
       info = { ...info, title: info.title || was.title, favicon: info.favicon ?? was.favicon,
-        faviconVariants: info.favicon ? info.faviconVariants : was.faviconVariants, unloaded: info.loading || !validSessionUrl(reportedUrl) };
+        faviconVariants: info.favicon ? info.faviconVariants : was.faviconVariants, unloaded: was.unloaded && (info.loading || blankPage) };
     }
     // (WebView2 often reports the same state twice: nothing to redraw then.)
     if (sameTab(was, info)) return;
     set({ tabs: state.tabs.map((t) => (t.id === info.id ? info : t)) });
   }),
-  api.browser.onUnloaded((id) =>
-    set({ tabs: state.tabs.map((t) => (t.id === id ? { ...t, unloaded: true, loading: false } : t)) })),
+  api.browser.onZoom((id, zoom) => {
+    if (state.tabs.some(t => t.id === id && t.zoom !== zoom)) set({ tabs: state.tabs.map(t => t.id === id ? { ...t, zoom } : t) });
+  }),
+  api.browser.onUnloaded((id) => {
+    waking.delete(id);
+    set({ tabs: state.tabs.map((t) => (t.id === id ? { ...t, unloaded: true, loading: false } : t)) });
+  }),
   api.browser.onOpened(({ id, opener }) => {
     // Right after the tab that opened it, in front.
     const at = state.tabs.findIndex((t) => t.id === opener);

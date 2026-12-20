@@ -121,6 +121,7 @@ fn main() {
             browser::browser_close,
             browser::browser_layout,
             browser::browser_keep_loaded,
+            browser::browser_zoom,
             browser::browser_set_sleep,
             browser::browser_unload,
             browser::browser_unload_shortcut,

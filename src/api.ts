@@ -51,6 +51,8 @@ export interface BrowserTabInfo {
   unloaded?: boolean;
   failed?: boolean;
   keepLoaded?: boolean;
+  /** The page's zoom (1 = 100%), remembered for its site; unset until the page has reported it. */
+  zoom?: number;
 }
 
 /** One row of a page's right-click menu, as WebView2 offers it. */
@@ -81,17 +83,21 @@ export interface BrowserMenu {
 
 /** A Relay shortcut pressed while a page had focus. */
 export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs" | "history" | "downloads";
-export type DownloadAction = "pause" | "resume" | "cancel" | "open" | "reveal" | "retry" | "remove";
+export type DownloadAction = "pause" | "resume" | "cancel" | "open" | "openAnyway" | "reveal" | "retry" | "remove";
 export interface BrowserDownload {
   id: string;
   started: number;
   name: string;
   host: string;
-  status: "active" | "paused" | "completed" | "failed" | "canceled";
+  status: "active" | "paused" | "completed" | "failed" | "canceled" | "blocked";
   received: number;
   total: number;
   speed: number;
   retryable: boolean;
+  /** A type that can run code: opening it asks first. */
+  risky: boolean;
+  /** Where the pointer was in the window (CSS pixels) as it started. */
+  from?: [number, number] | null;
 }
 
 /** True inside the Tauri window; false when the UI runs in a plain browser (`npm run dev`). */
@@ -296,6 +302,10 @@ export const api = {
       invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
     /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */
     keepLoaded: (id: number, keep: boolean) => invoke<void>("browser_keep_loaded", { id, keep }),
+    /** Steps a page's zoom; its site remembers it. */
+    zoom: (id: number, action: "in" | "out" | "reset") => invoke<void>("browser_zoom", { id, action }),
+    /** A page's zoom changed (or it took its site's): a fraction, 1 for 100%. */
+    onZoom: (cb: (id: number, zoom: number) => void) => listen<[number, number]>("browser-zoom", (e) => cb(e.payload[0], e.payload[1])),
     setSleep: (sleepMinutes: number | null, unloadMinutes: number | null) =>
       invoke<void>("browser_set_sleep", { sleepMinutes, unloadMinutes }),
     onKey: (cb: (action: BrowserKey) => void) => listen<BrowserKey>("browser-key", (e) => cb(e.payload)),

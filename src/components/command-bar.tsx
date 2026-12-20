@@ -37,7 +37,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Kbd } from "@/components/ui/kbd";
+import { Kbd, keyChip } from "@/components/ui/kbd";
 import { useSidebar } from "@/components/ui/sidebar";
 import { ShortcutKbd } from "@/components/shortcut-kbd";
 import { initials } from "@/components/mail-window";
@@ -57,7 +57,7 @@ import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
 import { pageLabel, toUrl } from "@/browser/address";
 import { useTitleOnly } from "@/browser/bar";
-import { barClosed, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront } from "@/browser/store";
+import { barClosed, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront, zoomPage } from "@/browser/store";
 import { toggleLibrary } from "@/library/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
@@ -94,6 +94,8 @@ interface Props {
   onTaskAdded: (origin?: DOMRect) => void;
   /** The Browser page is in front: the bar is its address bar too. */
   browsing: boolean;
+  /** What the bar shows on a Relay page, where a web page would show its site: "Home", "Bookmarks"… */
+  pageName: string;
 }
 
 interface Entry {
@@ -803,7 +805,7 @@ export function CommandBar(p: Props) {
     <>
       {/* The trigger, centred in the window strip: the page in front ("site / title", as Zen docks it),
           or the applied search when there is one. */}
-      <div className="relative w-full">
+      <div className="group/bar relative w-full">
         <button
           type="button"
           onClick={() => p.onOpenChange(true)}
@@ -824,6 +826,11 @@ export function CommandBar(p: Props) {
                 </>
               )}
             </span>
+          ) : !p.search && !p.browsing ? (
+            // A Relay page: the bar reads like a docked web page, with the page's name where a site's would be.
+            <span className="flex min-w-0 flex-1 items-center justify-center px-12 text-xs font-semibold">
+              <span className="min-w-0 truncate text-foreground">{p.pageName}</span>
+            </span>
           ) : (
             <>
               <IconSearch className="size-4 shrink-0" />
@@ -834,6 +841,15 @@ export function CommandBar(p: Props) {
             </>
           )}
         </button>
+        {docked && !switching && page?.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
+          // The page's zoom, where the search shows its shortcut: off 100% only, and a click resets it.
+          <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2">
+            <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset")}
+              className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
+              {Math.round(page.zoom * 100)}%
+            </button>
+          </span>
+        )}
         {p.search && (
           // (The wrapper holds the position, so the button's own press nudge doesn't fight the centring.)
           <span className="absolute top-1/2 right-1.5 flex -translate-y-1/2">

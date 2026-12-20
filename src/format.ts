@@ -7,6 +7,13 @@ export function clockTime(t: number | Date, withMinutes = true): string {
     .replace(/\b(am|pm|a\.m\.|p\.m\.)/gi, (m) => m.replace(/\./g, "").toUpperCase());
 }
 
+/** A file size such as "14.3 KB": 1024-based, one decimal at most. */
+export function bytes(n: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, n)) / 10));
+  return `${Number((n / 1024 ** i).toFixed(1))} ${units[i]}`;
+}
+
 export function listDate(ms: number): string {
   const d = new Date(ms);
   const now = new Date();

@@ -17,6 +17,7 @@
 #[cfg(windows)]
 mod policy;
 pub mod downloads;
+mod zoom;
 #[cfg(windows)]
 mod favicon;
 #[cfg(all(test, windows))]
@@ -238,6 +239,12 @@ pub async fn browser_command(app: AppHandle, id: u32, action: String) -> Result<
     imp::run_wait(&app, move |app| imp::command(app, id, &action)).await
 }
 
+/// `in`, `out` or `reset` for the tab's page zoom, which its site remembers.
+#[tauri::command]
+pub async fn browser_zoom(app: AppHandle, id: u32, action: String) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::zoom(id, &action)).await
+}
+
 /// Makes `id` the tab that shows; `focus` moves keyboard focus into the page.
 #[tauri::command]
 pub async fn browser_activate(app: AppHandle, id: u32, focus: bool) -> Result<()> {
@@ -429,6 +436,11 @@ mod imp {
         icon_cache_until: Option<Instant>,
         icon_responses: VecDeque<IconResponse>,
         downloads: Vec<ICoreWebView2DownloadOperation>,
+        /// The site whose zoom the page shows now: changes made before the page has its site's zoom are
+        /// the browser's own reset on a new site, not the user's.
+        zoom_host: String,
+        /// That site's zoom as last seen, to tell which way a change went.
+        zoom_last: f64,
     }
 
     impl Instance {
@@ -515,7 +527,7 @@ mod imp {
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             self.instances.insert(
                 id,
-                Instance { generation, url, navigation: None, queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new() },
+                Instance { generation, url, navigation: None, queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0 },
             );
             generation
         }
@@ -955,12 +967,25 @@ mod imp {
             &mut token,
         )?;
         let on = changed(app);
+        let handle_zoom = app.clone();
         webview.add_SourceChanged(
             &SourceChangedEventHandler::create(Box::new(move |w, _| {
                 if with(|b| b.current(id, generation)) {
                     cancel_menu(Some(id));
+                    show_site_zoom(&handle_zoom, id, generation);
                 }
                 Ok(on(w))
+            })),
+            &mut token,
+        )?;
+        // Zoom (Ctrl+scroll, Ctrl+plus/minus/0 in the page, the menu): remembered for the site.
+        let handle_zoom = app.clone();
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
+                if with(|b| b.current(id, generation)) {
+                    zoom_changed(&handle_zoom, id, generation);
+                }
+                Ok(())
             })),
             &mut token,
         )?;
@@ -1500,6 +1525,11 @@ mod imp {
         with(|b| b.current(id, generation) && b.active == Some(id) && b.bounds.is_some() && (allow_cover || !b.covered))
     }
 
+    /// Whether this is still the tab's current page (not one since closed or replaced).
+    pub(super) fn current(id: u32, generation: u32) -> bool {
+        with(|b| b.current(id, generation))
+    }
+
     pub(super) fn track_download(id: u32, operation: ICoreWebView2DownloadOperation) {
         with(|b| {
             if let Some(i) = b.instances.get_mut(&id) {
@@ -1844,6 +1874,87 @@ mod imp {
             }
         }
         .map_err(|e| msg(e.to_string()))
+    }
+
+    /// A page showing a site it hasn't shown yet takes that site's remembered zoom (100% if none).
+    unsafe fn show_site_zoom(app: &AppHandle, id: u32, generation: u32) {
+        let Some((controller, webview)) = tab_parts(id) else { return };
+        let Some(host) = super::zoom::host_of(&read(|s| webview.Source(s))) else { return };
+        let new_site = with(|b| match b.instances.get_mut(&id) {
+            Some(i) if i.generation == generation && i.zoom_host != host => {
+                i.zoom_host = host.clone();
+                i.zoom_last = super::zoom::get(app, &host);
+                true
+            }
+            _ => false,
+        });
+        if !new_site {
+            return;
+        }
+        let want = super::zoom::get(app, &host);
+        let mut have = 1.0;
+        let _ = controller.ZoomFactor(&mut have);
+        if (have - want).abs() > 0.005 {
+            let _ = controller.SetZoomFactor(want);
+        }
+        let _ = app.emit_to("main", "browser-zoom", (id, want));
+    }
+
+    /// The zoom changed while a page of its site was showing: the site remembers it and the site's other
+    /// tabs follow. (Changes before the page has its site's zoom are the browser's own reset: ignored.)
+    unsafe fn zoom_changed(app: &AppHandle, id: u32, generation: u32) {
+        let Some((controller, webview)) = tab_parts(id) else { return };
+        let Some(host) = super::zoom::host_of(&read(|s| webview.Source(s))) else { return };
+        let mut factor = 1.0;
+        if controller.ZoomFactor(&mut factor).is_err() {
+            return;
+        }
+        if !with(|b| b.instances.get(&id).is_some_and(|i| i.generation == generation && i.zoom_host == host)) {
+            return;
+        }
+        // The page's own zoom keys and Ctrl+scroll step by 25% or more above 100%: go to the next step of ours instead.
+        let last = with(|b| b.instances.get(&id).map_or(1.0, |i| i.zoom_last));
+        if !super::zoom::is_step(factor) && (factor - last).abs() > 0.005 {
+            factor = super::zoom::step(last, factor > last);
+            let _ = controller.SetZoomFactor(factor);
+        }
+        with(|b| if let Some(i) = b.instances.get_mut(&id) { i.zoom_last = factor });
+        super::zoom::set(app, &host, factor);
+        let others: Vec<(u32, ICoreWebView2Controller)> = with(|b| {
+            b.tabs.iter()
+                .filter(|(t, _)| **t != id && b.instances.get(*t).is_some_and(|i| i.zoom_host == host))
+                .map(|(t, tab)| (*t, tab.controller.clone()))
+                .collect()
+        });
+        for (t, c) in others {
+            let mut other = 1.0;
+            let _ = c.ZoomFactor(&mut other);
+            if (other - factor).abs() > 0.005 {
+                let _ = c.SetZoomFactor(factor);
+            }
+            let _ = app.emit_to("main", "browser-zoom", (t, factor));
+        }
+        let _ = app.emit_to("main", "browser-zoom", (id, factor));
+    }
+
+    /// `in`, `out` or `reset` for tab `id`'s page.
+    pub fn zoom(id: u32, action: &str) -> Result<()> {
+        if with(|b| b.unloaded.contains_key(&id)) {
+            return Ok(());
+        }
+        let (controller, _) = tab_parts(id).ok_or_else(|| msg("That tab is closed."))?;
+        // SAFETY: main thread.
+        unsafe {
+            let mut now = 1.0;
+            controller.ZoomFactor(&mut now).map_err(|e| msg(e.to_string()))?;
+            let next = match action {
+                "in" => super::zoom::step(now, true),
+                "out" => super::zoom::step(now, false),
+                "reset" => 1.0,
+                _ => return Err(msg("Unknown zoom action.")),
+            };
+            controller.SetZoomFactor(next).map_err(|e| msg(e.to_string()))
+        }
     }
 
     pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<()> {
@@ -2630,8 +2741,8 @@ mod imp {
             assert_eq!(answer.borrow_mut().take().unwrap().unwrap().pointer("/result/value"), Some(&serde_json::Value::Null), "recovery must respect CORS");
 
             let dest = dir.path().join("sample.txt");
+            super::super::policy::test_destination(Some(dest.clone()));
             navigate(&handle, 12, &format!("{}download", site.url)).unwrap();
-            pump(&mut app, &|| super::super::policy::approve_fixture(&dest));
             let status = || handle.state::<Arc<crate::state::AppState>>().db(|c| {
                 Ok(c.query_row("SELECT status FROM browser_downloads ORDER BY started DESC LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap_or_default())
             }).unwrap();
@@ -2651,8 +2762,8 @@ mod imp {
             assert_eq!(std::fs::metadata(dest).unwrap().len(), 1048576);
             println!("Approved download paused, resumed and saved");
             let canceled = dir.path().join("cancel.txt");
+            super::super::policy::test_destination(Some(canceled.clone()));
             navigate(&handle, 12, &format!("{}download", site.url)).unwrap();
-            pump(&mut app, &|| super::super::policy::approve_fixture(&canceled));
             pump(&mut app, &|| status() == "active");
             control("cancel");
             pump(&mut app, &|| status() == "canceled");
@@ -2779,6 +2890,9 @@ mod imp {
         Ok(())
     }
     pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn zoom(_: u32, _: &str) -> Result<()> {
         Ok(())
     }
     pub fn keep_loaded(_: u32, _: bool) -> Result<()> {

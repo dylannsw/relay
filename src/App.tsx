@@ -9,6 +9,7 @@ import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } fr
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { LibraryPanel } from "@/components/library/library-panel";
 import { toggleLibrary } from "@/library/store";
+import { startDownloads } from "@/downloads/store";
 import { WindowStrip } from "@/components/title-bar";
 import { AppSidebar, isPageView, stepSidebarView, type View } from "@/components/app-sidebar";
 import { stepCodeSession } from "@/components/code/code-sidebar";
@@ -227,6 +228,7 @@ export default function App() {
     void refreshGroups();
   };
 
+  useEffect(() => startDownloads(), []);
   useEffect(() => void refreshAccounts(), [refreshAccounts]);
   // The user's rebound keyboard shortcuts live in the app config.
   useEffect(() => {
@@ -876,6 +878,14 @@ export default function App() {
         : view.kind === "account"
           ? folderLabel(view.folder)
           : "Drafts";
+  /** What the window bar reads on a Relay page. */
+  const pageName =
+    view.kind === "home" ? "Home"
+    : view.kind === "tasks" ? "Tasks"
+    : view.kind === "calendar" ? "Calendar"
+    : view.kind === "code" ? "Code"
+    : view.kind === "chats" ? "Chats"
+    : viewTitle;
   const openSettings = (section?: SettingsSection) => {
     closeReader();
     const kind = view.kind;
@@ -952,6 +962,7 @@ export default function App() {
                 scopeLabel={view.kind === "account" ? `${folderLabel(view.folder)} (${viewAccount?.email ?? ""})` : viewTitle}
                 canFilterMail={view.kind !== "bookmarks" && view.kind !== "browser"}
                 browsing={view.kind === "browser"}
+                pageName={pageName}
                 searchMessages={searchMessages}
                 accounts={accounts}
                 accountById={accountById}

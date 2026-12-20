@@ -1,4 +1,4 @@
-//! WebView2 owns the transfer. Only approved downloads enter the Library.
+//! WebView2 owns the transfer. Every download from a web page enters the Library; none asks first.
 use crate::{
     error::{msg, Result},
     state::AppState,
@@ -25,6 +25,37 @@ pub struct Download {
     total: i64,
     speed: i64,
     retryable: bool,
+    /** A type that can run code or macros: opening it needs a confirmation. */
+    risky: bool,
+    /** Where the pointer was in Relay's window (CSS pixels) as it started, for the icon that flies to the Library. */
+    from: Option<(f64, f64)>,
+}
+
+/// Types that run code, load a payload or carry macros. Windows decides what to do on launch
+/// (the file keeps its internet mark); this only makes Relay ask before it hands the file over.
+pub fn risky(name: &str) -> bool {
+    const TYPES: &[&str] = &[
+        "exe", "msi", "msix", "msp", "appx", "appxbundle", "appinstaller", "com", "scr", "pif", "bat", "cmd", "ps1", "psm1",
+        "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "scf", "reg", "jar", "cpl", "dll", "msc", "gadget",
+        "application", "appref-ms", "chm", "iso", "img", "vhd", "vhdx", "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam",
+    ];
+    // Windows ignores trailing dots and spaces, so "setup.exe. " is still an executable.
+    let name = name.trim_end_matches([' ', '.']);
+    name.rsplit_once('.').is_some_and(|(_, ext)| TYPES.iter().any(|t| t.eq_ignore_ascii_case(ext)))
+}
+
+/// A path that does not clash with a file already there: "a.zip", then "a (1).zip", "a (2).zip"…
+pub fn unique_path(path: &str) -> std::path::PathBuf {
+    let p = Path::new(path);
+    if !p.exists() {
+        return p.to_path_buf();
+    }
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
+    (1..1000)
+        .map(|n| p.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|c| !c.exists())
+        .unwrap_or_else(|| p.to_path_buf())
 }
 
 fn save(c: &Connection, row: &Download, path: &str, url: &str) -> Result<()> {
@@ -69,6 +100,7 @@ fn describe(
     Download {
         id,
         started,
+        risky: risky(&name),
         name,
         host,
         status,
@@ -76,6 +108,7 @@ fn describe(
         total,
         speed: 0,
         retryable: source.is_some(),
+        from: None,
     }
 }
 
@@ -143,9 +176,13 @@ pub async fn download_action(app: AppHandle, id: String, action: String) -> Resu
     if status != "completed" || !file.is_absolute() || !file.is_file() {
         return Err(msg("File unavailable. It may have been moved or deleted."));
     }
+    // A type that can run code is only opened after the person confirmed it for this file.
+    if action == "open" && file.file_name().and_then(|n| n.to_str()).is_some_and(risky) {
+        return Err(msg("Confirm before opening this type of file."));
+    }
     match action.as_str() {
         "reveal" => app.opener().reveal_item_in_dir(file),
-        "open" => app.opener().open_path(path, None::<&str>),
+        "open" | "openAnyway" => app.opener().open_path(path, None::<&str>),
         _ => return Err(msg("Unknown download action")),
     }
     .map_err(|e| msg(e.to_string()))?;
@@ -155,6 +192,30 @@ pub async fn download_action(app: AppHandle, id: String, action: String) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clashing_download_gets_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("a.zip");
+        assert_eq!(unique_path(first.to_str().unwrap()), first);
+        std::fs::write(&first, b"x").unwrap();
+        assert_eq!(unique_path(first.to_str().unwrap()), dir.path().join("a (1).zip"));
+        std::fs::write(dir.path().join("a (1).zip"), b"x").unwrap();
+        assert_eq!(unique_path(first.to_str().unwrap()), dir.path().join("a (2).zip"));
+        let bare = dir.path().join("README");
+        std::fs::write(&bare, b"x").unwrap();
+        assert_eq!(unique_path(bare.to_str().unwrap()), dir.path().join("README (1)"));
+    }
+
+    #[test]
+    fn risky_types_include_disguised_names() {
+        for name in ["setup.exe", "SETUP.EXE", "run.ps1", "invoice.pdf.exe", "setup.exe. ", "a.lnk", "macro.docm", "disk.iso"] {
+            assert!(risky(name), "{name}");
+        }
+        for name in ["notes.txt", "photo.png", "report.pdf", "archive.zip", "exe", "noextension", ".gitignore"] {
+            assert!(!risky(name), "{name}");
+        }
+    }
 
     #[test]
     fn download_history_survives_restart_without_stale_transfers() {
@@ -248,6 +309,12 @@ mod native {
                 "active"
             } else if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
                 "canceled"
+            } else if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS
+                || reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY
+                || reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED
+            {
+                // Windows (Defender or another scanner, or a policy) removed the file after the transfer.
+                "blocked"
             } else {
                 "failed"
             };
@@ -268,6 +335,10 @@ mod native {
         } else {
             String::new()
         };
+        let from = app.get_webview_window("main").and_then(|w| {
+            let (cursor, origin, scale) = (w.cursor_position().ok()?, w.inner_position().ok()?, w.scale_factor().ok()?);
+            Some(((cursor.x - origin.x as f64) / scale, (cursor.y - origin.y as f64) / scale))
+        });
         let mut row = describe(
             uuid::Uuid::new_v4().to_string(),
             chrono::Utc::now().timestamp_millis(),
@@ -277,6 +348,7 @@ mod native {
             0,
             -1,
         );
+        row.from = from;
         ACTIVE.with(|m| m.borrow_mut().insert(row.id.clone(), (op, row.clone())));
         // WebView2 handles stay on the window thread. Poll only while a transfer exists;
         // persist status changes off that thread and send live progress to Relay.

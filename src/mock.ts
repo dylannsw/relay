@@ -576,9 +576,11 @@ const mockSeries: Record<string, SeriesInfo> = (() => {
 let mockDrafts: SavedDraft[] = [];
 
 const downloads: BrowserDownload[] = [
-  { id: "1", name: "Coastal walk.mp4", host: "example.com", started: Date.now(), status: "active", received: 32100000, total: 124000000, speed: 1200000, retryable: true },
-  { id: "2", name: "Project notes.pdf", host: "docs.google.com", started: Date.now()-600000, status: "completed", received: 1570000, total: 1570000, speed: 0, retryable: true },
-  { id: "3", name: "Design assets.zip", host: "figma.com", started: Date.now()-86400000, status: "failed", received: 0, total: -1, speed: 0, retryable: true },
+  { id: "1", name: "Coastal walk.mp4", host: "example.com", started: Date.now(), status: "active", received: 32100000, total: 124000000, speed: 1200000, retryable: true, risky: false },
+  { id: "2", name: "Project notes.pdf", host: "docs.google.com", started: Date.now()-600000, status: "completed", received: 1570000, total: 1570000, speed: 0, retryable: true, risky: false },
+  { id: "4", name: "setup-helper.exe", host: "example.com", started: Date.now()-1200000, status: "completed", received: 3400000, total: 3400000, speed: 0, retryable: true, risky: true },
+  { id: "5", name: "invoice-scan.zip", host: "mail.example.net", started: Date.now()-1800000, status: "blocked", received: 820000, total: 820000, speed: 0, retryable: false, risky: false },
+  { id: "3", name: "Design assets.zip", host: "figma.com", started: Date.now()-86400000, status: "failed", received: 0, total: -1, speed: 0, retryable: true, risky: false },
 ];
 const downloadListeners = new Set<(row: BrowserDownload) => void>();
 export function watchDownloads(cb: (row: BrowserDownload) => void) {
@@ -633,7 +635,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       if (args.action === "remove") downloads.splice(downloads.indexOf(row), 1);
       else {
         if (args.action === "retry") Object.assign(row, { received: 0, total: 124000000, speed: 1200000 });
-        if (args.action === "open" || args.action === "reveal") throw new Error("Files are available in the desktop app.");
+        if (args.action === "open" || args.action === "openAnyway" || args.action === "reveal") throw new Error("Files are available in the desktop app.");
         row.status = args.action === "pause" ? "paused" : args.action === "cancel" ? "canceled" : "active";
         downloadListeners.forEach((cb) => cb({ ...row }));
       }

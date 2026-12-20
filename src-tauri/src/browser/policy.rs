@@ -12,7 +12,6 @@ use super::imp::{self, read};
 
 enum Action {
     Permission(ICoreWebView2PermissionRequestedEventArgs),
-    Download(ICoreWebView2DownloadStartingEventArgs),
     External(ICoreWebView2LaunchingExternalUriSchemeEventArgs),
 }
 
@@ -43,20 +42,15 @@ pub fn cancel(tab: Option<u32>) {
     drop(pending);
 }
 
+// Tests save to a folder of their own, never the real Downloads.
 #[cfg(test)]
-pub(super) fn approve_fixture(path: &std::path::Path) -> bool {
-    let Some((id, args)) = PENDING.with(|p| {
-        let pending = p.borrow();
-        let r = pending.as_ref()?;
-        let Action::Download(args) = &r.action else { return None };
-        Some((r.id, args.clone()))
-    }) else { return false };
-    unsafe {
-        args.SetResultFilePath(&windows::core::HSTRING::from(path.as_os_str())).unwrap();
-        args.SetHandled(true).unwrap();
-    }
-    answer(id, true).unwrap();
-    true
+thread_local! {
+    static TEST_DESTINATION: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn test_destination(path: Option<std::path::PathBuf>) {
+    TEST_DESTINATION.with(|d| *d.borrow_mut() = path);
 }
 
 pub fn answer(id: u32, allow: bool) -> crate::error::Result<()> {
@@ -66,13 +60,6 @@ pub fn answer(id: u32, allow: bool) -> crate::error::Result<()> {
             match &request.action {
                 Action::Permission(a) => a.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW),
                 Action::External(a) => a.SetCancel(false),
-                Action::Download(a) => {
-                    if let Ok(operation) = a.DownloadOperation() {
-                        super::downloads::track(&request.app, operation.clone(), read(|s| a.ResultFilePath(s)));
-                        imp::track_download(request.tab, operation);
-                    }
-                    a.SetCancel(false)
-                }
             }
         }
         .map_err(|e| crate::error::msg(e.to_string()))?;
@@ -181,14 +168,38 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
             let Some(a) = a else { return Ok(()) };
             a.SetCancel(true)?;
             let Some(w) = w else { return Ok(()) };
-            let Some(origin) = origin(&read(|s| w.Source(s))) else { return Ok(()) };
+            // A download from a web page starts at once, with no prompt: Windows marks the file as downloaded
+            // from the internet and scans it, and opening a file that can run code asks first (downloads.rs).
+            // It stays cancelled for a tab that has since been replaced, or a page that is not a web address.
+            if origin(&read(|s| w.Source(s))).is_none() || !imp::current(tab, generation) {
+                return Ok(());
+            }
             let path = read(|s| a.ResultFilePath(s));
-            let filename = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("file");
-            let filename: String =
-                filename.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
-            // WebView2 retains its download manager and OS safety checks. Never open the file here.
-            a.SetHandled(false)?;
-            ask(&handle, tab, generation, origin, format!("download {filename}"), Action::Download(a.clone()), a.GetDeferral()?);
+            #[cfg(test)]
+            let path = match TEST_DESTINATION.with(|d| d.borrow().clone()) {
+                Some(p) => {
+                    a.SetResultFilePath(&windows::core::HSTRING::from(p.as_os_str()))?;
+                    p.to_string_lossy().into_owned()
+                }
+                None => path,
+            };
+            // Relay shows the download in its own sidebar card and Library, so WebView2's flyout stays hidden.
+            // Handled also means nothing renames a clashing file for us: pick a free name here.
+            let free = super::downloads::unique_path(&path);
+            let mut path = path;
+            if free.as_os_str() != std::ffi::OsStr::new(&path) {
+                // A failed rename must not cancel the download: it would only look like nothing happened.
+                match a.SetResultFilePath(&windows::core::HSTRING::from(free.as_os_str())) {
+                    Ok(()) => path = free.to_string_lossy().into_owned(),
+                    Err(e) => eprintln!("Download: keeping {path}: {e}"),
+                }
+            }
+            let _ = a.SetHandled(true);
+            if let Ok(operation) = a.DownloadOperation() {
+                super::downloads::track(&handle, operation.clone(), path);
+                imp::track_download(tab, operation);
+                a.SetCancel(false)?;
+            }
             Ok(())
         })),
         &mut token,

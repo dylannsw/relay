@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconArrowBackUp, IconArrowLeft, IconFile, IconFolder, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
+import { IconArrowBackUp, IconArrowLeft, IconFile, IconFolder, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldX, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
 import { api, errorText, type BrowserDownload, type DownloadAction } from "@/api";
 import type { HistoryVisit } from "@/types";
 import { siteLabel } from "@/browser/address";
@@ -7,6 +7,7 @@ import { localPng } from "@/browser/favicon";
 import { openTab } from "@/browser/store";
 import { refreshLibrary, setLibrary, useLibrary } from "@/library/store";
 import { cn } from "@/lib/utils";
+import { bytes } from "@/format";
 import historySprite from "@/assets/zen/library-history-sprite.svg?raw";
 import downloadsSprite from "@/assets/zen/library-downloads-sprite.svg?raw";
 import { Sprite, type SpriteCue } from "@/components/library/sprite";
@@ -174,6 +175,7 @@ function Rail() {
 function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<BrowserDownload[] | null>(null);
+  const [confirming, setConfirming] = useState<BrowserDownload | null>(null);
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
@@ -243,23 +245,31 @@ function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
                 {(!i || dayStart(matches[i-1].started) !== dayStart(row.started)) && (
                   <h3 className="px-2 pt-2.5 pb-1 text-xs font-semibold text-muted-foreground">{dayLabel(dayStart(row.started))}</h3>
                 )}
-                <DownloadRow row={row} act={(action) => void act(row, action)} />
+                <DownloadRow row={row} act={(action) => void act(row, action)} ask={() => setConfirming(row)} />
               </Fragment>
             ))}
           </div>
         )}
       </div>
+      <AlertDialog open={!!confirming} onOpenChange={(o) => !o && setConfirming(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Open this file?</AlertDialogTitle>
+            <AlertDialogDescription>
+              <bdi>{confirming?.name}</bdi> can run code on your computer. Only open it if you trust{confirming?.host ? " " + confirming.host : " the site it came from"}. Windows may ask again before it starts.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => confirming && void act(confirming, "openAnyway")}>Open</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }
 
-function bytes(n: number) {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const i = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, n)) / 10));
-  return `${Number((n / 1024 ** i).toFixed(1))} ${units[i]}`;
-}
-
-function DownloadRow({ row, act }: { row: BrowserDownload; act: (action: DownloadAction) => void }) {
+function DownloadRow({ row, act, ask }: { row: BrowserDownload; act: (action: DownloadAction) => void; ask: () => void }) {
   const { status, received, total, speed } = row;
   const active = status === "active";
   const live = active || status === "paused";
@@ -270,7 +280,7 @@ function DownloadRow({ row, act }: { row: BrowserDownload; act: (action: Downloa
   const progress = bytes(received) + (total > 0 ? " / " + bytes(total) : "");
   const transfer = [progress, speed > 0 && bytes(speed) + "/s", seconds > 0 && eta + " left"].filter(Boolean).join(" · ");
   const detail = live ? (active ? transfer : "Paused · " + progress)
-    : [complete ? bytes(received) : status === "failed" ? "Interrupted" : "Canceled", row.host].filter(Boolean).join(" · ");
+    : [complete ? bytes(received) : status === "blocked" ? "Blocked by Windows security" : status === "failed" ? "Interrupted" : "Canceled", row.host].filter(Boolean).join(" · ");
   return (
     <div data-download-row="" className="group/row relative flex min-w-0 items-center gap-2 rounded-xl py-2 pr-1.5 pl-3">
       {live ? (
@@ -279,8 +289,9 @@ function DownloadRow({ row, act }: { row: BrowserDownload; act: (action: Downloa
           <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" />
           <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" pathLength="100" strokeDasharray={`${percent ?? 28} 100`} />
         </svg>
-      ) : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
-      <button type="button" disabled={!complete} onClick={() => act("open")} title={row.name}
+      ) : status === "blocked" ? <IconShieldX className="size-5 shrink-0 text-destructive" />
+        : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
+      <button type="button" disabled={!complete} onClick={() => row.risky ? ask() : act("open")} title={row.name}
         className="flex min-w-0 flex-1 flex-col text-left">
         <bdi className="w-full truncate text-sm font-medium">{row.name}</bdi>
         <span className="w-full truncate text-xs text-muted-foreground" title={detail}>{detail}</span>
@@ -292,7 +303,7 @@ function DownloadRow({ row, act }: { row: BrowserDownload; act: (action: Downloa
           <RowAction size="icon-sm" label="Cancel download" onClick={() => act("cancel")}><IconX /></RowAction>
         </> : <>
           {complete ? <RowAction size="icon-sm" label="Show in folder" onClick={() => act("reveal")}><IconFolder /></RowAction>
-            : row.retryable && <RowAction size="icon-sm" label="Retry download" onClick={() => act("retry")}><IconRefresh /></RowAction>}
+            : row.retryable && status !== "blocked" && <RowAction size="icon-sm" label="Retry download" onClick={() => act("retry")}><IconRefresh /></RowAction>}
           <RowAction size="icon-sm" label="Remove from list" onClick={() => act("remove")}><IconX /></RowAction>
         </>}
       </div>

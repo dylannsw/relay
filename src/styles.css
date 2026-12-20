@@ -1890,6 +1890,16 @@ html.menu-layer #root {
 [data-site-tint] [data-strip-pill] .text-foreground {
   color: var(--site-ink);
 }
+/* The zoom chip beside the docked address: a shade of the ink like the pill, a step darker so it still reads on it. */
+[data-site-tint] [data-strip-chip] {
+  border-color: transparent;
+  background-color: color-mix(in oklab, var(--site-ink) 14%, transparent);
+  color: color-mix(in oklab, var(--site-ink) 75%, transparent);
+}
+[data-site-tint] [data-strip-chip]:hover {
+  background-color: color-mix(in oklab, var(--site-ink) 22%, transparent);
+  color: var(--site-ink);
+}
 
 /* Browser tabs respond individually; Relay's other sidebar rows still share their sliding pill.
    Like Zen, tabs grow subtly on hover using scale independently of Motion's layout transform. */
