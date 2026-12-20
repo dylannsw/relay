@@ -80,7 +80,19 @@ export interface BrowserMenu {
 }
 
 /** A Relay shortcut pressed while a page had focus. */
-export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs" | "history";
+export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs" | "history" | "downloads";
+export type DownloadAction = "pause" | "resume" | "cancel" | "open" | "reveal" | "retry" | "remove";
+export interface BrowserDownload {
+  id: string;
+  started: number;
+  name: string;
+  host: string;
+  status: "active" | "paused" | "completed" | "failed" | "canceled";
+  received: number;
+  total: number;
+  speed: number;
+  retryable: boolean;
+}
 
 /** True inside the Tauri window; false when the UI runs in a plain browser (`npm run dev`). */
 export const isTauri = "__TAURI_INTERNALS__" in window;
@@ -292,6 +304,13 @@ export const api = {
     onScrolled: (cb: (id: number) => void) => listen<number>("browser-scrolled", (e) => cb(e.payload)),
   },
 
+  downloads: {
+    list: () => call<BrowserDownload[]>("download_list"),
+    action: (id: string, action: DownloadAction) => call<string | null>("download_action", { id, action }),
+    onChange: (cb: (row: BrowserDownload) => void) => preview
+      ? mocks().then((m) => m.watchDownloads(cb))
+      : listen<BrowserDownload>("download-changed", (e) => cb(e.payload)),
+  },
   /** Browsing history, kept by Relay (src-tauri/src/history.rs): suggestions and autofill for the address bar. */
   history: {
     /** Pages matching every word typed, best first. Empty when suggestions are turned off. */

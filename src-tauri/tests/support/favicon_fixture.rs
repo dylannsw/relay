@@ -43,6 +43,16 @@ impl Site {
                 };
                 let text = String::from_utf8_lossy(&request[..n]);
                 let path = text.split_whitespace().nth(1).unwrap_or("");
+                if path == "/download" {
+                    std::thread::spawn(move || {
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=sample.txt\r\nContent-Type: text/plain\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n");
+                        for _ in 0..64 {
+                            if stream.write_all(&[b'x'; 16384]).is_err() { break; }
+                            std::thread::sleep(Duration::from_millis(60));
+                        }
+                    });
+                    continue;
+                }
                 let (mime, body): (&str, &[u8]) = match path {
                     "/icon.png" => { count.fetch_add(1, Ordering::Relaxed); ("image/png", &high) }
                     "/low.png" => ("image/png", &low),

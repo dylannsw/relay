@@ -10,7 +10,7 @@ import { animate } from "motion/react";
  * read that one variable from CSS (styles.css), so nothing re-renders while it moves.
  */
 
-export type LibraryTab = "history";
+export type LibraryTab = "history" | "downloads";
 
 interface State {
   /** Where the panel is heading. */
@@ -68,12 +68,14 @@ function slide(to: 0 | 1) {
 
 /** Opens the Library, or closes it. With a tab, opens on that tab, or closes if it is already the open one. */
 export function toggleLibrary(tab?: LibraryTab) {
-  if (tab && state.open && state.tab !== tab) return set({ tab });
-  setLibrary(!state.open, tab);
+  setLibrary(!state.open || (!!tab && tab !== state.tab), tab);
 }
 
 export function setLibrary(open: boolean, tab?: LibraryTab) {
-  if (open === state.open && (!tab || tab === state.tab)) return;
+  if (open === state.open) {
+    if (tab && tab !== state.tab) set({ tab });
+    return;
+  }
   set({ open, ...(open && { shown: true }), ...(tab && { tab }) });
   slide(open ? 1 : 0);
 }

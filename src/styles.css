@@ -1955,11 +1955,11 @@ html.menu-layer #root {
 .menu-layer :is([data-tab-hover-card], [data-sonner-toast]) { backdrop-filter: none !important; }
 
 /* The Library (src/library/store.ts): `--library` is how far its panel has slid out, 0 to 1, written on every
-   frame of a spring. The panel is as wide as Zen's (418px) and the frame slides by the excess over
+   frame of a spring. The panel fits a line of download details and the frame slides by the excess over
    the sidebar. The sidebar, covered, scales to 96% and fades out over the first third, as Zen's toolbox does. */
 :root {
   --library: 0;
-  --library-width: min(418px, 95vw);
+  --library-width: min(540px, 95vw);
 }
 /* Resolve rem/vw to CSS pixels once for both the native page and the frame. */
 @property --library-travel {

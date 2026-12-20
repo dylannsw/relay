@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconArrowBackUp, IconArrowLeft, IconTrash, IconWorld } from "@tabler/icons-react";
-import { api, errorText } from "@/api";
+import { IconArrowBackUp, IconArrowLeft, IconFile, IconFolder, IconPlayerPause, IconPlayerPlay, IconRefresh, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
+import { api, errorText, type BrowserDownload, type DownloadAction } from "@/api";
 import type { HistoryVisit } from "@/types";
 import { siteLabel } from "@/browser/address";
 import { localPng } from "@/browser/favicon";
@@ -8,6 +8,7 @@ import { openTab } from "@/browser/store";
 import { refreshLibrary, setLibrary, useLibrary } from "@/library/store";
 import { cn } from "@/lib/utils";
 import historySprite from "@/assets/zen/library-history-sprite.svg?raw";
+import downloadsSprite from "@/assets/zen/library-downloads-sprite.svg?raw";
 import { Sprite, type SpriteCue } from "@/components/library/sprite";
 import { SidebarBrand } from "@/components/title-bar";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
@@ -54,7 +55,7 @@ function dayLabel(day: number) {
 
 /** The panel that slides over the sidebar (library/store.ts): a rail of sections beside the section's own list. */
 export function LibraryPanel({ onBrowse }: { onBrowse: () => void }) {
-  const { open, shown } = useLibrary();
+  const { open, shown, tab } = useLibrary();
   // Escape closes the panel, from wherever focus is. The search field keeps the key while it has text to
   // clear, and a menu or dialog that is open has it first.
   useEffect(() => {
@@ -80,14 +81,19 @@ export function LibraryPanel({ onBrowse }: { onBrowse: () => void }) {
       <Rail />
       <div className="flex min-w-0 flex-1 flex-col">
         <div data-tauri-drag-region className="h-(--window-strip-height) shrink-0" />
-        {shown && <HistorySection onBrowse={onBrowse} />}
+        {shown && (tab === "history" ? <HistorySection onBrowse={onBrowse} /> : <DownloadsSection onBrowse={onBrowse} />)}
       </div>
     </div>
   );
 }
 
 function Rail() {
+  const { tab } = useLibrary();
   const [cue, setCue] = useState<SpriteCue>(null);
+  useEffect(() => {
+    setCue((c) => ({ kind: "play", n: (c?.n ?? 0) + 1 }));
+  }, [tab]);
+  const tabStyle = "flex flex-col items-center gap-1 rounded-[10px] px-3 py-4 text-[12px] font-medium [--sprite-fill:transparent] [--sprite-stroke:currentColor] hover:bg-tint-hover aria-[current=page]:bg-sidebar-accent aria-[current=page]:[--sprite-fill:color-mix(in_srgb,var(--brand),white_60%)] aria-[current=page]:[--sprite-stroke:var(--brand)] dark:aria-[current=page]:[--sprite-fill:color-mix(in_srgb,var(--brand),black_60%)]";
   const [clearing, setClearing] = useState<(typeof CLEAR_RANGES)[number] | null>(null);
   const clear = async () => {
     const range = clearing;
@@ -104,17 +110,16 @@ function Rail() {
   return (
     <nav aria-label="Library" className="relative grid w-27.5 shrink-0 grid-rows-[1fr_auto_1fr]">
       <SidebarBrand />
-      <div className="flex flex-col gap-2 px-3.5">
+      <div className="flex flex-col gap-2 px-2.5">
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <button
               type="button"
-              aria-current="page"
-              onClick={() => setCue((c) => ({ kind: "play", n: (c?.n ?? 0) + 1 }))}
-              // Zen's tab: the icon is an outline in the accent, filled a lighter tint of it while selected.
-              className="flex flex-col items-center gap-1 rounded-[10px] bg-sidebar-accent px-2 py-4 text-sm font-medium [--sprite-fill:color-mix(in_srgb,var(--brand),white_60%)] [--sprite-stroke:var(--brand)] dark:[--sprite-fill:color-mix(in_srgb,var(--brand),black_60%)]"
+              aria-current={tab === "history" ? "page" : undefined}
+              onClick={() => setLibrary(true, "history")}
+              className={tabStyle}
             >
-              <Sprite svg={historySprite} size={28} cue={cue} />
+              <Sprite svg={historySprite} size={20} cue={tab === "history" ? cue : null} />
               History
             </button>
           </ContextMenuTrigger>
@@ -132,6 +137,11 @@ function Rail() {
             </ContextMenuSub>
           </ContextMenuContent>
         </ContextMenu>
+        <button type="button" aria-current={tab === "downloads" ? "page" : undefined}
+          onClick={() => setLibrary(true, "downloads")} className={tabStyle}>
+          <Sprite svg={downloadsSprite} size={20} cue={tab === "downloads" ? cue : null} />
+          Downloads
+        </button>
       </div>
       <div className="self-end px-3.5 pb-4">
         <Tooltip>
@@ -158,6 +168,135 @@ function Rail() {
         </AlertDialogContent>
       </AlertDialog>
     </nav>
+  );
+}
+
+function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
+  const [query, setQuery] = useState("");
+  const [rows, setRows] = useState<BrowserDownload[] | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    // Subscribe before reading the list so a completion during startup wins over the snapshot.
+    const load = async () => {
+      let loading = true;
+      const updates = new Map<string, BrowserDownload>();
+      stop = await api.downloads.onChange((row) => {
+        if (disposed) return;
+        if (loading) updates.set(row.id, row);
+        else setRows((prev) => {
+          if (!prev) return [row];
+          const i = prev.findIndex((r) => r.id === row.id);
+          if (i < 0) return [row, ...prev].sort((a, b) => b.started - a.started);
+          const next = prev.slice();
+          next[i] = row;
+          return next;
+        });
+      });
+      if (disposed) return stop();
+      const snapshot = await api.downloads.list();
+      if (disposed) return;
+      for (const row of snapshot) if (!updates.has(row.id)) updates.set(row.id, row);
+      loading = false;
+      setRows([...updates.values()].sort((a, b) => b.started - a.started));
+      updates.clear();
+    };
+    void load().catch((e) => {
+      if (!disposed) {
+        setRows([]);
+        toast.error(errorText(e));
+      }
+    });
+    return () => { disposed = true; stop?.(); };
+  }, []);
+
+  const act = async (row: BrowserDownload, action: DownloadAction) => {
+    try {
+      const url = await api.downloads.action(row.id, action);
+      if (action === "remove") setRows((prev) => prev?.filter((r) => r.id !== row.id) ?? null);
+      if (action === "retry" && url) {
+        setLibrary(false);
+        onBrowse();
+        await openTab(url);
+      }
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+  };
+  const term = query.trim().toLowerCase();
+  const matches = rows?.filter((row) => (row.name + " " + row.host).toLowerCase().includes(term));
+  return (
+    <section aria-label="Downloads" className="flex min-w-0 flex-1 flex-col">
+      <div className="px-3.5 pt-4 pb-2">
+        <SearchField autoFocus value={query} onValueChange={setQuery} placeholder="Search Downloads…" aria-label="Search Downloads" />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
+        {!matches ? <div className="flex justify-center py-3"><Spinner /></div> : !matches.length ? (
+          <Empty className="flex-none px-3 py-8">
+            <EmptyHeader><EmptyDescription>{term ? "No downloads found" : "Files you download will show up here."}</EmptyDescription></EmptyHeader>
+          </Empty>
+        ) : (
+          <div className="relative isolate flex flex-col gap-1">
+            <SidebarHoverPill rows="[data-download-row]" className="rounded-xl bg-tint-hover dark:bg-accent/60 motion-reduce:transition-opacity!" />
+            {matches.map((row, i) => (
+              <Fragment key={row.id}>
+                {(!i || dayStart(matches[i-1].started) !== dayStart(row.started)) && (
+                  <h3 className="px-2 pt-2.5 pb-1 text-xs font-semibold text-muted-foreground">{dayLabel(dayStart(row.started))}</h3>
+                )}
+                <DownloadRow row={row} act={(action) => void act(row, action)} />
+              </Fragment>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function bytes(n: number) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, n)) / 10));
+  return `${Number((n / 1024 ** i).toFixed(1))} ${units[i]}`;
+}
+
+function DownloadRow({ row, act }: { row: BrowserDownload; act: (action: DownloadAction) => void }) {
+  const { status, received, total, speed } = row;
+  const active = status === "active";
+  const live = active || status === "paused";
+  const complete = status === "completed";
+  const percent = total > 0 ? Math.min(100, Math.round(received / total * 100)) : undefined;
+  const seconds = speed > 0 && total > received ? Math.ceil((total - received) / speed) : 0;
+  const eta = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.ceil(seconds / 60) + "m" : Math.ceil(seconds / 3600) + "h";
+  const progress = bytes(received) + (total > 0 ? " / " + bytes(total) : "");
+  const transfer = [progress, speed > 0 && bytes(speed) + "/s", seconds > 0 && eta + " left"].filter(Boolean).join(" · ");
+  const detail = live ? (active ? transfer : "Paused · " + progress)
+    : [complete ? bytes(received) : status === "failed" ? "Interrupted" : "Canceled", row.host].filter(Boolean).join(" · ");
+  return (
+    <div data-download-row="" className="group/row relative flex min-w-0 items-center gap-2 rounded-xl py-2 pr-1.5 pl-3">
+      {live ? (
+        <svg viewBox="0 0 24 24" role="progressbar" aria-label={row.name} aria-valuenow={percent}
+          className={cn("size-5 shrink-0 -rotate-90", active ? "text-(--brand)" : "text-muted-foreground", active && percent === undefined && "motion-safe:animate-spin")}>
+          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" />
+          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" pathLength="100" strokeDasharray={`${percent ?? 28} 100`} />
+        </svg>
+      ) : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
+      <button type="button" disabled={!complete} onClick={() => act("open")} title={row.name}
+        className="flex min-w-0 flex-1 flex-col text-left">
+        <bdi className="w-full truncate text-sm font-medium">{row.name}</bdi>
+        <span className="w-full truncate text-xs text-muted-foreground" title={detail}>{detail}</span>
+      </button>
+      <div className={cn("flex shrink-0 gap-0.5", !live && "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100")}>
+        {live ? <>
+          {active ? <RowAction size="icon-sm" label="Pause download" onClick={() => act("pause")}><IconPlayerPause /></RowAction>
+            : <RowAction size="icon-sm" label="Resume download" onClick={() => act("resume")}><IconPlayerPlay /></RowAction>}
+          <RowAction size="icon-sm" label="Cancel download" onClick={() => act("cancel")}><IconX /></RowAction>
+        </> : <>
+          {complete ? <RowAction size="icon-sm" label="Show in folder" onClick={() => act("reveal")}><IconFolder /></RowAction>
+            : row.retryable && <RowAction size="icon-sm" label="Retry download" onClick={() => act("retry")}><IconRefresh /></RowAction>}
+          <RowAction size="icon-sm" label="Remove from list" onClick={() => act("remove")}><IconX /></RowAction>
+        </>}
+      </div>
+    </div>
   );
 }
 
@@ -305,11 +444,11 @@ function Row({ row, onOpen, onForget }: { row: HistoryVisit; onOpen: () => void;
   );
 }
 
-function RowAction({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+function RowAction({ label, onClick, children, size = "icon-xs" }: { label: string; onClick: () => void; children: React.ReactNode; size?: "icon-xs" | "icon-sm" }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-xs" aria-label={label} onClick={onClick}>{children}</Button>
+        <Button variant="ghost" size={size} aria-label={label} onClick={onClick}>{children}</Button>
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>

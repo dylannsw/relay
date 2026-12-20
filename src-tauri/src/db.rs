@@ -156,6 +156,7 @@ pub fn init(conn: &Connection) -> Result<()> {
     migrate_calendar_columns(conn)?;
     conn.execute_batch(SCHEMA)?;
     conn.execute_batch(crate::history::SCHEMA)?;
+    conn.execute_batch(crate::browser::downloads::SCHEMA)?;
     migrate_folders(conn)?;
     // Accounts still on a color from the original default palette move to the nearest
     // color in the current one. Colors picked by hand in Settings are left alone. Runs once.

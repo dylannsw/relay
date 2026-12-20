@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Stage 0 | Google sign-in, stacking and shortcuts demonstrated on earlier builds | Repeat sign-in and compare ten tabs against Edge and Zen |
 | Stage 1 | Core browsing and hardening implemented | Verify native input, focus and permissions on the desktop |
-| Stage 2 | Crash recovery, one-time permissions, download approval, certificate blocking, tab restore and the tab menu implemented | Ctrl+Shift+X with a page focused, then history and downloads |
+| Stage 2 | Crash recovery, one-time permissions, download approval, certificate blocking, tab restore, tab menu and Library implemented | Page-focused shortcuts and History filters |
 | Stage 3 | Deferred | Evaluate extensions and private tabs later |
 
 19 December: the production frontend build passed with a chunk-size warning. The automated run passed 132 Rust unit tests, six security checks and eight browser script tests. The browser runtime smoke test passed. `native_tab_lifecycle` passed 10 of 12 runs; both failures timed out waiting in its favicon fallback or vector icon checks (committed in df4ff27), never in the tab sections. Nine unrelated tests remained ignored.
@@ -69,7 +69,7 @@ The two opt-in tests create hidden windows with temporary profiles. The first us
 
 ### Where to pick up
 
-[relay-browser-tabs.md](relay-browser-tabs.md) is implemented. Left from it: Ctrl+Shift+X while a page has focus, rebinding and unbinding it, menus, hover cards and toasts over a page with a real mouse (checked on screen in Dark with DevTools input only), and pinned, audio, edited and downloading tabs in a live session. Then searchable history and a downloads list. Leave the existing Windows release checks for later.
+[relay-browser-tabs.md](relay-browser-tabs.md) is implemented. Left from it: Ctrl+Shift+X while a page has focus, rebinding and unbinding it, menus, hover cards and toasts over a page with a real mouse (checked on screen in Dark with DevTools input only), and pinned, audio, edited and downloading tabs in a live session. The Library has History and Downloads. Next up are History filters and row actions. Leave the existing Windows release checks for later.
 
 Before a future release, check the signed build on a Windows desktop. Test rapid right-clicks on different targets, keyboard menus, modifiers, submenus, dismissal, Ctrl+K, focus transfer, site permission denial and approval, real downloads and OAuth popup sign-in. Use maximized and restored windows, multiple displays, 100/125/150% scale, Windows text size and 80/100/125% zoom. Record frame-by-frame transitions and check that the clicked element matches the menu target.
 
@@ -152,7 +152,8 @@ Native tabs, sidebar navigation, shared command and address bar, bookmarks, link
 - [x] Add Unload Other Tabs (default Ctrl+Shift+X) with a Relay toast.
 - [x] Record history in Relay's database (`src-tauri/src/history.rs`: pages, visits, icons) with Settings > Browser > History (remember, keep for, suggest, autofill, clear), command bar suggestions above Actions and Zen-style address autofill. Shift+Delete forgets a suggestion.
 - [x] Add the Library, as Zen has it: a footer icon (Ctrl+H, or "Open history" in the command bar) opens a panel that slides over the sidebar on Zen's own spring and makes room beside it (`--library`, `src/library/store.ts`, `src/components/library/`). Its History section has search, day groups, forget and reopen on hover, and Clear History on the tab's right-click menu. The two sprite icons are Zen's (`src/assets/zen/`, MPL 2.0, adapted).
-- [ ] Library: the Filter panel (When, Sort by), a row's right-click menu (Forget Site Data), Ctrl-click to open in the background, and the Downloads section (the rail then has two tabs). Zen's Closed tabs source was left out.
+- [x] Library Downloads (Ctrl+J). Track approved WebView2 transfers, show live progress, pause, resume, cancel, open completed files, reveal in Explorer and remove list entries. Search by filename or host. The list survives restart. Interrupted transfers can retry by opening the original HTTP(S) address in a new tab with the usual approval prompt. Blob downloads have no reusable address. The Downloads sprite is adapted from Zen (MPL 2.0).
+- [ ] Library: the Filter panel (When, Sort by), a row's right-click menu (Forget Site Data) and Ctrl-click to open in the background. Zen's Closed tabs source was left out.
 - [ ] Add find in page, zoom controls and per-site permission management.
 - [ ] Validate look-alike domain handling and full-screen warnings.
 - [ ] Offer registration as a Windows default-browser candidate.

@@ -59,7 +59,7 @@ const windowCorners = () => {
   return Array<number>(4).fill(full ? 0 : WINDOW_RADIUS);
 };
 
-const APP_WIDE = new Set<ShortcutId>(["commandBar", "addTask", "goAll", "compose", "sync", "settings", "history"]);
+const APP_WIDE = new Set<ShortcutId>(["commandBar", "addTask", "goAll", "compose", "sync", "settings", "history", "downloads"]);
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -772,10 +772,10 @@ export default function App() {
       if (bySenders && !pageView && e.key === "Escape" && checkedGroups.size) setCheckedGroups(new Set());
       return;
     }
-    // History focuses its search field on open. Keep the toggle available there without stealing plain text.
-    const historyToggle = action === "history" && t.closest("[data-library] input");
+    // Both Library sections focus search on open. Allow switching or closing from either field.
+    const libraryToggle = (action === "history" || action === "downloads") && t.closest("[data-library] input");
     const typing = !!t.closest("input, textarea, select, [contenteditable], [role=menu], [role=listbox]");
-    if (typing && !((action === "commandBar" || action === "addTask" || historyToggle) && (e.ctrlKey || e.metaKey || e.altKey))) return;
+    if (typing && !((action === "commandBar" || action === "addTask" || libraryToggle) && (e.ctrlKey || e.metaKey || e.altKey))) return;
 
     // Escape is built in: in the list it clears the selection, then the highlight.
     // (The email card closes itself on Escape.)
@@ -834,6 +834,7 @@ export default function App() {
       copyTasks: () => {},
       unloadOtherTabs: () => {},
       history: () => { if (!e.repeat) toggleLibrary("history"); },
+      downloads: () => { if (!e.repeat) toggleLibrary("downloads"); },
     };
     e.preventDefault();
     handlers[action]();

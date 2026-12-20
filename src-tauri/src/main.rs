@@ -168,6 +168,8 @@ fn main() {
             commands::save_tasks_config,
             commands::save_obsidian_vault,
             commands::save_bookmarks_config,
+            browser::downloads::download_list,
+            browser::downloads::download_action,
             history::history_suggest,
             history::history_autofill,
             history::history_list,

@@ -43,6 +43,22 @@ pub fn cancel(tab: Option<u32>) {
     drop(pending);
 }
 
+#[cfg(test)]
+pub(super) fn approve_fixture(path: &std::path::Path) -> bool {
+    let Some((id, args)) = PENDING.with(|p| {
+        let pending = p.borrow();
+        let r = pending.as_ref()?;
+        let Action::Download(args) = &r.action else { return None };
+        Some((r.id, args.clone()))
+    }) else { return false };
+    unsafe {
+        args.SetResultFilePath(&windows::core::HSTRING::from(path.as_os_str())).unwrap();
+        args.SetHandled(true).unwrap();
+    }
+    answer(id, true).unwrap();
+    true
+}
+
 pub fn answer(id: u32, allow: bool) -> crate::error::Result<()> {
     let Some(request) = PENDING.with(|p| p.borrow_mut().take_if(|r| r.id == id)) else { return Ok(()) };
     if allow && imp::foreground(request.tab, request.generation, true) {
@@ -52,6 +68,7 @@ pub fn answer(id: u32, allow: bool) -> crate::error::Result<()> {
                 Action::External(a) => a.SetCancel(false),
                 Action::Download(a) => {
                     if let Ok(operation) = a.DownloadOperation() {
+                        super::downloads::track(&request.app, operation.clone(), read(|s| a.ResultFilePath(s)));
                         imp::track_download(request.tab, operation);
                     }
                     a.SetCancel(false)

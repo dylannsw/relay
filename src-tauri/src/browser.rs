@@ -16,6 +16,7 @@
 
 #[cfg(windows)]
 mod policy;
+pub mod downloads;
 #[cfg(windows)]
 mod favicon;
 #[cfg(all(test, windows))]
@@ -1121,7 +1122,7 @@ mod imp {
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
                 let Some(action) = shortcut(key) else { return Ok(()) };
-                if action == "unloadOtherTabs" {
+                if matches!(action, "unloadOtherTabs" | "history" | "downloads") {
                     let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                     if args.PhysicalKeyStatus(&mut status).is_err() { return Ok(()); }
                     if status.WasKeyDown.as_bool() { args.SetHandled(true)?; return Ok(()); }
@@ -1131,7 +1132,7 @@ mod imp {
                 }
                 args.SetHandled(true)?;
                 // Shortcuts that type into Relay take the keyboard back from the page.
-                if matches!(action, "newTab" | "address" | "commandBar" | "addTask" | "history") {
+                if matches!(action, "newTab" | "address" | "commandBar" | "addTask" | "history" | "downloads") {
                     focus_relay(&handle);
                 }
                 let _ = handle.emit("browser-key", action);
@@ -1469,6 +1470,7 @@ mod imp {
             (k, true) if k == b'K' as u32 => "addTask",
             (k, false) if k == b'D' as u32 => "bookmark",
             (k, false) if k == b'H' as u32 => "history",
+            (k, false) if k == b'J' as u32 => "downloads",
             _ => return None,
         })
     }
@@ -2246,7 +2248,11 @@ mod imp {
         let mut downloads = with(|b| b.instances.get_mut(&id).map(|i| std::mem::take(&mut i.downloads)).unwrap_or_default());
         downloads.retain(|op| {
             let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-            unsafe { op.State(&mut state) }.is_ok() && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+            unsafe {
+                (op.State(&mut state).is_ok() && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS)
+                    || (op.InterruptReason(&mut reason).is_ok() && reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED)
+            }
         });
         let busy = !downloads.is_empty();
         with(|b| {
@@ -2622,6 +2628,36 @@ mod imp {
             });
             pump(&mut app, &|| answer.borrow().is_some());
             assert_eq!(answer.borrow_mut().take().unwrap().unwrap().pointer("/result/value"), Some(&serde_json::Value::Null), "recovery must respect CORS");
+
+            let dest = dir.path().join("sample.txt");
+            navigate(&handle, 12, &format!("{}download", site.url)).unwrap();
+            pump(&mut app, &|| super::super::policy::approve_fixture(&dest));
+            let status = || handle.state::<Arc<crate::state::AppState>>().db(|c| {
+                Ok(c.query_row("SELECT status FROM browser_downloads ORDER BY started DESC LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap_or_default())
+            }).unwrap();
+            pump(&mut app, &|| status() == "active");
+            assert!(downloading(12));
+            let control = |action| {
+                let id: String = handle.state::<Arc<crate::state::AppState>>().db(|c| {
+                    Ok(c.query_row("SELECT id FROM browser_downloads ORDER BY started DESC LIMIT 1", [], |r| r.get(0))?)
+                }).unwrap();
+                super::super::downloads::control(&id, action).unwrap();
+            };
+            control("pause");
+            pump(&mut app, &|| status() == "paused");
+            assert!(downloading(12));
+            control("resume");
+            pump(&mut app, &|| status() == "completed");
+            assert_eq!(std::fs::metadata(dest).unwrap().len(), 1048576);
+            println!("Approved download paused, resumed and saved");
+            let canceled = dir.path().join("cancel.txt");
+            navigate(&handle, 12, &format!("{}download", site.url)).unwrap();
+            pump(&mut app, &|| super::super::policy::approve_fixture(&canceled));
+            pump(&mut app, &|| status() == "active");
+            control("cancel");
+            pump(&mut app, &|| status() == "canceled");
+            assert!(!downloading(12));
+            assert!(!canceled.exists());
 
             // Manual unload (the tab menu, Unload Other Tabs) with the timers off: a duplicate id is
             // tried once; the tab in front, a pinned tab and a missing one are skipped.

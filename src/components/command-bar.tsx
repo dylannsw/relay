@@ -22,6 +22,7 @@ import {
   IconRefresh,
   IconSearch,
   IconHistory,
+  IconDownload,
   IconSettings,
   IconSmartHome,
   IconSparkles,
@@ -590,6 +591,7 @@ export function CommandBar(p: Props) {
         .map(({ theme, ...t }) => ({ ...t, keywords: "appearance mode", run: () => setTheme(theme) })),
       { id: "sidebar", label: "Toggle sidebar", keywords: "hide show", icon: <IconLayoutSidebar />, fixedKey: "alt+d", run: toggleSidebar },
       { id: "history", label: "Open history", keywords: "library visited pages browsing recent sites", icon: <IconHistory />, shortcut: "history", run: () => toggleLibrary("history") },
+      { id: "downloads", label: "Open downloads", keywords: "library downloaded files", icon: <IconDownload />, shortcut: "downloads", run: () => toggleLibrary("downloads") },
       { id: "settings", label: "Open settings", keywords: "preferences accounts shortcuts hotkeys keyboard appearance", icon: <IconSettings />, shortcut: "settings", run: p.onSettings },
       { id: "add-bookmark", label: "Add bookmark", keywords: "save link page picture video bookmarks", icon: <IconBookmark />, run: () => openBookmarkDialog({ kind: "add" }) },
       {

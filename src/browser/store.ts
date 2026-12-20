@@ -293,6 +293,7 @@ function onKey(action: BrowserKey) {
     case "bookmark": return void import("./bookmark").then((m) => m.bookmarkPage());
     case "unloadOtherTabs": return unloadOtherTabs();
     case "history": return replay("h", false);
+    case "downloads": return replay("j", false);
   }
 }
 

@@ -2,6 +2,7 @@
 // normal browser (`npm run dev`) so the interface can be worked on without
 // signing in to real accounts. The Tauri app never loads this data.
 
+import type { BrowserDownload } from "./api";
 import type {
   Account, Attendee, SenderGroup, CalendarConfig, CalendarEvent, CalendarInfo, Config, EditScope, EventChanges, EventColors, HistorySuggestion, HistoryVisit, NewEvent, Folder, ListQuery, MessageDetail,
   OutgoingMessage, SavedDraft, SeriesInfo, TasksConfig,
@@ -574,6 +575,25 @@ const mockSeries: Record<string, SeriesInfo> = (() => {
 
 let mockDrafts: SavedDraft[] = [];
 
+const downloads: BrowserDownload[] = [
+  { id: "1", name: "Coastal walk.mp4", host: "example.com", started: Date.now(), status: "active", received: 32100000, total: 124000000, speed: 1200000, retryable: true },
+  { id: "2", name: "Project notes.pdf", host: "docs.google.com", started: Date.now()-600000, status: "completed", received: 1570000, total: 1570000, speed: 0, retryable: true },
+  { id: "3", name: "Design assets.zip", host: "figma.com", started: Date.now()-86400000, status: "failed", received: 0, total: -1, speed: 0, retryable: true },
+];
+const downloadListeners = new Set<(row: BrowserDownload) => void>();
+export function watchDownloads(cb: (row: BrowserDownload) => void) {
+  downloadListeners.add(cb);
+  const timer = window.setInterval(() => {
+    for (const row of downloads) {
+      if (row.status !== "active") continue;
+      row.received = Math.min(row.total, row.received + row.speed);
+      if (row.received === row.total) row.status = "completed";
+      cb({ ...row });
+    }
+  }, 1000);
+  return () => { clearInterval(timer); downloadListeners.delete(cb); };
+}
+
 const delay =<T,>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), ms));
 
 export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -605,6 +625,20 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         // Mock preferences still apply for this session.
       }
       return delay(config) as Promise<T>;
+    case "download_list":
+      return delay(downloads) as Promise<T>;
+    case "download_action": {
+      const row = downloads.find((d) => d.id === args.id);
+      if (!row) throw new Error("Download not found");
+      if (args.action === "remove") downloads.splice(downloads.indexOf(row), 1);
+      else {
+        if (args.action === "retry") Object.assign(row, { received: 0, total: 124000000, speed: 1200000 });
+        if (args.action === "open" || args.action === "reveal") throw new Error("Files are available in the desktop app.");
+        row.status = args.action === "pause" ? "paused" : args.action === "cancel" ? "canceled" : "active";
+        downloadListeners.forEach((cb) => cb({ ...row }));
+      }
+      return null as T;
+    }
     case "history_suggest":
       return delay(mockSuggest(String(args.query), Number(args.limit)), 30) as Promise<T>;
     case "history_top": {

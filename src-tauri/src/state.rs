@@ -49,6 +49,8 @@ impl AppState {
         std::fs::create_dir_all(&config_dir)?;
 
         let conn = db::open(&data_dir.join("relay.db"))?;
+        // WebView2 operations cannot be reattached after a restart.
+        conn.execute("UPDATE browser_downloads SET status='failed' WHERE status IN ('active','paused')", [])?;
         let config_path = config_dir.join("config.json");
         let config = Config::load(&config_path);
         let http = reqwest::Client::builder()
