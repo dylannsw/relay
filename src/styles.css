@@ -1884,9 +1884,6 @@ html.menu-layer #root {
   background-color: color-mix(in oklab, var(--site-ink) 10%, transparent);
   color: color-mix(in oklab, var(--site-ink) 75%, transparent);
 }
-[data-site-tint] [data-strip-pill]:hover {
-  background-color: color-mix(in oklab, var(--site-ink) 15%, transparent);
-}
 [data-site-tint] [data-strip-pill] .text-foreground {
   color: var(--site-ink);
 }
@@ -1899,6 +1896,69 @@ html.menu-layer #root {
 [data-site-tint] [data-strip-chip]:hover {
   background-color: color-mix(in oklab, var(--site-ink) 22%, transparent);
   color: var(--site-ink);
+}
+
+/* The loading glow in the docked address bar, from Zen's (Zia's zia-urlbar.css): a 1.5px line along the
+   bottom with a soft glow at its head, moving left to right with --load-p (loading-glow.tsx). The head's
+   glow is two half-ellipses either side of the line's end, the tint a wider one behind it; the whole thing
+   breathes a little brighter and dimmer while it runs. */
+[data-loading-glow] {
+  --load-color: #000;
+  --load-teal: rgb(124, 185, 196);
+  --load-cyan: rgb(132, 231, 252);
+  --load-sky: rgb(122, 207, 254);
+  --load-p: 0;
+  --load-w: calc(var(--load-p) * 100%);
+  --load-tint: color-mix(in srgb, var(--load-color) 30%, transparent),
+    color-mix(in srgb, var(--load-color) 14%, transparent) 50%,
+    transparent 100%;
+  --load-glow: color-mix(in srgb, var(--load-color) 36%, transparent),
+    color-mix(in srgb, var(--load-color) 16%, transparent) 35%,
+    color-mix(in srgb, var(--load-color) 5%, transparent) 70%,
+    transparent 100%;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  /* The colour is the teal / cyan / sky gradient of the user's Zen theme (my-tweaks.css, sampled from its New
+     Tab gradient) across the whole bar; the glow layers (black, so only their alpha counts) are its mask. */
+  background: linear-gradient(
+    to right,
+    var(--load-teal) 0%,
+    var(--load-cyan) 16.67%,
+    var(--load-sky) 33.33%,
+    var(--load-teal) 50%,
+    var(--load-teal) 66.67%,
+    var(--load-cyan) 83.33%,
+    var(--load-sky) 100%
+  );
+  mask:
+    radial-gradient(farthest-side at 100% 100%, var(--load-glow))
+      calc(var(--load-p) * 100% + (var(--load-p) - 1) * 180px) 100% / 180px 100% no-repeat,
+    radial-gradient(farthest-side at 0% 100%, var(--load-glow))
+      calc(var(--load-p) * 100% + var(--load-p) * 28px) 100% / 28px 100% no-repeat,
+    radial-gradient(100% 100% at 100% 100%, var(--load-tint))
+      calc(var(--load-p) * 100% + (var(--load-p) - 1) * 240px) 100% / 240px 100% no-repeat,
+    radial-gradient(100% 100% at 0% 100%, var(--load-tint))
+      calc(var(--load-p) * 100% + var(--load-p) * 36px) 100% / 36px 100% no-repeat,
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--load-color) 70%, transparent),
+      var(--load-color) 85%,
+      var(--load-color) 100%
+    ) left bottom / var(--load-w) 1.5px no-repeat;
+}
+[data-loading-glow="on"] {
+  opacity: 1;
+  animation: loading-glow-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes loading-glow-shimmer {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.25); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-loading-glow="on"] { animation: none; }
 }
 
 /* Browser tabs respond individually; Relay's other sidebar rows still share their sliding pill.

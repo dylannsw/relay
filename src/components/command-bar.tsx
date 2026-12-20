@@ -38,6 +38,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Kbd, keyChip } from "@/components/ui/kbd";
+import { LoadingGlow } from "@/components/browser/loading-glow";
 import { useSidebar } from "@/components/ui/sidebar";
 import { ShortcutKbd } from "@/components/shortcut-kbd";
 import { initials } from "@/components/mail-window";
@@ -810,7 +811,7 @@ export function CommandBar(p: Props) {
           type="button"
           onClick={() => p.onOpenChange(true)}
           data-strip-pill=""
-          className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none hover:border-border-strong focus-visible:border-field-focus"
+          className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none focus-visible:border-field-focus"
         >
           {docked ? (
             <span className="flex min-w-0 flex-1 items-center justify-center gap-1 px-12 text-xs font-semibold">
@@ -841,6 +842,7 @@ export function CommandBar(p: Props) {
             </>
           )}
         </button>
+        {docked && !switching && page && <LoadingGlow loading={page.loading} />}
         {docked && !switching && page?.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
           // The page's zoom, where the search shows its shortcut: off 100% only, and a click resets it.
           <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2">
