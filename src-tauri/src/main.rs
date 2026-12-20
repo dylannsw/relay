@@ -79,6 +79,13 @@ fn main() {
                 )
                 .build(),
         )
+        // A reload of Relay's interface (Vite's full reload, a stray reload key) would leave the browser's
+        // native pages behind, over a new interface that knows nothing of them: it starts with none.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                browser::interface_loading(webview.app_handle());
+            }
+        })
         .setup(|app| {
             #[cfg(windows)]
             bookmark_handoff::register(app.handle())?;

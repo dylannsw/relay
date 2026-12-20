@@ -27,7 +27,7 @@ import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
-import { browserState, closeTab, focusAddress, newTab, unloadOtherTabs, activate as activateBrowserTab, useBrowserSelect } from "@/browser/store";
+import { browserState, closeTab, focusAddress, newTab, onReloadKey, unloadOtherTabs, activate as activateBrowserTab, useBrowserSelect } from "@/browser/store";
 import { BrowserNav } from "@/components/browser/browser-nav";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -845,6 +845,14 @@ export default function App() {
     const fn = (e: KeyboardEvent) => keyHandler.current(e);
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
+  }, []);
+  // Reload keys, before anything else can stop them: the browser's page reloads, Relay never does.
+  const browserShowing = useRef(false);
+  browserShowing.current = view.kind === "browser";
+  useEffect(() => {
+    const fn = (e: KeyboardEvent) => onReloadKey(e, browserShowing.current);
+    window.addEventListener("keydown", fn, true);
+    return () => window.removeEventListener("keydown", fn, true);
   }, []);
 
   // ----- render -----

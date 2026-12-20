@@ -311,7 +311,19 @@ function onKey(action: BrowserKey) {
     case "unloadOtherTabs": return unloadOtherTabs();
     case "history": return replay("h", false);
     case "downloads": return replay("j", false);
+    case "reload": return command("reload");
   }
+}
+
+/**
+ * Ctrl+R and F5 (with Shift or Ctrl too) with Relay's interface in focus: on the Browser page they reload
+ * the page in front, as with the page in focus (browser.rs's shortcut); anywhere, never Relay's interface.
+ */
+export function onReloadKey(e: KeyboardEvent, browserShowing: boolean) {
+  const reload = e.key === "F5" || (e.ctrlKey && !e.altKey && e.code === "KeyR");
+  if (!reload) return;
+  e.preventDefault();
+  if (browserShowing && !e.repeat && pageInFront(state)) command("reload");
 }
 
 export function keepLoaded(id: number, keep: boolean) {

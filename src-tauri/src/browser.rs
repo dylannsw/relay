@@ -333,6 +333,15 @@ pub fn window_moved(app: &AppHandle) {
     let _ = imp::run(app, |_| imp::moved());
 }
 
+/// Relay's interface started loading a document (a reload too, before any of its scripts run): the
+/// tabs of the one before are closed (`imp::reset`).
+pub fn interface_loading(app: &AppHandle) {
+    let _ = imp::run(app, |_| {
+        imp::reset();
+        Ok(())
+    });
+}
+
 /// Puts tabs that have been out of sight for a while to sleep, or unloads them, every minute.
 pub fn spawn_sleeper(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -1147,7 +1156,7 @@ mod imp {
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
                 let Some(action) = shortcut(key) else { return Ok(()) };
-                if matches!(action, "unloadOtherTabs" | "history" | "downloads") {
+                if matches!(action, "unloadOtherTabs" | "history" | "downloads" | "reload") {
                     let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                     if args.PhysicalKeyStatus(&mut status).is_err() { return Ok(()); }
                     if status.WasKeyDown.as_bool() { args.SetHandled(true)?; return Ok(()); }
@@ -1470,7 +1479,7 @@ mod imp {
 
     /// The Relay action for a key pressed in a page, if it's one of Relay's.
     fn shortcut(key: u32) -> Option<&'static str> {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F6, VK_MENU, VK_SHIFT, VK_TAB};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F5, VK_F6, VK_MENU, VK_SHIFT, VK_TAB};
         // SAFETY: reads the keyboard state of this thread's current message.
         let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
         let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
@@ -1481,6 +1490,11 @@ mod imp {
         }
         if key == VK_F6 as u32 && !ctrl && !shift {
             return Some("address");
+        }
+        // Reload goes through Relay, the same as with Relay's interface in focus (where these keys would
+        // reload the interface itself), so the tab's loading state follows.
+        if key == VK_F5 as u32 || (ctrl && key == b'R' as u32) {
+            return Some("reload");
         }
         if !ctrl {
             return None;
@@ -1990,6 +2004,32 @@ mod imp {
         }
         apply();
         Ok(())
+    }
+
+    /// Relay's interface loaded a new document (its first, or a reload): the tabs, the page in front and
+    /// where it sat belonged to the one before, which can't close them or hide the page any more. They all
+    /// go; the new interface opens its tabs again from the saved session.
+    pub fn reset() {
+        super::policy::cancel(None);
+        cancel_menu(None);
+        let tabs: Vec<Tab> = with(|b| {
+            let ids: std::collections::HashSet<u32> =
+                b.tabs.keys().chain(b.instances.keys()).chain(b.unloaded.keys()).copied().collect();
+            let tabs = ids.into_iter().filter_map(|id| b.retire(id)).collect();
+            b.active = None;
+            b.focus = None;
+            b.bounds = None;
+            b.covered = false;
+            tabs
+        });
+        for tab in tabs {
+            // SAFETY: main thread.
+            unsafe {
+                let _ = tab.controller.Close();
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(tab.host.0 as _);
+            }
+        }
+        apply();
     }
 
     pub fn layout(bounds: Option<Bounds>, sequence: Option<u64>) -> Result<()> {
@@ -2892,6 +2932,7 @@ mod imp {
     pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> {
         Ok(())
     }
+    pub fn reset() {}
     pub fn zoom(_: u32, _: &str) -> Result<()> {
         Ok(())
     }
