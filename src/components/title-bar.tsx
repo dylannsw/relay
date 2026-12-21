@@ -131,8 +131,8 @@ const TINTS = {
 /**
  * A Zen top-bar button. At rest the icon alone, in the shared muted grey (which is Zen's bar
  * ink: its light-site grey in light mode, its docked grey in dark). On
- * hover a 28px squircle tile (radius 14px, Zen's squircle 2.3) and the whole tile grows 1.15×
- * over 160ms with no overshoot; a press shrinks it to 0.95.
+ * hover a 28px squircle tile (radius 14px, Zen's squircle 2.3) and the whole tile grows 1.05×
+ * over 160ms with no overshoot; a press shrinks it to 0.97, like every Button.
  */
 /** A plain button in the strip (the sidebar toggle, back, forward, reload): a Zen tile with a grey hover. */
 export const stripButton = () => cn(ZEN_TILE, "hover:bg-black/7 dark:hover:bg-white/10 dark:hover:text-white");
@@ -141,5 +141,5 @@ const ZEN_TILE = cn(
   "size-7 rounded-[14px] [corner-shape:superellipse(2.3)]!",
   "text-muted-foreground",
   "transition-[scale,background-color,color] duration-[160ms,150ms,150ms] ease-[cubic-bezier(0.2,0.9,0.3,1),ease-out,ease-out]",
-  "hover:scale-115 active:scale-95 active:not-aria-[haspopup]:translate-y-0",
+  "hover:scale-105 active:not-aria-[haspopup]:scale-[0.97]",
 );

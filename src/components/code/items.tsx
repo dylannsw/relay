@@ -1678,7 +1678,7 @@ function AcceptSplit({ onAccept }: { onAccept: (mode: PlanAccept) => void }) {
     <div className="relative flex shrink-0">
       <Button
         size="sm"
-        className="rounded-r-none border-r-0 active:not-aria-[haspopup]:translate-y-0"
+        className="rounded-r-none border-r-0 active:not-aria-[haspopup]:scale-100"
         onClick={() => onAccept(mode)}
       >
         {PLAN_ACCEPT[mode]}

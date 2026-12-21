@@ -467,9 +467,9 @@ function MessageRow({ m, ...p }: Props & { m: MessageSummary; selecting: boolean
       }}
       className={cn(
         listCard,
-        // Hover: a step past --accent, and the row swells a touch (as a task column does under a
-        // dragged card), long and soft so it reads as growth, not a jump.
-        "group/row flex rounded-xl p-3.5 transition-[background-color,border-color,scale] duration-300 hover:scale-[1.004] hover:bg-[color-mix(in_oklab,var(--accent),var(--foreground)_10%)] data-[state=open]:border-border-strong data-[state=open]:bg-accent/60",
+        // Hover: a step past --accent, quick and with no movement: this is the list used most, so the
+        // hover should never trail the pointer.
+        "group/row flex rounded-xl p-3.5 transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--accent),var(--foreground)_10%)] data-[state=open]:border-border-strong data-[state=open]:bg-accent/60",
         highlighted && "bg-muted hover:bg-[color-mix(in_oklab,var(--accent),var(--foreground)_10%)]",
         // Selected: the same sky frame and sky-tinted card colour as a selected task card.
         checked && listCardSelected,

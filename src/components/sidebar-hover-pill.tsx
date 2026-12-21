@@ -6,6 +6,21 @@ const ROW = '[data-sidebar="menu-button"]:not(.browser-tab-button), [data-sideba
 const MENU = '[data-sidebar="menu"], [data-sidebar="menu-sub"]';
 
 /**
+ * Whether the last input was the keyboard. Arrow keys can be pressed many times a second, so a
+ * move they cause jumps straight to the row; only the pointer's moves slide. One pair of listeners
+ * for the whole app, added with the first pill, in the capture phase so a menu that stops a key's
+ * propagation still counts it.
+ */
+let keyboard = false;
+let tracking = false;
+function trackInput() {
+  if (tracking) return;
+  tracking = true;
+  window.addEventListener("keydown", () => (keyboard = true), true);
+  window.addEventListener("pointermove", () => (keyboard = false), true);
+}
+
+/**
  * One hover highlight shared by every row in its parent, which slides from row to row instead of
  * each row lighting up on its own. It fades in where the pointer enters, follows it across rows
  * (gaps within a menu keep it where it is) and fades out when the pointer leaves the parent
@@ -27,6 +42,8 @@ const MENU = '[data-sidebar="menu"], [data-sidebar="menu-sub"]';
  *
  * `follow="selected"` tracks the row holding the `selected` mark, for lists that highlight a row
  * without focusing it (cmdk lists, the chat mention list): mouse and arrow keys both move the mark.
+ *
+ * In every mode, a move the keyboard caused jumps instead of sliding (see `keyboard`).
  */
 export function SidebarHoverPill({
   rows = ROW,
@@ -48,6 +65,7 @@ export function SidebarHoverPill({
     const host = pill?.parentElement;
     if (!pill || !host) return;
     let row: HTMLElement | null = null;
+    trackInput();
 
     const place = (el: HTMLElement, slide: boolean) => {
       const h = host.getBoundingClientRect();
@@ -57,8 +75,8 @@ export function SidebarHoverPill({
       // the scale back out so it is placed in the host's own, unscaled coordinates.
       const sx = host.offsetWidth ? h.width / host.offsetWidth : 1;
       const sy = host.offsetHeight ? h.height / host.offsetHeight : 1;
-      // Coming from nowhere it appears in place; only a move between rows slides.
-      pill.style.transitionProperty = slide ? "translate, width, height, opacity" : "opacity";
+      // Coming from nowhere it appears in place; only the pointer's moves between rows slide.
+      pill.style.transitionProperty = slide && !keyboard ? "translate, width, height, opacity" : "opacity";
       pill.style.translate = `${(r.left - h.left) / sx + host.scrollLeft}px ${(r.top - h.top) / sy + host.scrollTop}px`;
       pill.style.width = `${r.width / sx}px`;
       pill.style.height = `${r.height / sy}px`;

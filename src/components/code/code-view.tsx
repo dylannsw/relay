@@ -182,7 +182,7 @@ export function FileDiff({
                 key={i}
                 type="button"
                 variant="ghost"
-                className="file-diff-gap w-full justify-start rounded-none border-x-0 pl-[11px] font-sans font-normal text-muted-foreground active:not-aria-[haspopup]:translate-y-0 data-icon-start:pl-[11px]"
+                className="file-diff-gap w-full justify-start rounded-none border-x-0 pl-[11px] font-sans font-normal text-muted-foreground active:not-aria-[haspopup]:scale-100 data-icon-start:pl-[11px]"
                 data-type="gap"
                 data-open={r.open || undefined}
                 title={r.open ? "Hide these lines" : undefined}

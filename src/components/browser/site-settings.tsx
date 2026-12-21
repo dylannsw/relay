@@ -6,7 +6,7 @@
 // anywhere else closes it, and it comes and goes as a menu does. Relay's window hears it's gone as
 // `relay-layer-closed` "site-settings".
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { PillTabs } from "@/components/mail-list";
 import { cn } from "@/lib/utils";
+import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { leave, onShow } from "@/browser/layer";
 import { CARD_WIDTH, cardLeft } from "@/browser/card-anchor";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
@@ -43,13 +44,19 @@ const PERMISSIONS: { kind: string; label: string; icon: Icon; ask: string }[] = 
   { kind: "autoplay", label: "Autoplay", icon: IconPlayerPlay, ask: "Default" },
 ];
 
-const row = "flex h-9 w-full items-center gap-2 rounded-md px-1.5 text-left outline-none transition-colors hover:bg-foreground/10 hover:shadow-[inset_0_0_0_1px_var(--border)] focus-visible:ring-2 focus-visible:ring-ring/50";
+const row = "flex h-9 w-full items-center gap-2 rounded-md px-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+// The rows the card's sliding hover pill follows (the same pill the menus use).
+const ROWS = "[data-site-row]";
 const date = (seconds: number) => (seconds > 0 ? new Date(seconds * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "");
 
 export function SiteSettings() {
   const [open, setOpen] = useState<Request | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
-  const [page, setPage] = useState<Page>("main");
+  const [page, setPageNow] = useState<Page>("main");
+  // Which way the last page change went, so the new page slides in from that side (as the sidebar's does).
+  // Null until the first change: opening the card is the card's own entrance, not a page change.
+  const [slide, setSlide] = useState<"in" | "back" | null>(null);
+  const setPage = useCallback((next: Page) => { setSlide(next === "main" ? "back" : "in"); setPageNow(next); }, []);
   const card = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
 
@@ -64,7 +71,7 @@ export function SiteSettings() {
     });
   }, []);
 
-  useEffect(() => onShow<Request>("site-settings", (request) => { setInfo(null); setPage("main"); setOpen(request); }), []);
+  useEffect(() => onShow<Request>("site-settings", (request) => { setInfo(null); setPageNow("main"); setSlide(null); setOpen(request); }), []);
 
   const load = useCallback((tab: number) =>
     invoke<Info>("browser_site_info", { tab }).then(setInfo), []);
@@ -88,6 +95,20 @@ export function SiteSettings() {
     return () => { window.removeEventListener("keydown", key); document.removeEventListener("layer-away", away); };
   }, [open, close]);
 
+  // The page body's height, so the card grows or shrinks to the next page instead of jumping. The body is keyed
+  // by page, so a new one is measured on each change; it's also watched while it's up (the certificate arriving).
+  const body = useRef<HTMLDivElement>(null);
+  const [bodyHeight, setBodyHeight] = useState<number>();
+  const shown = !!open && !!info;
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el) return setBodyHeight(undefined);
+    setBodyHeight(el.offsetHeight);
+    const watch = new ResizeObserver(() => setBodyHeight(el.offsetHeight));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [shown, page]);
+
   if (!open || !info) return null;
   const tab = open.tab;
   const saved = (kind: string): State => info.permissions.find(([k]) => k === kind)?.[1] ?? "ask";
@@ -100,6 +121,7 @@ export function SiteSettings() {
     void invoke("browser_reset_site_permissions", { tab }).catch(() => load(tab).catch(() => {}));
   };
   const cookieCount = info.cookies.reduce((n, [, c]) => n + c, 0);
+  const slideIn = cn(slide && "animate-in fade-in duration-300 ease-(--ease-out-soft) motion-reduce:animate-none", slide === "in" && "slide-in-from-right-6", slide === "back" && "slide-in-from-left-6");
 
   return (
     <div className="fixed z-50" style={{ left: cardLeft(open.right), top: open.y, width: CARD_WIDTH }}>
@@ -107,12 +129,33 @@ export function SiteSettings() {
       ref={card} role="group" aria-label="Site information" data-site-popover="" data-layer="modal" data-layer-motion=""
       className="menu-glass origin-top-right rounded-[14px] corner-smooth p-3 text-sm text-popover-foreground select-none animate-in fade-in-0 zoom-in-95 slide-in-from-top-2 duration-150"
     >
+      {/* Only what changes between pages moves: the header's title and the body slide, while the card, the
+          header's height and the divider under it stay put. Both headers are the back button's height (24px)
+          so the divider sits at the same place on every page. */}
+      <div className="mb-2 h-6">
+        <div key={page} className={cn("flex h-full items-center gap-1", page === "main" && "px-0.5", slideIn)}>
+          {page === "main" ? (
+            <bdi dir="ltr" className="min-w-0 flex-1 truncate font-semibold">{info.host}</bdi>
+          ) : (
+            <>
+              <Button variant="ghost" size="icon-2xs" aria-label="Back" onClick={() => setPage("main")}><IconChevronLeft /></Button>
+              <span className="min-w-0 flex-1 truncate font-semibold">{TITLES[page]}</span>
+            </>
+          )}
+        </div>
+      </div>
+      <div className="menu-divider -mx-3" />
+      {/* The body's height eases to each page's, so the card grows or shrinks instead of jumping; the layer follows
+          the card's box every frame, so the frost grows with it. Clipped at the card's 12px padding, so a page
+          sliding in shows from the card's edge (and the main page's full-width divider still reaches it). */}
+      <div
+        style={{ height: bodyHeight }}
+        className={cn("overflow-clip [overflow-clip-margin:12px]", slide && "transition-[height] duration-300 ease-(--ease-out-soft) motion-reduce:transition-none")}
+      >
+      <div ref={body} key={page} className={cn("relative isolate", page === "main" ? "pt-1.5" : "pt-2", slideIn)}>
+      <SidebarHoverPill rows={ROWS} active='[aria-checked="true"]' className="menu-hover-pill" />
       {page === "main" ? (
         <>
-          <div className="flex items-center gap-2 px-0.5 pb-2">
-            <bdi dir="ltr" className="min-w-0 flex-1 truncate font-semibold">{info.host}</bdi>
-          </div>
-          <div className="menu-divider -mx-3 mb-1.5" />
           <nav className="flex flex-col gap-1">
             <Link icon={info.connection === "secure" ? IconLock : IconLockOff} onClick={() => setPage("connection")} tone={info.connection === "blocked" ? "bad" : undefined}>
               {{ secure: "Connection is secure", blocked: "Connection was blocked", failed: "Page didn’t load" }[info.connection]}
@@ -130,11 +173,6 @@ export function SiteSettings() {
         </>
       ) : (
         <>
-          <div className="flex items-center gap-1 pb-2">
-            <Button variant="ghost" size="icon-2xs" aria-label="Back" onClick={() => setPage("main")}><IconChevronLeft /></Button>
-            <span className="min-w-0 flex-1 truncate font-semibold">{TITLES[page]}</span>
-          </div>
-          <div className="menu-divider -mx-3 mb-2" />
           {page === "connection" && <Connection info={info} tab={tab} />}
           {page === "cookies" && <Cookies info={info} tab={tab} onCleared={() => setInfo(i => i && { ...i, cookies: [] })} />}
           {page === "tracking" && <Tracking />}
@@ -148,6 +186,8 @@ export function SiteSettings() {
           )}
         </>
       )}
+      </div>
+      </div>
     </div>
     </div>
   );
@@ -161,7 +201,7 @@ function TrackingHint() {
 
 function Link({ icon: Icon, children, hint, tone, onClick }: { icon: Icon; children: ReactNode; hint?: ReactNode; tone?: "bad"; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className={row}>
+    <button type="button" data-site-row="" onClick={onClick} className={row}>
       <Icon className={cn("size-4 shrink-0", tone === "bad" ? "text-destructive" : "text-muted-foreground")} />
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {hint && <span className="shrink-0 text-xs text-muted-foreground">{hint}</span>}
@@ -220,7 +260,6 @@ function Connection({ info, tab }: { info: Info; tab: number }) {
   ] : [];
   return (
     <div className="flex flex-col gap-2 px-1.5">
-      <p className="leading-snug text-muted-foreground">What you send to this site, such as passwords or card numbers, is encrypted on its way.</p>
       {cert === undefined && <p className="text-xs text-muted-foreground">Reading the certificate…</p>}
       {cert === null && <p className="text-xs text-muted-foreground">The certificate details aren't available for this page.</p>}
       {fields.filter(([, v]) => v).map(([k, v]) => (
@@ -275,14 +314,13 @@ function Tracking() {
     <div className="flex flex-col gap-1" role="radiogroup" aria-label="Tracking prevention">
       {(Object.keys(TRACKING_LEVELS) as TrackingLevel[]).map(id => (
         <button
-          key={id} type="button" role="radio" aria-checked={level === id} onClick={() => setTrackingLevel(id)}
-          className={cn("flex w-full flex-col rounded-md px-1.5 py-1.5 text-left outline-none transition-colors hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50", level === id && "bg-foreground/10 shadow-[inset_0_0_0_1px_var(--border)]")}
+          key={id} type="button" role="radio" data-site-row="" aria-checked={level === id} onClick={() => setTrackingLevel(id)}
+          className={cn("flex w-full flex-col rounded-md px-1.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50", level === id && "bg-foreground/10 shadow-[inset_0_0_0_1px_var(--border)]")}
         >
           <span className="font-medium">{TRACKING_LEVELS[id].label}</span>
           <span className="text-xs leading-snug text-muted-foreground">{TRACKING_LEVELS[id].detail}</span>
         </button>
       ))}
-      <p className="px-1.5 pt-1 text-xs leading-snug text-muted-foreground">Applies to every site. Settings, under Browser, has it too.</p>
     </div>
   );
 }

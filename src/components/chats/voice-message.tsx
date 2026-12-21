@@ -115,8 +115,8 @@ export function VoiceMessage({ chatId, messageId, media, src, onPlay }: { chatId
         size="icon-xs"
         onClick={() => void toggle()}
         aria-label={state === "playing" ? "Pause" : "Play voice message"}
-        // Round, and it shrinks a touch when pressed instead of the usual 1px nudge down.
-        className="rounded-full transition-transform active:scale-95 active:not-aria-[haspopup]:translate-y-0"
+        // Round; it shrinks when pressed like every Button.
+        className="rounded-full"
       >
         {state === "loading" ? <Spinner className="size-3" /> : state === "playing" ? <IconPlayerPauseFilled className="size-3" /> : <IconPlayerPlayFilled className="size-3" />}
       </Button>
