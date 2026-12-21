@@ -46,7 +46,7 @@ function keyframes(dx: number, dy: number, arc: number, down: boolean): Keyframe
 
 /**
  * Fly an icon from `start` to the Library button. `landed` runs as it arrives (also with motion reduced).
- * While a browser page is on screen it flies in the menu layer, the window above the page (browser_fly):
+ * While a browser page is on screen it flies in the layer, the window above the page ("fly"):
  * drawn here it would pass beneath the page.
  */
 export function flyDownload(start: Point, landed: () => void) {
@@ -72,6 +72,10 @@ export function flyIcon(start: Point, end: Point, done: () => void = () => {}) {
   el.className = "pointer-events-none fixed flex size-[30px] items-center justify-center rounded-full bg-popover text-(--brand) shadow-lg ring-1 ring-border";
   el.style.cssText += `left:${start.x}px;top:${start.y}px;z-index:2147483000;opacity:0`;
   el.dataset.downloadFly = "";
+  // In the layer (src/browser/layer.ts): no frost, which would trail it, and room round it for a frame or two of travel.
+  el.dataset.layer = "";
+  el.dataset.layerClear = "";
+  el.dataset.layerReach = "fly";
   el.innerHTML = ARROW;
   document.body.appendChild(el);
   const finish = () => {

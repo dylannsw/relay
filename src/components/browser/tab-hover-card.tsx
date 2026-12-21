@@ -38,7 +38,7 @@ export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement |
         delivery = delivery.then(async () => {
           if (request !== revision) return;
           try {
-            const ready = await invoke<boolean>("browser_hover_card_show", { card: value });
+            const ready = await invoke<boolean>("browser_layer_show", { surface: "hover-card", data: value });
             if (!ready && value && request === revision && attempt < 8) {
               retryTimer = window.setTimeout(() => send(attempt + 1), 125);
             }

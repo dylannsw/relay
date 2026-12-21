@@ -1,6 +1,7 @@
-// The menu layer's page (menu.html): the transparent window above a browser tab where the page's
-// right-click menu shows, in Relay's style (src-tauri/src/menu_layer.rs). Its own small page, apart from
-// Relay's interface: only the menu, its theme and appearance.
+// The layer's page (menu.html): the transparent window above a browser tab where Relay draws what would
+// otherwise be hidden beneath the page (src-tauri/src/menu_layer.rs). Its own small page, apart from Relay's
+// interface: only those surfaces, their theme and appearance. A surface is any element marked `data-layer`
+// (src/browser/layer.ts); what Relay's window sends it arrives through `onShow`.
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

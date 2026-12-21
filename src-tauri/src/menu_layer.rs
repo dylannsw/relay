@@ -1,38 +1,44 @@
-//! Where a browser tab's right-click menu shows: a window of its own above the page, as browsers show
-//! theirs, so the page under the menu stays live (a video keeps playing) and the menu's frost is a blur
-//! of what's on screen now.
+//! The layer: where Relay draws things over a browser tab (a page's right-click menu, a sidebar tab's menu and
+//! hover card, toasts, the permission and site cards), in a window of its own above the page, as browsers show
+//! their menus, so the page beneath stays live (a video keeps playing) and the frost is a blur of what's on
+//! screen now. A tab is a native window, so Relay's own window can't draw over it.
 //!
-//! The menu layer (`LABEL`) is a transparent webview of Relay's own interface (menu.html), owned by
-//! Relay's window (always above it, hidden while it's minimized) and laid over its client area.
-//! - Idle, its window region is empty: nothing of it shows and every click goes to what's beneath.
-//! - With a menu open, its region is the menus, and it's in front with the keyboard.
-//! - A sidebar hover card uses the same clipped window, without taking keyboard focus.
-//!   Everywhere else the page and Relay take clicks themselves, as beside a browser's own menu: a
-//!   right-click on the page asks for the page's menu there, from the real click at the real pointer, and
-//!   any click away closes the menu through focus loss. Windows owns all outside input.
-//! - The frost: beneath the webview, in the same window, the compositor's own blur of what's behind the
-//!   window (a host backdrop brush, Windows.UI.Composition), cut to each menu's rounded box. The menu's
-//!   tint draws over it from the webview. Windows' older blur for a whole window (the accent policy)
-//!   ignores a window's region, so it can't be cut to a menu's shape.
+//! The layer (`LABEL`) is a transparent webview of Relay's own interface (menu.html), owned by Relay's window
+//! (always above it, hidden while it's minimized) and laid over its client area.
 //!
-//! It's a tool window: Chromium leaves those out when it works out whether a window is covered, so the
-//! page beneath never counts as hidden and keeps drawing. It has none of the compositor's rounded corners,
-//! border or show and hide animations: its shapes are Relay's.
+//! One way in and one way to draw, for everything it shows:
+//! - In: Relay's window hands the layer what to show (`browser_layer_show`: a surface's name and its data).
+//! - Drawn: the layer's page tells Rust every box it shows (`browser_layer_frames`, src/browser/layer.ts),
+//!   with each box's shadow reach and the frost's entrance or exit, and whether any of them is modal.
+//!   - Its window region is those boxes and their shadows: nothing else of it shows, and every other click goes
+//!     to what's beneath. Empty, it's invisible and click-through.
+//!   - Modal (a menu, the site card): the layer comes to the front with the keyboard, and a click away closes
+//!     the thing by focus loss, as beside Chrome's menus. Windows owns all outside input.
+//! - The frost: beneath the webview, in the same window, the compositor's own blur of what's behind the window
+//!   (a host backdrop brush, Windows.UI.Composition), one sprite per box, cut to its rounded corner, and played
+//!   in and out by the compositor. The tint draws over it from the webview. (Windows' older blur for a whole
+//!   window, the accent policy, ignores a window's region, so it can't be cut to a shape.)
 //!
-//! It's made when the first tab is (`ensure`), so a menu never waits on it; until its page says it's
-//! listening (`ready`), a page's menu is WebView2's own.
+//! It's a tool window: Chromium leaves those out when it works out whether a window is covered, so the page
+//! beneath never counts as hidden and keeps drawing. It has none of the compositor's rounded corners, border or
+//! show and hide animations: its shapes are Relay's.
+//!
+//! It's made when the first tab is (`ensure`), so nothing waits on it; until its page says it's listening
+//! (`browser_layer_ready`), a page's menu is WebView2's own and Relay's window shows everything else itself.
 
 use serde::Deserialize;
 
 use crate::error::Result;
 
-/// The menu layer's window and webview.
+/// The layer's window and webview.
 pub const LABEL: &str = "page-menu";
 
-/// A menu's box, in physical pixels of Relay's client area (which is the layer's own too), with the
+/// A box the layer shows, in physical pixels of Relay's client area (which is the layer's own too), with the
 /// radius of the round corner its frost is cut to.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Frame {
+    /// Which thing it is, for as long as it's shown (its frost is kept, and not drawn again, while its box stays).
+    pub id: u32,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -44,10 +50,16 @@ pub struct Frame {
     /// Shown without frost (a flying download icon, which is opaque and moves too fast for it).
     #[serde(default)]
     pub clear: bool,
-    /// How its frost comes or goes, if it animates in or out. The box above stays what the layer covers (the final
-    /// box), so the thing is never cut off as it grows.
+    /// How its frost comes or goes, sent once as it starts to. The box above stays what the layer covers (the
+    /// final box), so the thing is never cut off as it grows.
     #[serde(default)]
     pub motion: Option<Motion>,
+}
+
+impl Frame {
+    fn same_box(&self, other: &Frame) -> bool {
+        (self.x, self.y, self.width, self.height, self.radius) == (other.x, other.y, other.width, other.height, other.radius)
+    }
 }
 
 /// An entrance or exit of a frost, played by the compositor itself (so it keeps time with nothing the interface
@@ -67,6 +79,7 @@ pub struct Motion {
 }
 
 impl Motion {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn valid(self) -> bool {
         [self.scale, self.dx, self.dy, self.origin_x, self.origin_y].iter().all(|v| v.is_finite())
             && (0.1..=2.0).contains(&self.scale)
@@ -78,9 +91,9 @@ impl Motion {
     }
 }
 
-/// How far a menu's shadow reaches past its box on each side, in physical pixels. The layer shows that
-/// much round each menu, so the menu's own anti-aliased edge and shadow are drawn by its webview, as in
-/// Relay's window; the frost stays cut to the box.
+/// How far a box's shadow reaches past it on each side, in physical pixels. The layer shows that much round
+/// it, so the thing's own anti-aliased edge and shadow are drawn by its webview, as in Relay's window; the
+/// frost stays cut to the box.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct Shadow {
     pub left: f32,
@@ -89,154 +102,82 @@ pub struct Shadow {
     pub bottom: f32,
 }
 
-/// The layer's page is listening for menus.
+/// A surface name: what the layer's page knows to draw ("permission", "site-settings", ...).
+fn valid_surface(surface: &str) -> bool {
+    (1..=32).contains(&surface.len()) && surface.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+}
+
+/// The layer's page is listening.
 #[tauri::command]
-pub async fn browser_menu_layer_ready() -> Result<()> {
+pub async fn browser_layer_ready() -> Result<()> {
     imp::set_ready();
     Ok(())
 }
 
-/// The trusted main webview sends tab details to the layer only when its native window and listener
-/// are ready. Returning false lets the hovered row try again while the layer is starting.
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HoverCard {
-    id: u32,
-    title: String,
-    url: String,
-    keep_loaded: bool,
-    failed: bool,
-    x: f32,
-    edge: f32,
-    center: f32,
-    width: f32,
-    dpr: f32,
-}
-
+/// Shows something in the layer, from Relay's window: `surface` names it and `data` is what it shows. With
+/// `over_page`, only while a page is on screen (otherwise Relay's window shows it itself). True once the
+/// layer has it; false if it isn't up yet (it's being made) or no page is showing: Relay's window shows it.
 #[tauri::command]
-pub async fn browser_hover_card_show(app: tauri::AppHandle, card: Option<HoverCard>) -> Result<bool> {
+pub async fn browser_layer_show(app: tauri::AppHandle, surface: String, data: serde_json::Value, over_page: Option<bool>) -> Result<bool> {
+    if !valid_surface(&surface) {
+        return Err(crate::error::msg("Invalid layer surface"));
+    }
     #[cfg(windows)]
     {
         use tauri::Emitter;
+        if over_page.unwrap_or(false) && !crate::browser::page_shown() {
+            return Ok(false);
+        }
         let handle = app.clone();
         let (done, wait) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            let result = if imp::is_ready() && (card.is_none() || imp::hover_available()) {
-                handle.emit_to(LABEL, "relay-tab-hover-card", &card)
-                    .map(|_| true).map_err(|e| crate::error::msg(e.to_string()))
+            let shown = if imp::is_ready() {
+                handle.emit_to(LABEL, "relay-layer-show", serde_json::json!({ "surface": surface, "data": data })).is_ok()
             } else {
-                if card.is_some() && !imp::is_ready() { imp::ensure(&handle); }
-                Ok(card.is_none())
+                imp::ensure(&handle);
+                false
             };
-            let _ = done.send(result);
-        }).map_err(|e| crate::error::msg(e.to_string()))?;
-        return wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
-    }
-    #[cfg(not(windows))]
-    { let _ = (app, card); Ok(false) }
-}
-
-/// A page's permission request, shown as a small card in the layer over the live page (as other browsers
-/// show theirs) instead of a dialog that takes the page away. Positions are CSS pixels of Relay's window.
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-pub struct PermissionCard {
-    request: u32,
-    origin: String,
-    description: String,
-    x: f32,
-    y: f32,
-}
-
-/// True once the layer has the card; false if the layer isn't up yet (the caller asks in Relay's window).
-#[tauri::command]
-pub async fn browser_prompt_show(app: tauri::AppHandle, card: PermissionCard) -> Result<bool> {
-    #[cfg(windows)]
-    {
-        use tauri::Emitter;
-        let handle = app.clone();
-        let (done, wait) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || {
-            let shown = imp::is_ready() && handle.emit_to(LABEL, "relay-permission", &card).is_ok();
             let _ = done.send(shown);
-        }).map_err(|e| crate::error::msg(e.to_string()))?;
+        })
+        .map_err(|e| crate::error::msg(e.to_string()))?;
         return wait.await.map_err(|e| crate::error::msg(e.to_string()));
     }
     #[cfg(not(windows))]
-    { let _ = (app, card); Ok(false) }
-}
-
-/// The site-settings card the interface asks for in the layer, over the live page.
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-pub struct SiteSettings {
-    /// The tab whose site the card is about; the site itself is read from the tab (browser/site.rs).
-    tab: u32,
-    /// Where the card's right edge and top go, in CSS pixels of Relay's window.
-    right: f32,
-    y: f32,
-}
-
-#[tauri::command]
-pub async fn browser_site_settings_show(app: tauri::AppHandle, card: SiteSettings) -> Result<bool> {
-    #[cfg(windows)]
     {
-        use tauri::Emitter;
-        let handle = app.clone();
-        let (done, wait) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || {
-            let shown = imp::is_ready() && !imp::is_open() && handle.emit_to(LABEL, "relay-site-settings", &card).is_ok();
-            let _ = done.send(shown);
-        }).map_err(|e| crate::error::msg(e.to_string()))?;
-        return wait.await.map_err(|e| crate::error::msg(e.to_string()));
+        let _ = (app, data, over_page);
+        Ok(false)
     }
-    #[cfg(not(windows))]
-    { let _ = (app, card); Ok(false) }
 }
 
-/// The card's box, from the layer's own page: it takes the layer (and the keyboard) while it's up, as a
-/// menu does, so a click away from it closes it by focus loss. None when it's gone.
+/// Everything the layer shows now, from its own page, and whether any of it is modal. Sent as it changes.
 #[tauri::command]
-pub async fn browser_popover_frame(app: tauri::AppHandle, frame: Option<Frame>, shadow: Option<Shadow>) -> Result<()> {
+pub async fn browser_layer_frames(app: tauri::AppHandle, frames: Vec<Frame>, modal: bool) -> Result<()> {
     #[cfg(windows)]
     {
-        use tauri::Emitter;
-        let handle = app.clone();
         let (done, wait) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            match frame {
-                Some(f) if [f.x, f.y, f.width, f.height, f.radius].iter().all(|v| v.is_finite()) && f.width > 0.0 && f.height > 0.0 => {
-                    if imp::is_open() { imp::frost(vec![f], shadow); } else { imp::reveal(vec![f], shadow); }
-                }
-                _ => {
-                    if imp::dismiss() {
-                        let _ = handle.emit_to("main", "relay-site-settings-closed", ());
-                    }
-                }
-            }
+            imp::show(frames, modal);
             let _ = done.send(());
-        }).map_err(|e| crate::error::msg(e.to_string()))?;
+        })
+        .map_err(|e| crate::error::msg(e.to_string()))?;
         wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
     }
     #[cfg(not(windows))]
-    let _ = (app, frame, shadow);
+    let _ = (app, frames, modal);
     Ok(())
 }
 
-/// A sidebar hover card is drawn in the same native layer, without taking focus or covering the page.
+/// A surface the layer showed has gone (its exit is over): Relay's window hears it as `relay-layer-closed`.
 #[tauri::command]
-pub async fn browser_hover_card_frame(app: tauri::AppHandle, frame: Option<Frame>) -> Result<()> {
-    #[cfg(windows)]
-    {
-        let (done, wait) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || { imp::hover_card(frame); let _ = done.send(()); })
-            .map_err(|e| crate::error::msg(e.to_string()))?;
-        wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
+pub async fn browser_layer_closed(app: tauri::AppHandle, surface: String) -> Result<()> {
+    use tauri::Emitter;
+    if !valid_surface(&surface) {
+        return Err(crate::error::msg("Invalid layer surface"));
     }
-    #[cfg(not(windows))]
-    let _ = (app, frame);
-    Ok(())
+    app.emit_to("main", "relay-layer-closed", surface).map_err(|e| crate::error::msg(e.to_string()))
 }
 
-/// Only the card's three interaction events go back to the main interface.
+/// Only the hover card's three interaction events go back to the main interface.
 #[tauri::command]
 pub async fn browser_hover_card_event(app: tauri::AppHandle, id: u32, action: String, keep: Option<bool>) -> Result<()> {
     use tauri::Emitter;
@@ -245,38 +186,26 @@ pub async fn browser_hover_card_event(app: tauri::AppHandle, id: u32, action: St
         .map_err(|e| crate::error::msg(e.to_string()))
 }
 
-/// Where the layer's toasts are drawn now (none when they're gone): the layer shows them, with their
-/// frost, and stays click-through everywhere else. From the layer's own page.
-#[tauri::command]
-pub async fn browser_toast_frames(app: tauri::AppHandle, frames: Vec<Frame>) -> Result<()> {
-    #[cfg(windows)]
-    {
-        let (done, wait) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || { imp::toasts(frames); let _ = done.send(()); })
-            .map_err(|e| crate::error::msg(e.to_string()))?;
-        wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
-    }
-    #[cfg(not(windows))]
-    let _ = (app, frames);
-    Ok(())
-}
-
 #[cfg(windows)]
-pub use imp::{dismiss, ensure, frost, is_ready, reveal, sync};
+pub use imp::{cancel_menu, clear, ensure, is_ready, sync};
 
 #[cfg(windows)]
 mod imp {
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
 
-    use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+    use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
     use windows::core::Interface;
     use windows::System::{DispatcherQueue, DispatcherQueueController};
     use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
     use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
     use windows::UI::Composition::Desktop::DesktopWindowTarget;
-    use windows::UI::Composition::{CompositionAnimation, CompositionBrush, Compositor, ContainerVisual, SpriteVisual};
+    use windows::UI::Composition::{
+        CompositionAnimation, CompositionBrush, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
+    };
     use windows_numerics::{Vector2, Vector3};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
@@ -292,13 +221,17 @@ mod imp {
         WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
-    use super::{Frame, Motion, LABEL};
+    use super::{Frame, Motion, Shadow, LABEL};
     use crate::error::{msg, Result};
 
     /// The layer is being made, or is made.
     static MADE: AtomicBool = AtomicBool::new(false);
-    /// The layer's page is listening for menus.
+    /// The layer's page is listening.
     static READY: AtomicBool = AtomicBool::new(false);
+    /// Relay, for telling the layer's page a menu was cancelled.
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    /// The most boxes the layer shows at once.
+    const MOST: usize = 16;
 
     /// The frost's compositor objects (main thread).
     struct Frost {
@@ -307,6 +240,8 @@ mod imp {
         _target: DesktopWindowTarget,
         root: ContainerVisual,
         brush: CompositionBrush,
+        /// Each box's frost, by the box's id, with the box it was last drawn at.
+        sprites: HashMap<u32, (SpriteVisual, CompositionRoundedRectangleGeometry, Frame)>,
         /// The main thread's dispatcher queue, if Relay made it (the compositor needs one).
         _queue: Option<DispatcherQueueController>,
     }
@@ -316,42 +251,15 @@ mod imp {
         static LAYER: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
         static OWNER: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
         static FROST: RefCell<Option<Frost>> = const { RefCell::new(None) };
-        /// A menu is showing: the layer is whole and in front.
-        static OPEN: Cell<bool> = const { Cell::new(false) };
-        static HOVER: Cell<bool> = const { Cell::new(false) };
-        /// What shows while no menu is open: the hover card, if any, and the toasts.
-        static HOVER_FRAME: Cell<Option<Frame>> = const { Cell::new(None) };
-        static TOASTS: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// No menu open: the layer shows the hover card and the toasts, and nothing else.
-    fn show_idle() {
-        let layer = LAYER.get();
-        if layer.is_null() || OPEN.get() { return; }
-        let mut frames: Vec<Frame> = HOVER_FRAME.get().into_iter().collect();
-        TOASTS.with(|t| frames.extend(t.borrow().iter().copied()));
-        cover(layer, &frames);
-        draw_frost(&frames);
-    }
-
-    /// The toasts drawn in the layer moved, came or went.
-    pub fn toasts(frames: Vec<Frame>) {
-        let frames: Vec<Frame> = frames
-            .into_iter()
-            .filter(|f| [f.x, f.y, f.width, f.height, f.radius].iter().all(|v| v.is_finite()) && f.width > 0.0 && f.height > 0.0 && f.radius >= 0.0)
-            .take(8)
-            .collect();
-        if !frames.is_empty() && TOASTS.with(|t| t.borrow().is_empty()) && !HOVER.get() && !OPEN.get() {
-            place();
-        }
-        TOASTS.with(|t| *t.borrow_mut() = frames);
-        show_idle();
-        // An entrance or exit has been started; a redraw of these toasts (the hover card moving) mustn't start it again.
-        TOASTS.with(|t| t.borrow_mut().iter_mut().for_each(|f| f.motion = None));
+        /// Something modal is showing: the layer is in front with the keyboard.
+        static MODAL: Cell<bool> = const { Cell::new(false) };
+        /// Nothing is showing.
+        static EMPTY: Cell<bool> = const { Cell::new(true) };
     }
 
     /// Makes the layer, once, in the background.
     pub fn ensure(app: &AppHandle) {
+        let _ = APP.set(app.clone());
         if MADE.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -359,7 +267,7 @@ mod imp {
         // (Windows are built off the main thread: built on it, the builder waits on the thread it holds.)
         tauri::async_runtime::spawn(async move {
             if let Err(e) = build(&app) {
-                eprintln!("menu layer: couldn't make it: {e}");
+                eprintln!("layer: couldn't make it: {e}");
                 MADE.store(false, Ordering::SeqCst);
             }
         });
@@ -389,8 +297,8 @@ mod imp {
                 READY.store(false, Ordering::SeqCst);
                 MADE.store(false, Ordering::SeqCst);
                 let _ = handle.run_on_main_thread(|| {
-                    OPEN.set(false);
-                    HOVER.set(false);
+                    MODAL.set(false);
+                    EMPTY.set(true);
                     LAYER.set(std::ptr::null_mut());
                     FROST.with(|f| f.borrow_mut().take());
                     crate::browser::cancel_layer();
@@ -406,7 +314,7 @@ mod imp {
         .map_err(|e| msg(e.to_string()))
     }
 
-    /// Styles the layer, sets up its frost and shows it, idle, over Relay's client area.
+    /// Styles the layer, sets up its frost and shows it, empty, over Relay's client area.
     unsafe fn setup(layer: HWND, owner: HWND) {
         // A bare popup: Tauri leaves an undecorated window its caption and sizing frame (for snapping and
         // the compositor's animations), and Windows painted that frame, a title bar and border round the
@@ -431,14 +339,14 @@ mod imp {
         OWNER.set(owner);
         match make_frost(layer) {
             Ok(frost) => FROST.with(|f| *f.borrow_mut() = Some(frost)),
-            Err(e) => eprintln!("menu layer: no frost: {e}"),
+            Err(e) => eprintln!("layer: no frost: {e}"),
         }
         place();
         ShowWindow(layer, SW_SHOWNOACTIVATE);
     }
 
     /// The compositor's visual tree on the layer, beneath its webview (a target that isn't topmost draws
-    /// under the window's child windows), and the one brush every menu's frost shares.
+    /// under the window's child windows), and the one brush every frost shares.
     fn make_frost(layer: HWND) -> windows::core::Result<Frost> {
         let queue = match DispatcherQueue::GetForCurrentThread() {
             Ok(_) => None,
@@ -459,7 +367,7 @@ mod imp {
         let root = compositor.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let brush: CompositionBrush = compositor.CreateHostBackdropBrush()?.cast()?;
-        Ok(Frost { compositor, _target: target, root, brush, _queue: queue })
+        Ok(Frost { compositor, _target: target, root, brush, sprites: HashMap::new(), _queue: queue })
     }
 
     /// Lays the layer over Relay's client area.
@@ -483,50 +391,154 @@ mod imp {
         READY.store(true, Ordering::SeqCst);
     }
 
-    /// Whether a menu can show in the layer (main thread).
+    /// Whether the layer can show things (main thread).
     pub fn is_ready() -> bool {
         READY.load(Ordering::SeqCst) && !LAYER.get().is_null()
     }
 
-    pub fn hover_available() -> bool { !OPEN.get() }
-
-    pub fn is_open() -> bool { OPEN.get() }
-
-    /// Relay's window moved or changed size: the idle layer follows, ready for the next menu.
+    /// Relay's window moved or changed size: the layer follows, unless something modal holds it where it is.
     pub fn sync() {
-        if !OPEN.get() {
+        if !MODAL.get() {
             place();
         }
     }
 
-    /// The frost under each of the menus' boxes: the live blur, cut to its rounded box.
+    /// Tells the layer's page a menu was cancelled (its tab closed or went out of sight): it drops it at once.
+    pub fn cancel_menu(request: u32) {
+        if let Some(app) = APP.get() {
+            let _ = app.emit_to(LABEL, "browser-menu-cancel", request);
+        }
+    }
+
+    /// Takes everything off the layer (its page stopped answering).
+    pub fn clear() {
+        show(Vec::new(), false);
+    }
+
+    /// The boxes the layer's page shows, kept to sane ones inside Relay's window. (A box that animates can
+    /// overshoot the window by a pixel or two: it's cut to the window rather than dropped.)
+    fn valid(frames: Vec<Frame>, owner: HWND) -> Vec<Frame> {
+        let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: main thread; Relay's own window.
+        if unsafe { GetClientRect(owner, &mut area) } == 0 {
+            return Vec::new();
+        }
+        let clamp = |v: f32| if v.is_finite() { v.clamp(0.0, 200.0) } else { 0.0 };
+        frames
+            .into_iter()
+            .filter(|f| [f.x, f.y, f.width, f.height, f.radius].iter().all(|v| v.is_finite()) && f.radius >= 0.0)
+            .filter_map(|mut f| {
+                let (right, bottom) = ((f.x + f.width).min(area.right as f32), (f.y + f.height).min(area.bottom as f32));
+                f.x = f.x.max(0.0);
+                f.y = f.y.max(0.0);
+                f.width = right - f.x;
+                f.height = bottom - f.y;
+                if f.width <= 0.0 || f.height <= 0.0 {
+                    return None;
+                }
+                f.radius = f.radius.min(f.width / 2.0).min(f.height / 2.0);
+                f.reach = f.reach.map(|s| Shadow { left: clamp(s.left), top: clamp(s.top), right: clamp(s.right), bottom: clamp(s.bottom) });
+                f.motion = f.motion.filter(|m| m.valid());
+                Some(f)
+            })
+            .take(MOST)
+            .collect()
+    }
+
+    /// What the layer shows now: its region is the boxes and their shadows, the frost goes under the boxes,
+    /// and while anything modal is up the layer is in front with the keyboard. When the modal thing goes, or
+    /// everything does, the keyboard goes back to Relay's window if the layer had it.
+    pub fn show(frames: Vec<Frame>, modal: bool) {
+        let (layer, owner) = (LAYER.get(), OWNER.get());
+        if layer.is_null() {
+            return;
+        }
+        let frames = valid(frames, owner);
+        let empty = frames.is_empty();
+        let modal = modal && !empty;
+        let was_modal = MODAL.replace(modal);
+        let was_empty = EMPTY.replace(empty);
+        if (was_empty && !empty) || (modal && !was_modal) {
+            place();
+        }
+        draw_frost(&frames);
+        cover(layer, &frames);
+        // SAFETY: main thread; Relay's own windows.
+        unsafe {
+            let front = GetForegroundWindow();
+            if modal && !was_modal {
+                // Relay's window or the page is in front (it was just clicked), so it may hand that on. (The
+                // webview takes the keyboard from the window by itself: moving it there as well made the tab's
+                // page take it back a frame later, which closed the menu.)
+                if front == owner || front == layer {
+                    SetForegroundWindow(layer);
+                }
+            } else if !modal && (was_modal || empty) && front == layer {
+                SetForegroundWindow(owner);
+            }
+        }
+    }
+
+    /// The frost under each box: the live blur, cut to its rounded box. A box's frost is kept while its box
+    /// stays, so one thing changing never restarts another's entrance or exit.
     fn draw_frost(frames: &[Frame]) {
         FROST.with(|f| {
-            let Some(frost) = &*f.borrow() else { return };
+            let mut f = f.borrow_mut();
+            let Some(frost) = f.as_mut() else { return };
             let drawn = (|| -> windows::core::Result<()> {
                 let children = frost.root.Children()?;
-                children.RemoveAll()?;
+                let shown: std::collections::HashSet<u32> = frames.iter().filter(|f| !f.clear).map(|f| f.id).collect();
+                let gone: Vec<u32> = frost.sprites.keys().filter(|id| !shown.contains(id)).copied().collect();
+                for id in gone {
+                    if let Some((sprite, _, _)) = frost.sprites.remove(&id) {
+                        children.Remove(&sprite)?;
+                    }
+                }
                 for frame in frames.iter().filter(|f| !f.clear) {
-                    let size = Vector2 { X: frame.width, Y: frame.height };
+                    if let Some((sprite, shape, last)) = frost.sprites.get_mut(&frame.id) {
+                        if frame.motion.is_none() && last.same_box(frame) {
+                            continue;
+                        }
+                        if frame.motion.is_none() {
+                            // Moved or resized: it rests at the new box (whatever it was playing is over).
+                            for property in ["Offset", "Scale", "Opacity"] {
+                                sprite.StopAnimation(&property.into())?;
+                            }
+                            sprite.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
+                            sprite.SetOpacity(1.0)?;
+                        }
+                        set_box(sprite, shape, frame)?;
+                        if let Some(motion) = frame.motion {
+                            animate(&frost.compositor, sprite, frame, motion)?;
+                        }
+                        *last = *frame;
+                        continue;
+                    }
                     let shape = frost.compositor.CreateRoundedRectangleGeometry()?;
-                    shape.SetSize(size)?;
-                    shape.SetCornerRadius(Vector2 { X: frame.radius, Y: frame.radius })?;
                     let sprite = frost.compositor.CreateSpriteVisual()?;
                     sprite.SetBrush(&frost.brush)?;
-                    sprite.SetSize(size)?;
-                    sprite.SetOffset(Vector3 { X: frame.x, Y: frame.y, Z: 0.0 })?;
-                    if let Some(motion) = frame.motion.filter(|m| m.valid()) {
+                    sprite.SetClip(&frost.compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+                    set_box(&sprite, &shape, frame)?;
+                    if let Some(motion) = frame.motion {
                         animate(&frost.compositor, &sprite, frame, motion)?;
                     }
-                    sprite.SetClip(&frost.compositor.CreateGeometricClipWithGeometry(&shape)?)?;
                     children.InsertAtTop(&sprite)?;
+                    frost.sprites.insert(frame.id, (sprite, shape, *frame));
                 }
                 Ok(())
             })();
             if let Err(e) = drawn {
-                eprintln!("menu layer: couldn't draw the frost: {e}");
+                eprintln!("layer: couldn't draw the frost: {e}");
             }
         });
+    }
+
+    fn set_box(sprite: &SpriteVisual, shape: &CompositionRoundedRectangleGeometry, frame: &Frame) -> windows::core::Result<()> {
+        let size = Vector2 { X: frame.width, Y: frame.height };
+        shape.SetSize(size)?;
+        shape.SetCornerRadius(Vector2 { X: frame.radius, Y: frame.radius })?;
+        sprite.SetSize(size)?;
+        sprite.SetOffset(Vector3 { X: frame.x, Y: frame.y, Z: 0.0 })
     }
 
     /// Plays a frost's entrance or exit in the compositor. The sprite is set to where it ends up first, so it stays
@@ -561,43 +573,35 @@ mod imp {
         Ok(())
     }
 
-    /// Use the same geometry for frost and input. Decorative pixels outside the
-    /// rounded boxes never receive a click or require synthetic input.
+    /// The layer's region: each box grown by its shadow's reach (a plain rectangle: the webview draws the shape
+    /// and its edge), or without a shadow the rounded box itself.
     fn cover(layer: HWND, frames: &[Frame]) {
-        cover_with(layer, frames, None);
-    }
-
-    /// With a shadow, each part is the box grown by the shadow (a plain rectangle: the webview draws the
-    /// shape and its edge); without, the rounded box itself.
-    fn cover_with(layer: HWND, frames: &[Frame], shadow: Option<super::Shadow>) {
+        // SAFETY: main thread; the layer is Relay's own window, and every region made here is handed on or freed.
         unsafe {
             let region = CreateRectRgn(0, 0, 0, 0);
             if region.is_null() {
                 return;
             }
             for f in frames {
-                if let Some(s) = shadow.or(f.reach).map(valid_shadow) {
-                    let part = CreateRectRgn(
+                let part = match f.reach {
+                    Some(s) => CreateRectRgn(
                         (f.x - s.left).floor() as i32,
                         (f.y - s.top).floor() as i32,
                         (f.x + f.width + s.right).ceil() as i32,
                         (f.y + f.height + s.bottom).ceil() as i32,
-                    );
-                    if !part.is_null() {
-                        CombineRgn(region, region, part, RGN_OR);
-                        DeleteObject(part);
+                    ),
+                    None => {
+                        let diameter = (2.0 * f.radius).round() as i32;
+                        CreateRoundRectRgn(
+                            f.x.round() as i32,
+                            f.y.round() as i32,
+                            (f.x + f.width).round() as i32,
+                            (f.y + f.height).round() as i32,
+                            diameter,
+                            diameter,
+                        )
                     }
-                    continue;
-                }
-                let diameter = (2.0 * f.radius).round() as i32;
-                let part = CreateRoundRectRgn(
-                    f.x.round() as i32,
-                    f.y.round() as i32,
-                    (f.x + f.width).round() as i32,
-                    (f.y + f.height).round() as i32,
-                    diameter,
-                    diameter,
-                );
+                };
                 if !part.is_null() {
                     CombineRgn(region, region, part, RGN_OR);
                     DeleteObject(part);
@@ -607,93 +611,6 @@ mod imp {
                 DeleteObject(region);
             }
         }
-    }
-
-    /// The hover card uses only its animated visible rectangle for the native hit region.
-    /// A real context menu always takes priority. No focus transfer on hover.
-    pub fn hover_card(frame: Option<Frame>) {
-        let (layer, owner) = (LAYER.get(), OWNER.get());
-        if layer.is_null() || OPEN.get() { return; }
-        if let Some(mut f) = frame {
-            if ![f.x, f.y, f.width, f.height, f.radius].iter().all(|v| v.is_finite())
-                || f.width <= 0.0 || f.height <= 0.0 || f.radius < 0.0 { return; }
-            let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if unsafe { GetClientRect(owner, &mut area) } == 0 { return; }
-            // The animated card can overshoot its final bounds by a pixel or two. Clip it
-            // to the owner client area instead of dropping the entire frame.
-            let right = (f.x + f.width).min(area.right as f32);
-            let bottom = (f.y + f.height).min(area.bottom as f32);
-            f.x = f.x.max(0.0); f.y = f.y.max(0.0);
-            f.width = right - f.x; f.height = bottom - f.y;
-            if f.width <= 0.0 || f.height <= 0.0 { return; }
-            f.radius = f.radius.min(f.width / 2.0).min(f.height / 2.0);
-            if !HOVER.replace(true) && TOASTS.with(|t| t.borrow().is_empty()) { place(); }
-            HOVER_FRAME.set(Some(f));
-            show_idle();
-        } else if HOVER.replace(false) {
-            HOVER_FRAME.set(None);
-            show_idle();
-            unsafe {
-                if GetForegroundWindow() == layer { SetForegroundWindow(owner); }
-            }
-        }
-    }
-
-    /// The menu has drawn in the layer: the frost goes under its boxes, the layer covers the boxes
-    /// and comes to the front, and takes the keyboard. (The webview takes it from the
-    /// window by itself: moving it there as well made the tab's page take it back a frame later, which
-    /// closed the menu.)
-    pub fn reveal(frames: Vec<Frame>, shadow: Option<super::Shadow>) {
-        let (layer, owner) = (LAYER.get(), OWNER.get());
-        if layer.is_null() {
-            return;
-        }
-        HOVER.set(false);
-        HOVER_FRAME.set(None);
-        place();
-        draw_frost(&frames);
-        cover_with(layer, &frames, shadow);
-        // SAFETY: main thread; Relay's own windows.
-        unsafe {
-            OPEN.set(true);
-            // Relay's window is in front (it was just right-clicked), so it may hand that on.
-            let front = GetForegroundWindow();
-            if front == owner || front == layer {
-                SetForegroundWindow(layer);
-            }
-        }
-    }
-
-    /// A shadow's reach, kept to something sane (at most 200 physical pixels a side).
-    fn valid_shadow(s: super::Shadow) -> super::Shadow {
-        let clamp = |v: f32| if v.is_finite() { v.clamp(0.0, 200.0) } else { 0.0 };
-        super::Shadow { left: clamp(s.left), top: clamp(s.top), right: clamp(s.right), bottom: clamp(s.bottom) }
-    }
-
-    /// The menus' boxes changed (a submenu opened or closed): the frost and the area covered follow.
-    pub fn frost(frames: Vec<Frame>, shadow: Option<super::Shadow>) {
-        if OPEN.get() {
-            cover_with(LAYER.get(), &frames, shadow);
-            draw_frost(&frames);
-        }
-    }
-
-    /// The menu closed: the layer is empty again, and the keyboard goes back to Relay's window if the layer
-    /// still had it. True if a menu was showing.
-    pub fn dismiss() -> bool {
-        if !OPEN.replace(false) {
-            return false;
-        }
-        let (layer, owner) = (LAYER.get(), OWNER.get());
-        // SAFETY: main thread; Relay's own windows.
-        unsafe {
-            if GetForegroundWindow() == layer {
-                SetForegroundWindow(owner);
-            }
-        }
-        // Back to what shows without a menu (toasts still up), else nothing.
-        show_idle();
-        true
     }
 }
 

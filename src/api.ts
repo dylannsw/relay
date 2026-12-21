@@ -315,10 +315,18 @@ export const api = {
   browser: {
     /** `remember`: keep a permission's answer for the site (not when the dialog was just dismissed). */
     decide: (request: number, allow: boolean, remember = true) => invoke<void>("browser_decide", { request, allow, remember }),
-    showSiteSettings: (card: { tab: number; right: number; y: number }) =>
-      invoke<boolean>("browser_site_settings_show", { card }),
+    /**
+     * Shows something in the layer above the page (src-tauri/src/menu_layer.rs): `surface` names what (a component
+     * in menu.html hears it with `onShow`), `data` is what it shows. With `overPage`, only while a page is on
+     * screen. False when the layer can't: show it in Relay's window instead.
+     */
+    layer: {
+      show: (surface: string, data: unknown, overPage = false) => invoke<boolean>("browser_layer_show", { surface, data, overPage }),
+      onClosed: (cb: (surface: string) => void) => listen<string>("relay-layer-closed", (e) => cb(e.payload)),
+    },
+    showSiteSettings: (card: { tab: number; right: number; y: number }) => invoke<boolean>("browser_layer_show", { surface: "site-settings", data: card }),
     showPrompt: (card: { request: number; origin: string; description: string; x: number; y: number }) =>
-      invoke<boolean>("browser_prompt_show", { card }),
+      invoke<boolean>("browser_layer_show", { surface: "permission", data: card }),
     clear: (permissionsOnly: boolean) => invoke<void>("browser_clear", { permissionsOnly }),
     preview: (url: string) => invoke<string>("bookmark_image_preview", { url }),
     open: (url: string) => invoke<number>("browser_open", { url }),
@@ -343,12 +351,13 @@ export const api = {
     onUnloaded: (cb: (id: number) => void) => listen<number>("browser-unloaded", (e) => cb(e.payload)),
     unload: (ids: number[]) => invoke<number[]>("browser_unload", { ids }),
     setUnloadShortcut: (binding: string) => invoke<void>("browser_unload_shortcut", { binding }),
-    /** A sidebar tab's menu in the menu layer, at physical pixels of the window's client area; false when the layer can't show it. */
-    /** A browser message shown above the page, in the menu layer; false when no page is showing (show it as usual). */
-    toast: (message: string, kind: "message" | "error") => invoke<boolean>("browser_toast", { message, kind }),
-    /** A download's icon flying above the page, in the menu layer (CSS pixels); false when no page is showing (fly it as usual). */
+    /** A browser message shown above the page, in the layer; false when no page is showing (show it as usual). */
+    toast: (message: string, kind: "message" | "error") =>
+      invoke<boolean>("browser_layer_show", { surface: "toast", data: { message: message.slice(0, 300), kind }, overPage: true }),
+    /** A download's icon flying above the page, in the layer (CSS pixels); false when no page is showing (fly it as usual). */
     fly: (start: { x: number; y: number }, end: { x: number; y: number }) =>
-      invoke<boolean>("browser_fly", { start: [start.x, start.y], end: [end.x, end.y] }),
+      invoke<boolean>("browser_layer_show", { surface: "fly", data: { start, end }, overPage: true }),
+    /** A sidebar tab's menu in the layer, at physical pixels of the window's client area; false when the layer can't show it. */
     sidebarMenu: (tab: number, x: number, y: number, rows: { id: number; name: string; label: string; enabled: boolean; separator?: boolean }[]) =>
       invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
     /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */

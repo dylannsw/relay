@@ -935,24 +935,20 @@
      doubled the top edge into a brighter 2px band. */
   --menu-shadow: 0 0 0 1px rgb(0 0 0 / 45%), 0 12px 32px rgb(0 0 0 / 45%);
 }
-/* A page's right-click menu (browser-menu.tsx), in the menu layer: a transparent window of its own above the
-   live page (menu_layer.rs, menu.html). Its rim, corners and shadow are Relay's own (the layer shows the
-   shadow's reach round each menu, browser_menu_reveal). Its frost is the compositor's live blur, in a window
-   beneath cut to the menu's box, so no backdrop-filter here (there's nothing behind it in this page to blur),
-   and an entrance and exit that the layer follows frame by frame (browser-menu.tsx `menuFrame`): the frost is
-   cut to where the menu is, at its opacity, as it scales, slides and fades. The entrance is Relay's own menu's
-   (the classes on ContextMenuContent); the exit is this one, for every way a menu closes. */
-[data-page-menu] {
+/* What the layer shows over a page (src/browser/layer.ts, menu.html: menus, cards, toasts): its rim, corners and
+   shadow are Relay's own (the layer shows the shadow's reach round each). Its frost is the compositor's live
+   blur, in the window beneath, cut to its box, so no backdrop-filter in the layer (there's nothing behind it in
+   that page to blur). */
+.menu-layer :is([data-layer], [data-sonner-toast]) {
   backdrop-filter: none !important;
 }
-/* Entrances wait, held at their start, until the layer has the thing's frost (`data-covered`): the frost's own
-   entrance, played by the compositor, starts then too. */
-:is([data-page-menu], [data-site-popover], [data-permission-card]):not([data-covered]) {
+/* Things that come and go as a menu does (`data-layer-motion`): the entrance (each one's own classes) waits, held
+   at its start, until the layer has the frost (`data-covered`), whose own entrance the compositor plays from then
+   too; the exit is this one, for every way it goes, begun as the frost's is (`data-closing`). */
+[data-layer-motion]:not([data-covered]) {
   animation-play-state: paused;
 }
-[data-page-menu][data-closing],
-[data-site-popover][data-closing],
-[data-permission-card][data-closing] {
+[data-layer-motion][data-closing] {
   animation: page-menu-out 120ms ease forwards !important;
   pointer-events: none;
 }
@@ -2037,7 +2033,6 @@ html.menu-layer #root {
 /* The native card's frost is supplied by the compositor, just like the page menu. */
 /* In the menu layer the frost is native (there's nothing behind it in the layer's page to blur); the rim,
    corners and shadow are Relay's own (layer-frame.ts). */
-.menu-layer :is([data-tab-hover-card], [data-sonner-toast], [data-permission-card], [data-site-popover]) { backdrop-filter: none !important; }
 
 /* The Library (src/library/store.ts): `--library` is how far its panel has slid out, 0 to 1, written on every
    animation frame. The panel fits a line of download details and the frame slides by the excess over

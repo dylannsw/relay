@@ -1,14 +1,13 @@
 // A page's permission request in the menu layer (menu.html), above the live page: a small card under the
 // address bar, where the site settings card hangs, as other browsers show theirs. The page stays on screen and
-// playing; only the card takes clicks (LayerToasts reports its box to the layer, which is click-through
-// elsewhere). It animates in and out as a menu does: the wrapper is the box it ends up in and the card inside
-// is what animates. LayerToasts has the frost play its entrance and exit in step with the card's (see there):
-// asking to leave (`data-leaving`) is answered by the exit beginning (`data-closing`), and the card goes when it ends.
+// playing; it's a layer surface (src/browser/layer.ts) that doesn't take the keyboard, so only the card takes
+// clicks. It comes and goes as a menu does: the wrapper is the box it ends up in and the card inside animates.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Button } from "@/components/ui/button";
+import { leave as leaveLayer, onShow } from "@/browser/layer";
 
 type Card = { request: number; origin: string; description: string; x: number; y: number };
 
@@ -21,24 +20,16 @@ export function PermissionCard() {
   const leave = useCallback((request: number) => {
     if (closing.current === request) return;
     closing.current = request;
-    const el = element.current;
-    if (el) {
-      el.setAttribute("data-leaving", "");
-      const ended = new Promise<void>(done => el.addEventListener("animationend", e => { if (e.animationName === "page-menu-out") done(); }));
-      void Promise.race([ended, new Promise(done => setTimeout(done, 500))]).then(() => {
-        if (closing.current === request) closing.current = null;
-        setCard(c => (c?.request === request ? null : c));
-      });
-    } else {
-      closing.current = null;
+    void leaveLayer(element.current).then(() => {
+      if (closing.current === request) closing.current = null;
       setCard(c => (c?.request === request ? null : c));
-    }
+    });
   }, []);
 
   useEffect(() => {
-    const show = listen<Card>("relay-permission", ({ payload }) => { closing.current = null; setCard(payload); });
+    const off = onShow<Card>("permission", (next) => { closing.current = null; setCard(next); });
     const closed = listen<number>("browser-prompt-closed", ({ payload }) => leave(payload));
-    return () => { void show.then(fn => fn()); void closed.then(fn => fn()); };
+    return () => { off(); void closed.then(fn => fn()); };
   }, [leave]);
   if (!card) return null;
   const decide = (allow: boolean) => {
@@ -46,9 +37,9 @@ export function PermissionCard() {
     void invoke("browser_decide", { request: card.request, allow }).catch(() => {});
   };
   return (
-    <div className="fixed z-50 w-80" style={{ left: card.x, top: card.y }}>
+    <div key={card.request} className="fixed z-50 w-80" style={{ left: card.x, top: card.y }}>
     <div
-      ref={element} role="group" aria-label="Permission request" data-permission-card=""
+      ref={element} role="group" aria-label="Permission request" data-permission-card="" data-layer="" data-layer-motion=""
       className="menu-glass origin-top-right rounded-[14px] corner-smooth p-3 text-sm text-popover-foreground select-none animate-in fade-in-0 zoom-in-95 slide-in-from-top-2 duration-150"
     >
       <p className="px-0.5 break-all leading-snug">

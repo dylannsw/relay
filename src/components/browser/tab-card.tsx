@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { IconAlertCircle, IconCheck, IconCopy, IconPin } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
-import { frameOf, SHADOW_REACH, type Reach } from "@/browser/layer-frame";
+import { modalShowing, onShow } from "@/browser/layer";
 
 export const GAP = 8;
 const CLOSE_MS = 120;
@@ -14,7 +14,7 @@ function domain(url: string) {
   try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; }
 }
 
-/** Shared card content and motion. Native mode tracks the actual animated rectangle, not the whole page. */
+/** Shared card content and motion. Native: drawn in the layer, a surface that follows the card's own box as it animates. */
 export function TabCard({ value, onEvent, native = false, instant = false }: { value: Card | null; onEvent: (event: CardEvent) => void; native?: boolean; instant?: boolean }) {
   const [shown, setShown] = useState<Card | null>(value);
   const [copied, setCopied] = useState(false);
@@ -22,30 +22,6 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
   const [pinned, setPinned] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const prior = useRef<number | null>(null);
-  const frameRef = useRef<string>("");
-  // Only one region update in flight. Coalesce animation frames rather than queueing stale positions.
-  const next = useRef<{ x: number; y: number; width: number; height: number; radius: number; reach?: Reach } | null>(null);
-  const busy = useRef(false);
-  const pending = useRef(false);
-  const send = (frame: typeof next.current) => {
-    if (!native) return;
-    const key = JSON.stringify(frame);
-    if (key === frameRef.current) return;
-    frameRef.current = key; next.current = frame; pending.current = true;
-    if (busy.current) return;
-    const flush = async () => {
-      busy.current = true;
-      while (pending.current) {
-        pending.current = false;
-        await invoke("browser_hover_card_frame", { frame: next.current }).catch(error => {
-          console.warn("Tab hover card region update failed", error);
-          frameRef.current = "";
-        });
-      }
-      busy.current = false;
-    };
-    void flush();
-  };
   useLayoutEffect(() => {
     if (value) {
       const ratio = value.dpr / window.devicePixelRatio;
@@ -54,10 +30,10 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
       setCopied(false); setCopyFailed(false); setPinned(value.keepLoaded);
     }
     else if (shown) {
-      if (instant) { setShown(null); prior.current = null; send(null); return; }
+      if (instant) { setShown(null); prior.current = null; return; }
       const el = ref.current;
       if (el) { delete el.dataset.snap; el.dataset.state = "closing"; }
-      const timer = window.setTimeout(() => { setShown(null); prior.current = null; send(null); }, CLOSE_MS);
+      const timer = window.setTimeout(() => { setShown(null); prior.current = null; }, CLOSE_MS);
       return () => clearTimeout(timer);
     }
   }, [value, instant]);
@@ -73,29 +49,11 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
     if (fresh) { void el.offsetWidth; el.dataset.state = "open"; }
     prior.current = shown.id;
   }, [shown, value]);
-  useLayoutEffect(() => {
-    if (!native) return;
-    const el = ref.current;
-    if (!el) { send(null); return; }
-    let raf = 0;
-    const end = performance.now() + 300;
-    const update = () => {
-      const r = el.getBoundingClientRect();
-      // Its own shadow and edge, as in Relay's window; on the left only as far as the sidebar's edge, so the
-      // layer never takes clicks meant for a tab row.
-      const left = shown ? Math.max(0, Math.min(SHADOW_REACH.left, r.left - shown.edge)) : 0;
-      if (r.width && r.height) send(frameOf(el, { ...SHADOW_REACH, left }));
-      if (performance.now() < end) raf = requestAnimationFrame(update);
-    };
-    // The native layer starts with an empty HWND region. Chromium may throttle RAF
-    // until that region is visible, so reveal the first measured frame synchronously.
-    update();
-    return () => cancelAnimationFrame(raf);
-  }, [shown, value, native]);
-  useEffect(() => () => send(null), [native]);
   if (!shown) return null;
   const host = domain(shown.url);
-  return <div ref={ref} role="group" aria-label="Tab details" data-tab-hover-card="" style={{ width: shown.width }}
+  // In the layer its shadow stops at the sidebar's edge, so the layer never takes clicks meant for a tab row.
+  const layer = native ? { "data-layer": "", "data-layer-edge": shown.edge } : {};
+  return <div ref={ref} role="group" aria-label="Tab details" data-tab-hover-card="" {...layer} style={{ width: shown.width }}
     onPointerEnter={() => onEvent({ id: shown.id, action: "enter" })} onPointerLeave={() => onEvent({ id: shown.id, action: "leave" })}
     className="menu-glass chat-hover-card fixed z-50 rounded-[14px] corner-smooth p-2 text-sm text-popover-foreground select-none">
     <div className="px-2.5 pt-1 pb-1.5">
@@ -117,9 +75,10 @@ export function NativeTabHoverCard() {
   const [value, setValue] = useState<Card | null>(null);
   const [instant, setInstant] = useState(false);
   useEffect(() => {
-    const a = listen<Card | null>("relay-tab-hover-card", e => { setInstant(false); setValue(e.payload); });
+    // None while a menu or the site card is up.
+    const off = onShow<Card | null>("hover-card", card => { if (card && modalShowing()) return; setInstant(false); setValue(card); });
     const b = listen("browser-menu", () => { setInstant(true); setValue(null); });
-    return () => { void a.then(fn => fn()); void b.then(fn => fn()); };
+    return () => { off(); void b.then(fn => fn()); };
   }, []);
   useEffect(() => {
     if (!value) return;

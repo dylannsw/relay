@@ -39,10 +39,13 @@ export function motionOf(el: HTMLElement, out = false) {
   return { out, scale: m.a || 1, dx: m.e * dpr, dy: m.f * dpr, ...origin, ms: typeof timing === "number" ? timing : 150 };
 }
 
-/** An element's box and corner, with its shadow's reach if it has one. */
-export function frameOf(el: Element, reach?: Reach) {
+/**
+ * An element's box and corner, with its shadow's reach if it has one. `corner` is what draws the corner, when the
+ * box is a wrapper round it (where an animated card comes to rest has no corner of its own).
+ */
+export function frameOf(el: Element, reach?: Reach, corner: Element = el) {
   const r = el.getBoundingClientRect();
-  const style = getComputedStyle(el);
+  const style = getComputedStyle(corner);
   const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, r.width / 2, r.height / 2);
   // corner-shape: superellipse(k) is |x|^(2^k) + |y|^(2^k) = 1 in the corner's box; round is k = 1. On the
   // diagonal its curve is radius·(1 − 2^(−1/2^k)) in from the corner, a circle's radius·(1 − 1/√2).

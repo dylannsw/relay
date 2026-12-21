@@ -1,9 +1,7 @@
-// A browser tab's right-click menu, drawn in Relay's style in the menu layer: a transparent window of
-// its own above the page (src-tauri/src/menu_layer.rs, its page menu.html). The page beneath stays live
-// the whole time; the menu's frost is the compositor's blur of what's on screen now, drawn by the layer's
-// window beneath this page, cut to each menu's box (`frameOf`, layer-frame.ts). The layer covers only the
-// menus and their shadows' reach, so each draws its own rim, corners and shadow as in Relay's window.
-// Windows routes every other click to the page or Relay.
+// A browser tab's right-click menu (or a sidebar tab's), drawn in Relay's style in the layer: a transparent
+// window of its own above the page (src-tauri/src/menu_layer.rs, its page menu.html). The page beneath stays
+// live the whole time. The menu and its submenus are layer surfaces like any other (src/browser/layer.ts:
+// modal, with Relay's menu entrance and exit), so their frost, region and keyboard come from there.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -65,7 +63,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { frameOf, motionOf, physicalReach } from "@/browser/layer-frame";
+import { leave, startLayer } from "@/browser/layer";
 
 /**
  * Relay's icon for each of WebView2's own rows, by the row's name: its English label in lower camel case
@@ -209,12 +207,12 @@ const useMenu = () =>
     () => menu,
   );
 
-/** The menu being answered: still drawn while it plays its exit, then until the layer has emptied, so nothing shows half gone. */
+/** The menu being answered: still drawn while it plays its exit, so nothing shows half gone. */
 let closing: number | null = null;
 let started = false;
 let latestRequest = 0;
 
-/** Takes the menus Rust sends (`browser-menu`) and tells it the layer is listening. */
+/** Takes the menus Rust sends (`browser-menu`) and starts the layer. */
 async function start() {
   if (started) return;
   started = true;
@@ -227,43 +225,36 @@ async function start() {
   await listen<[number, BrowserMenu["saveImage"]]>("browser-menu-image", ({ payload: [request, saveImage] }) => {
     if (menu?.request === request && closing !== request) set({ ...menu, saveImage });
   });
-  await invoke("browser_menu_layer_ready");
+  // Its tab closed or went out of sight: it goes at once, unanswered.
+  await listen<number>("browser-menu-cancel", ({ payload }) => {
+    if (menu?.request !== payload) return;
+    closing = payload;
+    set(null);
+  });
+  // Rust drops a menu the layer never shows; once it has, only the long timeout can.
+  document.addEventListener("layer-shown", (e) => {
+    if (menu && (e.target as Element).matches?.(PAGE_MENU)) void invoke("browser_menu_shown", { request: menu.request }).catch(() => {});
+  });
+  // A click away from the layer closes it.
+  document.addEventListener("layer-away", (e) => {
+    if ((e.target as Element).matches?.(PAGE_MENU)) closeMenu(null);
+  });
+  await startLayer();
 }
 
 /**
- * Answers the menu: the row chosen, or null when it closed. The layer starts the frost's exit in the compositor,
- * and as that has begun the menu plays its own (so the two keep time); the answer is acted on then. Rust empties
- * the layer once the exit is over, and only then does the menu go from the page, so it never shows without its
- * frost nor the frost without it. A menu that opened meanwhile (a right-click on the page during the exit) is
- * left alone.
+ * Answers the menu (the row chosen, or null when it closed), then plays its exit; it goes from the page once
+ * the layer no longer shows it. A menu that opened meanwhile (a right-click on the page during the exit) is left alone.
  */
 function closeMenu(command: number | null, save = false, restore = false) {
   const request = menu?.request;
   if (request === undefined || closing === request) return;
   closing = request;
-  const menus = placedMenus();
-  const frames = menus.map((m) => ({ ...menuFrame(m), motion: motionOf(m as HTMLElement, true) }));
-  void invoke("browser_menu_frost", { request, frames, shadow: physicalReach() })
-    .catch(() => {})
-    .then(() => {
-      menus.forEach((m) => m.setAttribute("data-closing", ""));
-      return invoke("browser_menu_choose", { request, command, save, restore, linger: true }).catch(() => {});
-    })
-    .then(() => Promise.race([
-      Promise.all(placedMenus().flatMap((m) => m.getAnimations()).map((a) => a.finished.catch(() => {}))),
-      new Promise((done) => setTimeout(done, 300)),
-    ]))
-    .then(() => (menu?.request === request ? invoke("browser_menu_dismiss", { request }).catch(() => {}) : undefined))
-    .finally(() => {
-      if (menu?.request === request) set(null);
-    });
+  void invoke("browser_menu_choose", { request, command, save, restore }).catch(() => {});
+  void Promise.all([...document.querySelectorAll(PAGE_MENU)].map(leave)).then(() => {
+    if (menu?.request === request) set(null);
+  });
 }
-
-/** Every menu showing (the menu and any open submenu) once Radix has placed it. */
-const placedMenus = () => [...document.querySelectorAll(PAGE_MENU)].filter((m) => m.hasAttribute("data-side"));
-
-/** One menu's box as the layer is told of it: its popper wrapper, which the entrance and exit animations don't move. */
-const menuFrame = (m: Element) => frameOf(m.closest("[data-radix-popper-content-wrapper]") ?? m);
 
 function Rows({ items }: { items: BrowserMenuItem[] }) {
   // No separator first, last, or twice in a row.
@@ -276,7 +267,7 @@ function Rows({ items }: { items: BrowserMenuItem[] }) {
       return (
         <ContextMenuSub key={it.id}>
           <ContextMenuSubTrigger inset={!Icon || undefined} disabled={!it.enabled}>{Icon && <Icon />}{label}</ContextMenuSubTrigger>
-          <ContextMenuSubContent data-page-menu="" data-page-sub="">
+          <ContextMenuSubContent data-page-menu="" data-page-sub="" data-layer="modal" data-layer-motion="">
             <Rows items={it.children} />
           </ContextMenuSubContent>
         </ContextMenuSub>
@@ -300,86 +291,19 @@ function Rows({ items }: { items: BrowserMenuItem[] }) {
   });
 }
 
-/**
- * The layer's page: the menu, opened at the pointer's tip to its bottom right. Once it has drawn, Rust
- * brings the layer to the front with the frost under it (`browser_menu_reveal`); as submenus open and
- * close the frost and the area the layer covers follow (`browser_menu_frost`). A click away from the layer
- * (the page, Relay) makes it lose the keyboard, which closes the menu
- * and returns to the page on Escape.
- */
+/** The layer's page: the menu, opened at the pointer's tip to its bottom right. */
 export function PageMenu() {
   const open = useMenu();
   const [opened, setOpened] = useState<number | null>(null);
   const trigger = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    void start();
-    // (After a moment: focus passing between the layer's window and its webview can blur it briefly. Only
-    // the menu that was showing: a right-click on the page blurs the layer too, and opens the next one.)
-    let timer = 0;
-    const away = () => {
-      clearTimeout(timer);
-      const request = menu?.request;
-      timer = window.setTimeout(() => !document.hasFocus() && menu?.request === request && closing !== request && closeMenu(null), 100);
-    };
-    window.addEventListener("blur", away);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("blur", away);
-    };
-  }, []);
+  useEffect(() => void start(), []);
 
   // Opens Relay's context menu at the click, as a right-click there would.
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
     const dpr = window.devicePixelRatio;
     trigger.current.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: open.x / dpr, clientY: open.y / dpr }));
-  }, [open?.request]);
-
-  // Shown once drawn (a frame after Radix has placed it); then the frost and the area covered follow
-  // the menus (one update in flight at a time, the next the latest state). A menu's entrance is held at its
-  // start until the layer has it (`data-covered`), and its frost's entrance is played by the compositor from
-  // the same moment. A submenu shows once the layer covers it, so none is ever cut off.
-  useEffect(() => {
-    if (!open) return;
-    const request = open.request;
-    let revealed = false;
-    let busy = false;
-    let last = "";
-    let frame = 0;
-    const send = () => {
-      frame = 0;
-      const menus = placedMenus();
-      if (!menus.length || closing === request) return;
-      const rests = menus.map(menuFrame);
-      const key = JSON.stringify(rests);
-      const covered = () => menus.forEach((m) => m.setAttribute("data-covered", ""));
-      if (key === last) covered();
-      else if (!busy) {
-        last = key;
-        busy = true;
-        const done = () => {
-          busy = false;
-          covered();
-          changed();
-        };
-        // A menu not yet covered is coming in: its frost comes in with it.
-        const frames = rests.map((f, i) => (menus[i].hasAttribute("data-covered") ? f : { ...f, motion: motionOf(menus[i] as HTMLElement) }));
-        const command = revealed ? "browser_menu_frost" : "browser_menu_reveal";
-        revealed = true;
-        void invoke(command, { request, frames, shadow: physicalReach() }).then(done, done);
-      }
-    };
-    const changed = () => {
-      if (!frame) frame = requestAnimationFrame(send);
-    };
-    const observer = new MutationObserver(changed);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "data-state", "data-side", "data-closing"] });
-    changed();
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
   }, [open?.request]);
 
   if (!open) return null;
@@ -389,7 +313,7 @@ export function PageMenu() {
       <ContextMenuTrigger asChild onContextMenu={(e) => e.isTrusted && e.preventDefault()}>
         <div ref={trigger} className="fixed inset-0" />
       </ContextMenuTrigger>
-      <ContextMenuContent forceMount={opened === open.request || undefined} data-page-menu="" onEscapeKeyDown={() => closeMenu(null, false, !open.sidebar)}>
+      <ContextMenuContent forceMount={opened === open.request || undefined} data-page-menu="" data-layer="modal" data-layer-motion="" onEscapeKeyDown={() => closeMenu(null, false, !open.sidebar)}>
         {!open.sidebar && (
           <>
             <ContextMenuItem disabled={!save} onSelect={() => closeMenu(null, true)}>

@@ -2,24 +2,21 @@
 // (menu.html) over the live page, like the permission request (permission-card.tsx). Pages, as in other
 // browsers' site panels: the site's connection, its cookies, tracking prevention and its permissions.
 // The card only ever names a tab; Rust reads the site from the tab itself (browser/site.rs). While it's up it
-// takes the layer and the keyboard as a menu does, so a click anywhere else closes it by focus loss.
-// It animates in and out as a menu does. The native frost is cut to a box the layer is told of and can't follow a
-// CSS animation frame by frame (it would trail it), so the compositor plays the frost's own entrance and exit
-// (motionOf) and the card's CSS animation starts from the same moment: held at its start until the layer has
-// the frame (`data-covered`), and on the way out begun (`data-closing`) once the frost's exit has. The card stays
-// up, covered, until its exit is over.
+// is a modal layer surface (src/browser/layer.ts): it takes the layer and the keyboard as a menu does, a click
+// anywhere else closes it, and it comes and goes as a menu does. Relay's window hears it's gone as
+// `relay-layer-closed` "site-settings".
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   IconAdjustmentsHorizontal, IconBell, IconCamera, IconChevronLeft, IconChevronRight, IconClipboard, IconCookie, IconDownload,
   IconLock, IconLockOff, IconMapPin, IconMicrophone, IconPlayerPlay, IconShieldCheck,
 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
+import { PillTabs } from "@/components/mail-list";
 import { cn } from "@/lib/utils";
-import { frameOf, motionOf, physicalReach, SHADOW_REACH } from "@/browser/layer-frame";
+import { leave, onShow } from "@/browser/layer";
 import { CARD_WIDTH, cardLeft } from "@/browser/card-anchor";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
 
@@ -53,36 +50,21 @@ export function SiteSettings() {
   const [open, setOpen] = useState<Request | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
   const [page, setPage] = useState<Page>("main");
-  const ref = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
 
-  // Plays the exit: the frost's, then the card's from the same moment. Then the layer lets go of the frost, and
-  // then the card goes (unmounted first, the frost would show a frame without it).
+  // Plays the exit, then the card goes, and Relay's window hears it has.
   const close = useCallback(() => {
     if (closing.current) return;
     closing.current = true;
-    const rest = ref.current, now = card.current;
-    const leaving = rest && now
-      ? invoke("browser_popover_frame", { frame: { ...frameOf(rest, SHADOW_REACH), motion: motionOf(now, true) }, shadow: physicalReach() }).catch(() => {})
-      : Promise.resolve();
-    void leaving
-      .then(() => {
-        now?.setAttribute("data-closing", "");
-        const exits = (now?.getAnimations() ?? []).map(a => a.finished.catch(() => {}));
-        return Promise.race([Promise.all(exits), new Promise(done => setTimeout(done, 300))]);
-      })
-      .then(() => invoke("browser_popover_frame", { frame: null }).catch(() => {}))
-      .then(() => {
-        closing.current = false;
-        setOpen(null);
-      });
+    void leave(card.current).then(() => {
+      closing.current = false;
+      setOpen(null);
+      void invoke("browser_layer_closed", { surface: "site-settings" }).catch(() => {});
+    });
   }, []);
 
-  useEffect(() => {
-    const show = listen<Request>("relay-site-settings", ({ payload }) => { setInfo(null); setPage("main"); setOpen(payload); });
-    return () => void show.then(fn => fn());
-  }, []);
+  useEffect(() => onShow<Request>("site-settings", (request) => { setInfo(null); setPage("main"); setOpen(request); }), []);
 
   const load = useCallback((tab: number) =>
     invoke<Info>("browser_site_info", { tab }).then(setInfo), []);
@@ -97,37 +79,13 @@ export function SiteSettings() {
     return () => { live = false; };
   }, [open, close]);
 
-  // The card's box goes to the layer as it draws and as it changes (one update in flight at a time, the next the
-  // latest state); the first one, with the frost's entrance, brings the layer up and lets the card's begin.
-  useLayoutEffect(() => {
-    const rest = ref.current, now = card.current;
-    if (!rest || !now) return;
-    let busy = false, last = "", frame = 0;
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(send); };
-    const send = () => {
-      frame = 0;
-      if (closing.current) return;
-      const box = frameOf(rest, SHADOW_REACH);
-      const key = JSON.stringify(box);
-      if (key === last || busy) return;
-      last = key;
-      busy = true;
-      const entering = !now.hasAttribute("data-covered");
-      const done = () => { busy = false; now.setAttribute("data-covered", ""); schedule(); };
-      void invoke("browser_popover_frame", { frame: entering ? { ...box, motion: motionOf(now) } : box, shadow: physicalReach() }).then(done, done);
-    };
-    send();
-    const observer = new ResizeObserver(schedule);
-    observer.observe(rest);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [open, info !== null]);
-
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const away = (e: Event) => { if (e.target === card.current) close(); };
     window.addEventListener("keydown", key);
-    window.addEventListener("blur", close);
-    return () => { window.removeEventListener("keydown", key); window.removeEventListener("blur", close); };
+    document.addEventListener("layer-away", away);
+    return () => { window.removeEventListener("keydown", key); document.removeEventListener("layer-away", away); };
   }, [open, close]);
 
   if (!open || !info) return null;
@@ -144,9 +102,9 @@ export function SiteSettings() {
   const cookieCount = info.cookies.reduce((n, [, c]) => n + c, 0);
 
   return (
-    <div ref={ref} className="fixed z-50" style={{ left: cardLeft(open.right), top: open.y, width: CARD_WIDTH }}>
+    <div className="fixed z-50" style={{ left: cardLeft(open.right), top: open.y, width: CARD_WIDTH }}>
     <div
-      ref={card} role="group" aria-label="Site information" data-site-popover=""
+      ref={card} role="group" aria-label="Site information" data-site-popover="" data-layer="modal" data-layer-motion=""
       className="menu-glass origin-top-right rounded-[14px] corner-smooth p-3 text-sm text-popover-foreground select-none animate-in fade-in-0 zoom-in-95 slide-in-from-top-2 duration-150"
     >
       {page === "main" ? (
@@ -166,11 +124,7 @@ export function SiteSettings() {
           {info.permissions.length > 0 && (
             <>
               <div className="menu-divider -mx-3 my-1.5" />
-              <ul className="flex flex-col gap-1">
-                {PERMISSIONS.filter(p => info.permissions.some(([k]) => k === p.kind)).map(p => (
-                  <PermissionRow key={p.kind} {...p} state={saved(p.kind)} onChange={s => setPermission(p.kind, s)} />
-                ))}
-              </ul>
+              <PermissionList kinds={info.permissions.map(([k]) => k)} saved={saved} onChange={setPermission} />
             </>
           )}
         </>
@@ -186,9 +140,7 @@ export function SiteSettings() {
           {page === "tracking" && <Tracking />}
           {page === "permissions" && (
             <>
-              <ul className="flex flex-col gap-1">
-                {PERMISSIONS.map(p => <PermissionRow key={p.kind} {...p} state={saved(p.kind)} onChange={s => setPermission(p.kind, s)} />)}
-              </ul>
+              <PermissionList saved={saved} onChange={setPermission} />
               <div className="mt-2 flex justify-end">
                 <Button variant="ghost" size="sm" disabled={info.permissions.length === 0} onClick={reset}>Reset permissions</Button>
               </div>
@@ -218,24 +170,24 @@ function Link({ icon: Icon, children, hint, tone, onClick }: { icon: Icon; child
   );
 }
 
-function PermissionRow({ label, icon: Icon, ask, state, onChange }: { label: string; icon: Icon; ask: string; state: State; onChange: (s: State) => void }) {
-  const states: { id: State; label: string }[] = [{ id: "ask", label: ask }, { id: "allow", label: "Allow" }, { id: "block", label: "Block" }];
+/** One row per permission: its icon and name, with the stock PillTabs picking Ask / Allow / Block. */
+function PermissionList({ kinds, saved, onChange }: { kinds?: string[]; saved: (kind: string) => State; onChange: (kind: string, s: State) => void }) {
   return (
-    <li className="flex h-9 items-center gap-2 px-1.5">
-      <Icon className="size-4 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <div role="radiogroup" aria-label={label} className="flex gap-0.5 rounded-lg bg-black/6 p-0.5 dark:bg-white/8">
-        {states.map(s => (
-          <button
-            key={s.id} type="button" role="radio" aria-checked={state === s.id} onClick={() => onChange(s.id)}
-            className={cn(
-              "h-6 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
-              state === s.id && "bg-background text-foreground shadow-xs",
-            )}
-          >{s.label}</button>
-        ))}
-      </div>
-    </li>
+    <ul className="flex flex-col gap-1">
+      {PERMISSIONS.filter(p => !kinds || kinds.includes(p.kind)).map(({ kind, label, icon: Icon, ask }) => (
+        <li key={kind} className="flex items-center gap-2 px-1.5">
+          <Icon className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <PillTabs
+            id={`permission-${kind}`}
+            value={saved(kind)}
+            items={[{ id: "ask", label: ask }, { id: "allow", label: "Allow" }, { id: "block", label: "Block" }] as const}
+            onChange={s => onChange(kind, s)}
+            triggerClass="px-2 text-xs"
+          />
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -212,50 +212,10 @@ pub struct TabMenu {
     pub sidebar: bool,
 }
 
-/// A page is on screen and the menu layer above it is listening: what Relay draws there would be hidden
-/// beneath the page, so the layer draws it instead.
-async fn above_page(app: &AppHandle) -> Result<bool> {
-    if !TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
-        return Ok(false);
-    }
-    #[cfg(windows)]
-    {
-        let (done, wait) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || { let _ = done.send(crate::menu_layer::is_ready()); })
-            .map_err(|e| crate::error::msg(e.to_string()))?;
-        return Ok(wait.await.unwrap_or(false));
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = app;
-        Ok(true)
-    }
-}
-
-/// A new download's icon flying to the Library button (downloads/fly.ts), from `start` to `end` in CSS
-/// pixels of the window: while a page is on screen it would fly beneath the page, so it flies in the menu
-/// layer, above it. False when no page is showing or the layer isn't ready: the interface flies it itself.
-#[tauri::command]
-pub async fn browser_fly(app: AppHandle, start: (f64, f64), end: (f64, f64)) -> Result<bool> {
-    use tauri::Emitter;
-    if ![start.0, start.1, end.0, end.1].iter().all(|v| v.is_finite()) || !above_page(&app).await? {
-        return Ok(false);
-    }
-    Ok(app.emit_to(crate::menu_layer::LABEL, "relay-fly", serde_json::json!({ "start": start, "end": end })).is_ok())
-}
-
-/// A message from the browser (Unloaded 3 tabs, a blocked certificate): while a page is on screen,
-/// Relay's own toasts are beneath it, so it shows in the menu layer, above the page. False when no page
-/// is showing or the layer isn't ready: the interface shows it as usual.
-#[tauri::command]
-pub async fn browser_toast(app: AppHandle, message: String, kind: String) -> Result<bool> {
-    use tauri::Emitter;
-    let kind = if kind == "error" { "error" } else { "message" };
-    if !above_page(&app).await? {
-        return Ok(false);
-    }
-    let message: String = message.chars().take(300).collect();
-    Ok(app.emit_to(crate::menu_layer::LABEL, "relay-toast", serde_json::json!({ "message": message, "kind": kind })).is_ok())
+/// A page is on screen: what Relay draws in its own window would be hidden beneath it (menu_layer.rs
+/// `browser_layer_show` asks this for things that only need the layer over a page).
+pub fn page_shown() -> bool {
+    TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A sidebar tab's right-click menu, drawn in the same layer as a page's, so the page beneath stays live
@@ -266,16 +226,11 @@ pub async fn browser_sidebar_menu(app: AppHandle, tab: u32, x: i32, y: i32, rows
     imp::run_wait(&app, move |app| imp::sidebar_menu(app, tab, x, y, rows)).await
 }
 
-/// The interface's answer to `browser-menu`: the row chosen, or `None` when the menu closed.
+/// The interface's answer to `browser-menu`: the row chosen, or `None` when the menu closed. The layer's page
+/// plays the menu's exit and takes it off the layer itself (menu_layer.rs `browser_layer_frames`).
 #[tauri::command]
-pub async fn browser_menu_choose(app: AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool, linger: Option<bool>) -> Result<()> {
-    imp::run_wait(&app, move |app| imp::menu_choose(app, request, command, save, restore, linger.unwrap_or(false))).await
-}
-
-/// The layer has finished the answered menu's exit animation: the layer empties (unless another menu has opened since).
-#[tauri::command]
-pub async fn browser_menu_dismiss(app: AppHandle, request: u32) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::menu_dismiss(request)).await
+pub async fn browser_menu_choose(app: AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool) -> Result<()> {
+    imp::run_wait(&app, move |app| imp::menu_choose(app, request, command, save, restore)).await
 }
 
 #[cfg(windows)]
@@ -283,18 +238,11 @@ pub fn cancel_layer() {
     imp::cancel_menu(None);
 }
 
-/// The menu layer has drawn menu `request`: it comes to the front over the page, with the frost under the
-/// menus' boxes and the layer covering only the menu boxes (physical pixels of the
-/// window's client area). Answers once it's done, so the layer can show what it covers.
+/// The menu layer has drawn menu `request` (it's on screen, over the page): from now on only the long
+/// timeout can cancel it.
 #[tauri::command]
-pub async fn browser_menu_reveal(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::menu_reveal(request, frames, shadow)).await
-}
-
-/// The open menus' boxes changed (a submenu opened or closed): the frost and the layer's area follow.
-#[tauri::command]
-pub async fn browser_menu_frost(app: AppHandle, request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::menu_frost(request, frames, shadow)).await
+pub async fn browser_menu_shown(app: AppHandle, request: u32) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_shown(request)).await
 }
 
 /// Save Image to Bookmarks, chosen on a picture in a page: the picture, the page it's on, and where
@@ -1459,8 +1407,6 @@ mod imp {
 
     thread_local! {
         static MENU: RefCell<Option<PageMenu>> = const { RefCell::new(None) };
-        /// The menu answered but still playing its exit in the layer.
-        static LINGERING: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     }
     static NEXT_MENU: AtomicU32 = AtomicU32::new(1);
 
@@ -1468,10 +1414,11 @@ mod imp {
         MENU.with(|m| m.borrow().as_ref().is_some_and(|p| p.request == request))
     }
 
+    /// The menu goes at once, unanswered (its tab closed, navigated or went out of sight): the layer's page drops it.
     pub(super) fn cancel_menu(tab: Option<u32>) {
         let old = MENU.with(|m| m.borrow_mut().take_if(|p| tab.is_none_or(|id| p.tab == id)));
-        if old.is_some() {
-            crate::menu_layer::dismiss();
+        if let Some(p) = &old {
+            crate::menu_layer::cancel_menu(p.request);
         }
         drop(old);
     }
@@ -1515,6 +1462,8 @@ mod imp {
                 let _ = run(&handle, move |_| {
                     if MENU.with(|m| m.borrow().as_ref().is_some_and(|p| p.request == request && (force || !p.revealed))) {
                         cancel_menu(Some(tab));
+                        // A layer that never drew it, or never let it go, mustn't keep anything on screen.
+                        crate::menu_layer::clear();
                     }
                     Ok(())
                 });
@@ -1586,21 +1535,10 @@ mod imp {
         )
     }
 
-    /// Answers the menu. With `linger` the layer stays up, so the menu can play its exit (its frost still follows,
-    /// `menu_frost`) until the layer says it's done (`menu_dismiss`), or a second later whatever it says.
-    pub fn menu_choose(app: &AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool, linger: bool) -> Result<()> {
+    /// Answers the menu. The layer's page plays its exit, then takes it off the layer.
+    pub fn menu_choose(app: &AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool) -> Result<()> {
         let Some(p) = MENU.with(|m| m.borrow_mut().take_if(|p| p.request == request)) else { return Ok(()) };
         let tab = p.tab;
-        if linger {
-            LINGERING.set(Some(request));
-            let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let _ = run(&handle, move |_| menu_dismiss(request));
-            });
-        } else {
-            crate::menu_layer::dismiss();
-        }
         if save {
             if let Some(image) = &p.image {
                 let _ = app.emit_to("main", "browser-save-image", image);
@@ -1665,36 +1603,12 @@ mod imp {
         Ok(true)
     }
 
-    pub fn menu_reveal(request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
-        if current_menu(request) {
-            MENU.with(|m| {
-                if let Some(p) = m.borrow_mut().as_mut() {
-                    p.revealed = true;
-                }
-            });
-            crate::menu_layer::reveal(frames, shadow);
-        }
-        Ok(())
-    }
-
-    /// The answered menu's exit is over: the layer empties, unless another menu is up or on its way.
-    pub fn menu_dismiss(request: u32) -> Result<()> {
-        // Only the menu that's playing its exit empties the layer: a card (site settings, a permission request) or
-        // a newer menu that has the layer since keeps it.
-        if LINGERING.get() != Some(request) {
-            return Ok(());
-        }
-        LINGERING.set(None);
-        if MENU.with(|m| m.borrow().is_none()) {
-            crate::menu_layer::dismiss();
-        }
-        Ok(())
-    }
-
-    pub fn menu_frost(request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
-        if current_menu(request) || LINGERING.get() == Some(request) {
-            crate::menu_layer::frost(frames, shadow);
-        }
+    pub fn menu_shown(request: u32) -> Result<()> {
+        MENU.with(|m| {
+            if let Some(p) = m.borrow_mut().as_mut().filter(|p| p.request == request) {
+                p.revealed = true;
+            }
+        });
         Ok(())
     }
 
@@ -3385,19 +3299,13 @@ mod imp {
         Ok(())
     }
     pub fn set_unload_shortcut(_: String) -> Result<()> { Ok(()) }
-    pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool, _: bool) -> Result<()> {
-        Ok(())
-    }
-    pub fn menu_dismiss(_: u32) -> Result<()> {
+    pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> {
         Ok(())
     }
     pub fn sidebar_menu(_: &AppHandle, _: u32, _: i32, _: i32, _: Vec<super::SidebarMenuRow>) -> Result<bool> {
         Ok(false)
     }
-    pub fn menu_reveal(_: u32, _: Vec<crate::menu_layer::Frame>, _: Option<crate::menu_layer::Shadow>) -> Result<()> {
-        Ok(())
-    }
-    pub fn menu_frost(_: u32, _: Vec<crate::menu_layer::Frame>, _: Option<crate::menu_layer::Shadow>) -> Result<()> {
+    pub fn menu_shown(_: u32) -> Result<()> {
         Ok(())
     }
     pub fn cover(_: &AppHandle, _: bool) -> Result<()> {

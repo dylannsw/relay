@@ -34,10 +34,10 @@ fn only_relays_interface_webview_gets_capabilities() {
         );
         let webviews = &cap["webviews"];
         if webviews == &serde_json::json!(["page-menu"]) {
-            // The menu layer, Relay's own page over a tab: only the commands its menu needs.
-            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-menu-layer-ready", "allow-browser-menu-reveal", "allow-browser-menu-frost", "allow-browser-menu-choose", "allow-browser-menu-dismiss", "allow-browser-hover-card-frame", "allow-browser-hover-card-event", "allow-browser-toast-frames", "allow-browser-decide", "allow-browser-popover-frame", "allow-browser-site-info", "allow-browser-site-certificate", "allow-browser-set-site-permission", "allow-browser-reset-site-permissions", "allow-browser-clear-site-cookies", "allow-browser-set-tracking-prevention"];
+            // The layer, Relay's own page over a tab: only the commands its surfaces need.
+            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-layer-ready", "allow-browser-layer-frames", "allow-browser-layer-closed", "allow-browser-menu-shown", "allow-browser-menu-choose", "allow-browser-hover-card-event", "allow-browser-decide", "allow-browser-site-info", "allow-browser-site-certificate", "allow-browser-set-site-permission", "allow-browser-reset-site-permissions", "allow-browser-clear-site-cookies", "allow-browser-set-tracking-prevention"];
             for permission in cap["permissions"].as_array().unwrap() {
-                assert!(allowed.iter().any(|a| permission == a), "{name}: the menu layer gets only its menu's commands, not {permission}");
+                assert!(allowed.iter().any(|a| permission == a), "{name}: the layer gets only its surfaces' commands, not {permission}");
             }
         } else {
             assert_eq!(webviews, &serde_json::json!(["main"]), "{name}: only Relay's interface webview, or the menu layer");

@@ -49,7 +49,6 @@ import { FOLDERS } from "@/folders";
 import { listDate, senderName } from "@/format";
 import { matchShortcut, type ShortcutId } from "@/shortcuts";
 import { api, errorText, isTauri } from "@/api";
-import { listen } from "@tauri-apps/api/event";
 import { addTask, lastTask, useTasks } from "@/tasks/store";
 import { sectionKey, splitStatus, type TaskStatus } from "@/tasks/tick";
 import { STATUSES, STATUS_META } from "@/tasks/status";
@@ -811,7 +810,11 @@ export function CommandBar(p: Props) {
   siteSettingsOpenRef.current = siteSettingsOpen;
   useEffect(() => {
     if (!isTauri) return;
-    const closed = listen("relay-site-settings-closed", () => { siteSettingsClosed.current = Date.now(); setSiteSettingsOpen(false); });
+    const closed = api.browser.layer.onClosed((surface) => {
+      if (surface !== "site-settings") return;
+      siteSettingsClosed.current = Date.now();
+      setSiteSettingsOpen(false);
+    });
     return () => void closed.then(fn => fn());
   }, []);
   // A different page in front has its own settings: the card is gone with the layer's focus, and the icon rests.
