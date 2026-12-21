@@ -983,10 +983,12 @@ html.menu-layer #root {
   box-shadow: inset 0 0 0 1px var(--border);
 }
 /* Pill tabs on glass (PillTabs in a card or menu): the window's solid track and raised pill would sit on the
-   frost like stickers, so the track becomes a faint foreground tint the blur shows through, and the selected
-   pill is the hover pill's own fill and hairline ring, a step stronger than the track. */
+   frost like stickers. The track is sunk into the glass instead, an inset well: the etched divider's groove
+   (--menu-groove, darker than the frost) as its fill, inside the glass's own hairline rim (--menu-rim). The
+   selected pill is the hover pill's fill and hairline ring, raised out of that well. */
 .menu-glass [data-slot="tabs-list"][data-variant="default"] {
-  background-color: var(--tint-hover);
+  background-color: var(--menu-groove);
+  box-shadow: inset 0 0 0 1px var(--menu-rim);
 }
 .menu-glass [data-pill-tab] {
   background-color: color-mix(in srgb, var(--foreground) 12%, transparent);
