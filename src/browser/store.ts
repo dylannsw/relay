@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
 import { toUrl } from "./address";
+import { sendTracking } from "./tracking";
 import { SESSION_KEY, decodeSession, encodeSession, validSessionUrl } from "./session";
 import { toast } from "sonner";
 
@@ -366,10 +367,10 @@ export const useSleepTimes = () =>
     () => sleepTimes,
   );
 
-export function decide(request: number, allow: boolean) {
+export function decide(request: number, allow: boolean, remember = true) {
   if (request !== state.prompt?.request) return;
   set({ prompt: undefined });
-  void api.browser.decide(request, allow).catch(fail);
+  void api.browser.decide(request, allow, remember).catch(fail);
 }
 
 export function activateRestored() {
@@ -439,6 +440,7 @@ function start() {
     if (save) void import("./bookmark").then((m) => m.saveImage(save));
   })];
   sendSleepTimes();
+  sendTracking();
   const restoreRequest = selection;
   void ordered(async () => {
     await Promise.all(registrations);

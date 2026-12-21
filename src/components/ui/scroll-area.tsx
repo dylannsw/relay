@@ -1,16 +1,17 @@
 "use client"
 
-// A scroll area whose bar floats over its edge instead of taking width (after Kubai's "999 Design
-// Tips 032"). Scrolling stays the browser's own (wheel, keys, touch, anchoring, find); only its bar is
-// hidden, and a thin one is drawn on top:
+// A scroll area whose bars float over its edges instead of taking room (after Kubai's "999 Design
+// Tips 032"). Scrolling stays the browser's own (wheel, keys, touch, anchoring, find); only its bars
+// are hidden, and thin ones are drawn on top, down the right edge and, for sideways scrolling, along
+// the bottom:
 // - 4px thumb, 3px from the edge and the ends, foreground at 40%. Pointing within 16px of the edge
 //   widens it to 8px at 50% over an 8px track at 6%; dragging it, 60%. Clicks elsewhere in that strip
 //   go through to the content.
 // - Its length is the share in view, at least 32px and at most 40% of the track, so content barely
-//   taller than the view doesn't draw a heavy block.
+//   longer than the view doesn't draw a heavy block.
 // - It follows the system: where the browser draws classic bars (most of Windows) it stays shown;
 //   where it draws overlay ones it shows while scrolling, pointed at or dragged, and fades 800ms after.
-// - High contrast gets the native bar back; reduced motion drops the fades.
+// - High contrast gets the native bars back; reduced motion drops the fades.
 
 import * as React from "react"
 import { cn } from "@/lib/utils"
@@ -20,8 +21,10 @@ const INSET = 3
 const MIN_THUMB = 32
 const MAX_SHARE = 0.4
 const LINGER_MS = 800
+/** Where both bars show, each ends this far from the corner, clear of the other's widened track. */
+const CORNER = INSET + 8 + 2
 
-/** Whether the browser draws classic bars (which take width) rather than overlay ones. */
+/** Whether the browser draws classic bars (which take room) rather than overlay ones. */
 let classic = true
 const modeListeners = new Set<() => void>()
 function measure() {
@@ -54,7 +57,7 @@ const useClassicBars = () => React.useSyncExternalStore(subscribeMode, () => cla
 /** The thumb's distance from the edge: 3px, or 6px in a menu (see `menu`). */
 const MENU_EDGE = 6
 
-/** Hides the platform's bar on an element that scrolls by itself (with `ScrollBar` drawn over it). */
+/** Hides the platform's bars on an element that scrolls by itself (with `ScrollBar`s drawn over it). */
 export const NATIVE_BAR_HIDDEN = "no-scrollbar forced-colors:[scrollbar-width:auto]"
 
 /**
@@ -69,6 +72,7 @@ function ScrollArea({
   hideScrollbar,
   menu,
   clearEdge,
+  scrollX,
   onViewportScroll,
   ref,
   ...props
@@ -86,11 +90,14 @@ function ScrollArea({
   menu?: boolean
   /** While it scrolls, keeps the content 12px clear of the edge, past the track (buttons at the edge). */
   clearEdge?: boolean
+  /** Also scrolls sideways (wide content), with a bar along the bottom. */
+  scrollX?: boolean
   /** The scrolling element's own scroll event. */
   onViewportScroll?: React.UIEventHandler<HTMLDivElement>
 }) {
   const viewport = React.useRef<HTMLDivElement>(null)
   const [overflowing, setOverflowing] = React.useState(false)
+  const [overflowingX, setOverflowingX] = React.useState(false)
   const setViewport = React.useCallback((el: HTMLDivElement | null) => {
     viewport.current = el
     if (typeof viewportRef === "function") viewportRef(el)
@@ -111,7 +118,8 @@ function ScrollArea({
         data-slot="scroll-area-viewport"
         className={cn(
           NATIVE_BAR_HIDDEN,
-          "min-h-0 w-full flex-auto overflow-x-hidden overflow-y-auto rounded-[inherit] outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          "min-h-0 w-full flex-auto overflow-y-auto rounded-[inherit] outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          scrollX ? "overflow-x-auto" : "overflow-x-hidden",
           viewportClassName,
           menu && overflowing && "pr-4",
           clearEdge && overflowing && "pr-3",
@@ -119,25 +127,64 @@ function ScrollArea({
       >
         {children}
       </div>
-      {!hideScrollbar && <ScrollBar viewport={viewport} edge={menu ? MENU_EDGE : INSET} onOverflow={setOverflowing} />}
+      {!hideScrollbar && (
+        <ScrollBar viewport={viewport} edge={menu ? MENU_EDGE : INSET} corner={overflowingX} onOverflow={setOverflowing} />
+      )}
+      {!hideScrollbar && scrollX && (
+        <ScrollBar viewport={viewport} orientation="horizontal" corner={overflowing} onOverflow={setOverflowingX} />
+      )}
     </div>
   )
 }
 
+/** The measurements and directions one bar works in. */
+const AXES = {
+  vertical: {
+    view: (el: HTMLElement) => el.clientHeight,
+    size: (el: HTMLElement) => el.scrollHeight,
+    get: (el: HTMLElement) => el.scrollTop,
+    set: (el: HTMLElement, v: number) => { el.scrollTop = v },
+    by: (el: HTMLElement, v: number) => el.scrollBy({ top: v, behavior: "smooth" }),
+    pointer: (e: { clientY: number }) => e.clientY,
+    start: (r: DOMRect) => r.top,
+    near: (e: { clientX: number }, r: DOMRect) => e.clientX >= r.right - HIT,
+    translate: (v: number) => `translateY(${v}px)`,
+  },
+  horizontal: {
+    view: (el: HTMLElement) => el.clientWidth,
+    size: (el: HTMLElement) => el.scrollWidth,
+    get: (el: HTMLElement) => el.scrollLeft,
+    set: (el: HTMLElement, v: number) => { el.scrollLeft = v },
+    by: (el: HTMLElement, v: number) => el.scrollBy({ left: v, behavior: "smooth" }),
+    pointer: (e: { clientX: number }) => e.clientX,
+    start: (r: DOMRect) => r.left,
+    near: (e: { clientY: number }, r: DOMRect) => e.clientY >= r.bottom - HIT,
+    translate: (v: number) => `translateX(${v}px)`,
+  },
+} as const
+
 /**
- * The bar alone, for an element that scrolls by itself (Radix Select's viewport): put it in a
- * positioned box the scrolling element fills, and give that element NATIVE_BAR_HIDDEN.
+ * One bar alone, for an element that scrolls by itself (Radix Select's viewport, a code block): put
+ * it in a positioned box the scrolling element fills, and give that element NATIVE_BAR_HIDDEN.
  */
 function ScrollBar({
   viewport,
+  orientation = "vertical",
   edge = INSET,
+  corner = false,
   onOverflow,
 }: {
   viewport: React.RefObject<HTMLElement | null>
+  orientation?: "vertical" | "horizontal"
   /** The thumb's distance from the edge. */
   edge?: number
+  /** The other bar shows too: this one ends short of the corner they share. */
+  corner?: boolean
   onOverflow?: (overflowing: boolean) => void
 }) {
+  const axis = AXES[orientation]
+  const vertical = orientation === "vertical"
+  const end = corner ? CORNER : INSET
   const always = useClassicBars()
   const bar = React.useRef<HTMLDivElement>(null)
   const thumb = React.useRef<HTMLDivElement>(null)
@@ -154,15 +201,16 @@ function ScrollBar({
     let frame = 0
     const place = () => {
       frame = 0
-      const track = el.clientHeight - INSET * 2
-      const range = el.scrollHeight - el.clientHeight
+      const view = axis.view(el)
+      const track = view - INSET - end
+      const range = axis.size(el) - view
       setOverflows(range > 1)
       if (range <= 1 || !thumb.current) return
-      const length = Math.min(Math.max((el.clientHeight / el.scrollHeight) * track, MIN_THUMB), Math.max(track * MAX_SHARE, MIN_THUMB))
+      const length = Math.min(Math.max((view / axis.size(el)) * track, MIN_THUMB), Math.max(track * MAX_SHARE, MIN_THUMB))
       const travel = track - length
       geometry.current = { length, travel, range }
-      thumb.current.style.height = `${length}px`
-      thumb.current.style.transform = `translateY(${(el.scrollTop / range) * travel}px)`
+      thumb.current.style[vertical ? "height" : "width"] = `${length}px`
+      thumb.current.style.transform = axis.translate((axis.get(el) / range) * travel)
     }
     const schedule = () => { if (!frame) frame = requestAnimationFrame(place) }
     place()
@@ -180,7 +228,7 @@ function ScrollBar({
       mo.disconnect()
       el.removeEventListener("scroll", schedule)
     }
-  }, [viewport, overflows])
+  }, [viewport, overflows, axis, vertical, end])
 
   React.useEffect(() => { onOverflow?.(overflows) }, [overflows, onOverflow])
 
@@ -189,14 +237,19 @@ function ScrollBar({
     const el = viewport.current
     if (!el || always) return
     let timer = 0
+    let last = axis.get(el)
     const show = () => {
+      // Only this bar's own direction (a sideways scroll doesn't wake the vertical bar).
+      const now = axis.get(el)
+      if (now === last) return
+      last = now
       setActive(true)
       clearTimeout(timer)
       timer = window.setTimeout(() => setActive(false), LINGER_MS)
     }
     el.addEventListener("scroll", show, { passive: true })
     return () => { clearTimeout(timer); el.removeEventListener("scroll", show) }
-  }, [viewport, always])
+  }, [viewport, always, axis])
 
   // Pointing within the strip along the edge widens the bar. Watched from the box it sits in, so the
   // strip itself lets clicks through to the content under it: only the thumb (and the track while
@@ -206,13 +259,13 @@ function ScrollBar({
     if (!host) return
     const move = (e: PointerEvent) => {
       if (e.pointerType === "touch") return
-      setHover(e.clientX >= host.getBoundingClientRect().right - HIT)
+      setHover(axis.near(e, host.getBoundingClientRect()))
     }
     const leave = () => setHover(false)
     host.addEventListener("pointermove", move)
     host.addEventListener("pointerleave", leave)
     return () => { host.removeEventListener("pointermove", move); host.removeEventListener("pointerleave", leave) }
-  }, [overflows])
+  }, [overflows, axis])
 
   const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = viewport.current
@@ -221,22 +274,22 @@ function ScrollBar({
     e.stopPropagation()
     const target = e.currentTarget
     target.setPointerCapture(e.pointerId)
-    const startY = e.clientY
-    const startTop = el.scrollTop
+    const from = axis.pointer(e)
+    const start = axis.get(el)
     const { travel, range } = geometry.current
     setDragging(true)
     const move = (ev: PointerEvent) => {
-      if (travel > 0) el.scrollTop = startTop + ((ev.clientY - startY) / travel) * range
+      if (travel > 0) axis.set(el, start + ((axis.pointer(ev) - from) / travel) * range)
     }
-    const end = () => {
+    const stop = () => {
       setDragging(false)
       target.removeEventListener("pointermove", move)
-      target.removeEventListener("pointerup", end)
-      target.removeEventListener("pointercancel", end)
+      target.removeEventListener("pointerup", stop)
+      target.removeEventListener("pointercancel", stop)
     }
     target.addEventListener("pointermove", move)
-    target.addEventListener("pointerup", end)
-    target.addEventListener("pointercancel", end)
+    target.addEventListener("pointerup", stop)
+    target.addEventListener("pointercancel", stop)
   }
 
   // A click on the track pages by 90% of the view towards it.
@@ -244,24 +297,27 @@ function ScrollBar({
     const el = viewport.current
     if (!el || !thumb.current || e.button !== 0) return
     e.preventDefault()
-    const above = e.clientY < thumb.current.getBoundingClientRect().top
-    el.scrollBy({ top: (above ? -0.9 : 0.9) * el.clientHeight, behavior: "smooth" })
+    const before = axis.pointer(e) < axis.start(thumb.current.getBoundingClientRect())
+    axis.by(el, (before ? -0.9 : 0.9) * axis.view(el))
   }
 
   if (!overflows) return null
   const wide = hover || dragging
   const shown = always || active || wide
+  const thick = wide ? 8 : 4
   return (
     <div
       ref={bar}
       aria-hidden
       data-slot="scroll-area-scrollbar"
+      data-orientation={orientation}
       className={cn(
-        "pointer-events-none absolute top-0 right-0 bottom-0 z-10 touch-none select-none forced-colors:hidden",
+        "pointer-events-none absolute z-10 touch-none select-none forced-colors:hidden",
+        vertical ? "top-0 right-0 bottom-0" : "right-0 bottom-0 left-0",
         "transition-opacity motion-reduce:transition-none",
         shown ? "opacity-100 duration-150" : "opacity-0 duration-200",
       )}
-      style={{ width: HIT }}
+      style={vertical ? { width: HIT } : { height: HIT }}
     >
       {/* Track: only while pointed at or dragged. */}
       <div
@@ -270,17 +326,21 @@ function ScrollBar({
           "absolute rounded-full bg-foreground/6 transition-opacity duration-150 motion-reduce:transition-none",
           wide ? "pointer-events-auto opacity-100" : "opacity-0",
         )}
-        style={{ top: INSET, bottom: INSET, right: edge, width: 8 }}
+        style={vertical
+          ? { top: INSET, bottom: end, right: edge, width: 8 }
+          : { left: INSET, right: end, bottom: edge, height: 8 }}
       />
       <div
         ref={thumb}
         data-slot="scroll-area-thumb"
         onPointerDown={startDrag}
         className={cn(
-          "pointer-events-auto absolute rounded-full transition-[width,background-color] duration-150 ease-(--ease-out-soft) motion-reduce:transition-none",
+          "pointer-events-auto absolute rounded-full transition-[width,height,background-color] duration-150 ease-(--ease-out-soft) motion-reduce:transition-none",
           dragging ? "bg-foreground/60" : hover ? "bg-foreground/50" : always ? "bg-foreground/40" : "bg-foreground/30",
         )}
-        style={{ top: INSET, right: edge, width: wide ? 8 : 4 }}
+        style={vertical
+          ? { top: INSET, right: edge, width: thick }
+          : { left: INSET, bottom: edge, height: thick }}
       />
     </div>
   )

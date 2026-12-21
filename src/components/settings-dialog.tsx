@@ -118,6 +118,7 @@ import { clearBrowserSession } from "@/browser/session";
 import { setTitleOnly, useTitleOnly } from "@/browser/bar";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
+import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
 import { relativeTime } from "@/format";
 import {
@@ -1234,6 +1235,7 @@ function BrowserTab() {
   const times = useSleepTimes();
   const tint = useTintMode();
   const titleOnly = useTitleOnly();
+  const tracking = useTrackingLevel();
   const [clearing, setClearing] = useState(false);
   const clear = async (permissionsOnly: boolean) => {
     setClearing(true);
@@ -1274,10 +1276,18 @@ function BrowserTab() {
       <SettingRow title="Unload tabs after" description="Unloading keeps only the address. History and unsaved work can be lost. Pin important tabs to keep them loaded.">
         <MinutesSelect label="Unload tabs after" value={times.unload} options={UNLOAD_OPTIONS} onChange={(unload) => setSleepTimes({ unload })} />
       </SettingRow>
+      <SettingRow title="Tracking prevention" description={`${TRACKING_LEVELS[tracking].detail} Applies to every site.`}>
+        <Select value={tracking} onValueChange={(v) => setTrackingLevel(v as TrackingLevel)}>
+          <SelectTrigger aria-label="Tracking prevention"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {(Object.keys(TRACKING_LEVELS) as TrackingLevel[]).map((id) => <SelectItem key={id} value={id}>{TRACKING_LEVELS[id].label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </SettingRow>
       {[true, false].map(permissionsOnly => {
         const title = permissionsOnly ? "Reset site permissions" : "Clear browsing data";
         const description = permissionsOnly
-          ? "New site permissions are granted once. Reset previously stored permissions and site settings."
+          ? "Sites ask again for camera, microphone, location, notifications, the clipboard, several downloads and autoplay. Reset what you've allowed or blocked."
           : "Remove browser cookies, history, cache, saved passwords, autofill, site settings and toolbar colours. This signs you out of websites.";
         return <SettingRow key={title} title={title} description={description}>
           <AlertDialog>

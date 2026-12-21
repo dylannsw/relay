@@ -133,9 +133,20 @@ fn main() {
             browser::browser_unload,
             browser::browser_unload_shortcut,
             browser::browser_menu_choose,
+            browser::browser_menu_dismiss,
             browser::browser_sidebar_menu,
             browser::browser_toast,
+            browser::browser_fly,
             menu_layer::browser_toast_frames,
+            menu_layer::browser_prompt_show,
+            menu_layer::browser_site_settings_show,
+            menu_layer::browser_popover_frame,
+            browser::browser_site_info,
+            browser::browser_site_certificate,
+            browser::browser_set_site_permission,
+            browser::browser_reset_site_permissions,
+            browser::browser_clear_site_cookies,
+            browser::browser_set_tracking_prevention,
             browser::browser_cover,
             browser::browser_menu_reveal,
             browser::browser_menu_frost,
@@ -144,6 +155,7 @@ fn main() {
             menu_layer::browser_hover_card_frame,
             menu_layer::browser_hover_card_event,
             browser::browser_top_color,
+            browser::browser_slide_frame,
             browser::browser_watch_scroll,
             taskbar::set_taskbar_icon,
             dictation::dictation_start,
@@ -279,6 +291,7 @@ fn main() {
             agent::agent_import,
             agent::git::agent_git_diff,
             agent::git::agent_read_file,
+            agent::git::agent_open_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Relay")
@@ -286,7 +299,6 @@ fn main() {
             // Claude processes don't outlive Relay.
             if let tauri::RunEvent::Exit = event {
                 if let Some(agent) = app.try_state::<Arc<agent::Agent>>() {
-            agent::git::agent_open_folder,
                     agent.shutdown();
                 }
             }

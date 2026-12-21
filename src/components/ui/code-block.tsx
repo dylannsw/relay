@@ -3,17 +3,18 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
+import { NATIVE_BAR_HIDDEN, ScrollBar } from "@/components/ui/scroll-area"
 
 import { Button } from "@/components/ui/button"
 import { IconCheck, IconCopy } from "@tabler/icons-react"
 
 const codeBlockVariants = cva(
-  "group/code-block relative flex w-full min-w-0 flex-col overflow-hidden rounded-lg text-sm has-[>[data-slot=code-block-content]:focus-visible]:ring-3 has-[>[data-slot=code-block-content]:focus-visible]:ring-ring/50 data-[size=sm]:text-xs",
+  "group/code-block relative flex w-full min-w-0 flex-col overflow-hidden rounded-lg text-sm has-[[data-slot=code-block-content]:focus-visible]:ring-3 has-[[data-slot=code-block-content]:focus-visible]:ring-ring/50 data-[size=sm]:text-xs",
   {
     variants: {
       variant: {
         default:
-          "border border-input text-foreground has-[>[data-slot=code-block-content]:focus-visible]:border-ring dark:bg-input/30",
+          "border border-input text-foreground has-[[data-slot=code-block-content]:focus-visible]:border-ring dark:bg-input/30",
         destructive:
           "border border-destructive/30 text-destructive dark:border-destructive/40",
       },
@@ -143,14 +144,27 @@ function CodeBlockContent({
   wrap = false,
   lineNumbers = false,
   startLine = 1,
+  ref,
   ...props
 }: React.ComponentProps<"pre"> & {
   wrap?: boolean
   lineNumbers?: boolean
   startLine?: number
 }) {
+  // The pre scrolls (and takes focus) itself; Relay's floating bars are drawn over it, down the
+  // right and along the bottom, instead of native ones taking room.
+  const scroller = React.useRef<HTMLPreElement>(null)
+  const setRef = React.useCallback((el: HTMLPreElement | null) => {
+    scroller.current = el
+    if (typeof ref === "function") ref(el)
+    else if (ref) ref.current = el
+  }, [ref])
+  const [overflowsX, setOverflowsX] = React.useState(false)
+  const [overflowsY, setOverflowsY] = React.useState(false)
   return (
+    <div data-slot="code-block-scroll" className="relative flex min-h-0 min-w-0 flex-col">
     <pre
+      ref={setRef}
       data-slot="code-block-content"
       data-wrap={wrap || undefined}
       data-numbered={lineNumbers || undefined}
@@ -158,7 +172,8 @@ function CodeBlockContent({
       tabIndex={0}
       style={{ counterReset: `line ${startLine - 1}`, ...style }}
       className={cn(
-        "min-h-0 min-w-0 scroll-fade-x scrollbar-thin overflow-auto px-3 py-3 text-start font-mono leading-relaxed outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-data-[slot=code-block-header]/code-block:pt-2 group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2.5 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-header]/code-block:pt-1.5 data-wrap:scroll-fade-y data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
+        NATIVE_BAR_HIDDEN,
+        "min-h-0 min-w-0 scroll-fade-x overflow-auto px-3 py-3 text-start font-mono leading-relaxed outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-data-[slot=code-block-header]/code-block:pt-2 group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2.5 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-header]/code-block:pt-1.5 data-wrap:scroll-fade-y data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
         className
       )}
       {...props}
@@ -177,6 +192,9 @@ function CodeBlockContent({
           : children}
       </code>
     </pre>
+    <ScrollBar viewport={scroller} corner={overflowsX} onOverflow={setOverflowsY} />
+    <ScrollBar viewport={scroller} orientation="horizontal" corner={overflowsY} onOverflow={setOverflowsX} />
+    </div>
   )
 }
 

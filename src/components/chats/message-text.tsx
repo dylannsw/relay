@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { api } from "@/api";
 import type { TgEntity } from "@/telegram/types";
@@ -97,7 +98,12 @@ export function MessageText({ text, entities }: { text: string; entities: TgEnti
       else if (e.kind === "underline") node = <u key={k}>{node}</u>;
       else if (e.kind === "strike") node = <s key={k}>{node}</s>;
       else if (e.kind === "code") node = <code key={k} className="rounded bg-current/10 px-1 py-px font-mono text-[0.9em]">{node}</code>;
-      else if (e.kind === "pre") node = <code key={k} className="my-1 block overflow-x-auto rounded-md bg-current/10 px-2 py-1.5 font-mono text-[0.85em] whitespace-pre">{node}</code>;
+      else if (e.kind === "pre") node = (
+        // Wide code scrolls sideways under a floating bar, not a native one taking height.
+        <ScrollArea key={k} scrollX className="my-1 rounded-md bg-current/10">
+          <code className="block w-max min-w-full px-2 py-1.5 font-mono text-[0.85em] whitespace-pre">{node}</code>
+        </ScrollArea>
+      );
       else if (e.kind === "spoiler") node = <Spoiler key={k}>{node}</Spoiler>;
       else if (e.kind === "quote") node = <span key={k} className="my-0.5 block border-l-2 border-current/40 pl-2">{node}</span>;
       else if (e.kind === "mention") node = <span key={k} className="font-medium text-mention">{node}</span>;

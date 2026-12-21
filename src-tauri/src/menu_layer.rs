@@ -41,6 +41,41 @@ pub struct Frame {
     /// How far its shadow reaches past the box (the layer shows that much round it), if it has one.
     #[serde(default)]
     pub reach: Option<Shadow>,
+    /// Shown without frost (a flying download icon, which is opaque and moves too fast for it).
+    #[serde(default)]
+    pub clear: bool,
+    /// How its frost comes or goes, if it animates in or out. The box above stays what the layer covers (the final
+    /// box), so the thing is never cut off as it grows.
+    #[serde(default)]
+    pub motion: Option<Motion>,
+}
+
+/// An entrance or exit of a frost, played by the compositor itself (so it keeps time with nothing the interface
+/// has to send frame by frame): from or to a scaled, moved and transparent frost, about a point in its box.
+/// Physical pixels, except `scale` and the origin (a fraction of the box).
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Motion {
+    /// An exit; otherwise an entrance.
+    pub out: bool,
+    pub scale: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub ms: u32,
+}
+
+impl Motion {
+    fn valid(self) -> bool {
+        [self.scale, self.dx, self.dy, self.origin_x, self.origin_y].iter().all(|v| v.is_finite())
+            && (0.1..=2.0).contains(&self.scale)
+            && self.dx.abs() <= 400.0
+            && self.dy.abs() <= 400.0
+            && (0.0..=1.0).contains(&self.origin_x)
+            && (0.0..=1.0).contains(&self.origin_y)
+            && (1..=1000).contains(&self.ms)
+    }
 }
 
 /// How far a menu's shadow reaches past its box on each side, in physical pixels. The layer shows that
@@ -101,6 +136,91 @@ pub async fn browser_hover_card_show(app: tauri::AppHandle, card: Option<HoverCa
     { let _ = (app, card); Ok(false) }
 }
 
+/// A page's permission request, shown as a small card in the layer over the live page (as other browsers
+/// show theirs) instead of a dialog that takes the page away. Positions are CSS pixels of Relay's window.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct PermissionCard {
+    request: u32,
+    origin: String,
+    description: String,
+    x: f32,
+    y: f32,
+}
+
+/// True once the layer has the card; false if the layer isn't up yet (the caller asks in Relay's window).
+#[tauri::command]
+pub async fn browser_prompt_show(app: tauri::AppHandle, card: PermissionCard) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        use tauri::Emitter;
+        let handle = app.clone();
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let shown = imp::is_ready() && handle.emit_to(LABEL, "relay-permission", &card).is_ok();
+            let _ = done.send(shown);
+        }).map_err(|e| crate::error::msg(e.to_string()))?;
+        return wait.await.map_err(|e| crate::error::msg(e.to_string()));
+    }
+    #[cfg(not(windows))]
+    { let _ = (app, card); Ok(false) }
+}
+
+/// The site-settings card the interface asks for in the layer, over the live page.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct SiteSettings {
+    /// The tab whose site the card is about; the site itself is read from the tab (browser/site.rs).
+    tab: u32,
+    /// Where the card's right edge and top go, in CSS pixels of Relay's window.
+    right: f32,
+    y: f32,
+}
+
+#[tauri::command]
+pub async fn browser_site_settings_show(app: tauri::AppHandle, card: SiteSettings) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        use tauri::Emitter;
+        let handle = app.clone();
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let shown = imp::is_ready() && !imp::is_open() && handle.emit_to(LABEL, "relay-site-settings", &card).is_ok();
+            let _ = done.send(shown);
+        }).map_err(|e| crate::error::msg(e.to_string()))?;
+        return wait.await.map_err(|e| crate::error::msg(e.to_string()));
+    }
+    #[cfg(not(windows))]
+    { let _ = (app, card); Ok(false) }
+}
+
+/// The card's box, from the layer's own page: it takes the layer (and the keyboard) while it's up, as a
+/// menu does, so a click away from it closes it by focus loss. None when it's gone.
+#[tauri::command]
+pub async fn browser_popover_frame(app: tauri::AppHandle, frame: Option<Frame>, shadow: Option<Shadow>) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use tauri::Emitter;
+        let handle = app.clone();
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            match frame {
+                Some(f) if [f.x, f.y, f.width, f.height, f.radius].iter().all(|v| v.is_finite()) && f.width > 0.0 && f.height > 0.0 => {
+                    if imp::is_open() { imp::frost(vec![f], shadow); } else { imp::reveal(vec![f], shadow); }
+                }
+                _ => {
+                    if imp::dismiss() {
+                        let _ = handle.emit_to("main", "relay-site-settings-closed", ());
+                    }
+                }
+            }
+            let _ = done.send(());
+        }).map_err(|e| crate::error::msg(e.to_string()))?;
+        wait.await.map_err(|e| crate::error::msg(e.to_string()))?;
+    }
+    #[cfg(not(windows))]
+    let _ = (app, frame, shadow);
+    Ok(())
+}
+
 /// A sidebar hover card is drawn in the same native layer, without taking focus or covering the page.
 #[tauri::command]
 pub async fn browser_hover_card_frame(app: tauri::AppHandle, frame: Option<Frame>) -> Result<()> {
@@ -156,7 +276,7 @@ mod imp {
     use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
     use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
     use windows::UI::Composition::Desktop::DesktopWindowTarget;
-    use windows::UI::Composition::{CompositionBrush, Compositor, ContainerVisual};
+    use windows::UI::Composition::{CompositionAnimation, CompositionBrush, Compositor, ContainerVisual, SpriteVisual};
     use windows_numerics::{Vector2, Vector3};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
@@ -172,7 +292,7 @@ mod imp {
         WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
-    use super::{Frame, LABEL};
+    use super::{Frame, Motion, LABEL};
     use crate::error::{msg, Result};
 
     /// The layer is being made, or is made.
@@ -226,6 +346,8 @@ mod imp {
         }
         TOASTS.with(|t| *t.borrow_mut() = frames);
         show_idle();
+        // An entrance or exit has been started; a redraw of these toasts (the hover card moving) mustn't start it again.
+        TOASTS.with(|t| t.borrow_mut().iter_mut().for_each(|f| f.motion = None));
     }
 
     /// Makes the layer, once, in the background.
@@ -258,6 +380,7 @@ mod imp {
             .map_err(|e| msg(e.to_string()))?
             // Every webview on Relay's own data must start with the same arguments.
             .additional_browser_args(crate::browser::WEBVIEW_ARGS)
+            .scroll_bar_style(crate::browser::SCROLL_BAR_STYLE)
             .build()
             .map_err(|e| msg(e.to_string()))?;
         let handle = app.clone();
@@ -367,6 +490,8 @@ mod imp {
 
     pub fn hover_available() -> bool { !OPEN.get() }
 
+    pub fn is_open() -> bool { OPEN.get() }
+
     /// Relay's window moved or changed size: the idle layer follows, ready for the next menu.
     pub fn sync() {
         if !OPEN.get() {
@@ -381,7 +506,7 @@ mod imp {
             let drawn = (|| -> windows::core::Result<()> {
                 let children = frost.root.Children()?;
                 children.RemoveAll()?;
-                for frame in frames {
+                for frame in frames.iter().filter(|f| !f.clear) {
                     let size = Vector2 { X: frame.width, Y: frame.height };
                     let shape = frost.compositor.CreateRoundedRectangleGeometry()?;
                     shape.SetSize(size)?;
@@ -390,6 +515,9 @@ mod imp {
                     sprite.SetBrush(&frost.brush)?;
                     sprite.SetSize(size)?;
                     sprite.SetOffset(Vector3 { X: frame.x, Y: frame.y, Z: 0.0 })?;
+                    if let Some(motion) = frame.motion.filter(|m| m.valid()) {
+                        animate(&frost.compositor, &sprite, frame, motion)?;
+                    }
                     sprite.SetClip(&frost.compositor.CreateGeometricClipWithGeometry(&shape)?)?;
                     children.InsertAtTop(&sprite)?;
                 }
@@ -399,6 +527,38 @@ mod imp {
                 eprintln!("menu layer: couldn't draw the frost: {e}");
             }
         });
+    }
+
+    /// Plays a frost's entrance or exit in the compositor. The sprite is set to where it ends up first, so it stays
+    /// there when the animation is over (an exit ends transparent); the animation then runs from the start.
+    fn animate(compositor: &Compositor, sprite: &SpriteVisual, frame: &Frame, motion: Motion) -> windows::core::Result<()> {
+        let rest = Vector3 { X: frame.x, Y: frame.y, Z: 0.0 };
+        let moved = Vector3 { X: frame.x + motion.dx, Y: frame.y + motion.dy, Z: 0.0 };
+        let (full, small) = (Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, Vector3 { X: motion.scale, Y: motion.scale, Z: 1.0 });
+        let (from, to) = if motion.out { ((rest, full, 1.0), (moved, small, 0.0)) } else { ((moved, small, 0.0), (rest, full, 1.0)) };
+        sprite.SetCenterPoint(Vector3 { X: motion.origin_x * frame.width, Y: motion.origin_y * frame.height, Z: 0.0 })?;
+        sprite.SetOffset(to.0)?;
+        sprite.SetScale(to.1)?;
+        sprite.SetOpacity(to.2)?;
+        // CSS `ease`, as the cards and menus use on their own side.
+        let ease = compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.25, Y: 0.1 }, Vector2 { X: 0.25, Y: 1.0 })?;
+        let duration = windows::Foundation::TimeSpan { Duration: i64::from(motion.ms) * 10_000 };
+        let offset = compositor.CreateVector3KeyFrameAnimation()?;
+        offset.InsertKeyFrame(0.0, from.0)?;
+        offset.InsertKeyFrameWithEasingFunction(1.0, to.0, &ease)?;
+        offset.SetDuration(duration)?;
+        let scale = compositor.CreateVector3KeyFrameAnimation()?;
+        scale.InsertKeyFrame(0.0, from.1)?;
+        scale.InsertKeyFrameWithEasingFunction(1.0, to.1, &ease)?;
+        scale.SetDuration(duration)?;
+        let opacity = compositor.CreateScalarKeyFrameAnimation()?;
+        opacity.InsertKeyFrame(0.0, from.2)?;
+        opacity.InsertKeyFrameWithEasingFunction(1.0, to.2, &ease)?;
+        opacity.SetDuration(duration)?;
+        sprite.StartAnimation(&"Offset".into(), &offset.cast::<CompositionAnimation>()?)?;
+        sprite.StartAnimation(&"Scale".into(), &scale.cast::<CompositionAnimation>()?)?;
+        sprite.StartAnimation(&"Opacity".into(), &opacity.cast::<CompositionAnimation>()?)?;
+        Ok(())
     }
 
     /// Use the same geometry for frost and input. Decorative pixels outside the

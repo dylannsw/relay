@@ -782,7 +782,8 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
         </div>
       </SidebarContent>
 
-      <SidebarFooter className="p-0">
+      <SidebarFooter className="shrink-0 p-0">
+        <DownloadCard />
         {/* Extend the divider through the sidebar's 8px outer padding. */}
         <div aria-hidden className="menu-divider -mx-2 shrink-0" />
         {view.kind === "code" && (
@@ -792,7 +793,6 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
             </SidebarMenuItem>
           </SidebarMenu>
         )}
-        <DownloadCard />
         <FooterButtons onOpenSettings={onOpenSettings} />
       </SidebarFooter>
     </Sidebar>

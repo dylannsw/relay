@@ -5,9 +5,7 @@ import { animate } from "motion/react";
  * The Library: a panel that slides over the sidebar, as Zen's does. Its History section lists what the
  * browser has visited (src-tauri/src/history.rs).
  *
- * How far it has opened is `--library` on the root, 0 to 1, written on every frame of a spring (the one
- * Zen drives its panel with). The panel, the page translation and the sidebar's fade all
- * read that one variable from CSS (styles.css), so nothing re-renders while it moves.
+ * The panel, frame and sidebar share one CSS progress value, without React renders per frame.
  */
 
 export type LibraryTab = "history" | "downloads";
@@ -31,7 +29,23 @@ const set = (patch: Partial<State>) => {
 
 let progress = 0;
 let running: { stop: () => void } | null = null;
-// Translations do not trigger ResizeObserver. Let the native page track the same spring.
+// The page's still (browser-page.tsx). Reversing a slide keeps the same one until a slide ends.
+type SlideFrame = { prepare: () => Promise<boolean>; release: () => void };
+let frame: SlideFrame | undefined;
+let preparing: Promise<boolean> | undefined;
+let generation = 0;
+export function registerSlideFrame(next: SlideFrame) {
+  frame = next;
+  return () => {
+    if (frame === next) {
+      frame = undefined;
+      preparing = undefined;
+      next.release();
+    }
+  };
+}
+
+// Translations do not trigger ResizeObserver. Position the native host at the endpoints.
 const motionListeners = new Set<(progress: number) => void>();
 export function onLibraryMotion(listener: (progress: number) => void) {
   motionListeners.add(listener);
@@ -44,25 +58,35 @@ const write = (value: number) => {
   motionListeners.forEach((listener) => listener(value));
 };
 
-/** Zen's own spring for the Library (ZenLibrary.mjs, animateProgress). */
-const SPRING = { type: "spring", stiffness: 720, damping: 47, mass: 1.2 } as const;
-
-function slide(to: 0 | 1) {
+async function slide(to: 0 | 1) {
+  const request = ++generation;
   running?.stop();
   running = null;
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const finish = () => {
+    if (generation !== request) return;
     write(to);
+    running = null;
+    preparing = undefined;
+    frame?.release();
     if (to === 0) set({ shown: false });
+  };
+  const animateSlide = progress !== to && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (animateSlide && frame) {
+    // With the page's still in place, the page waits beneath Relay; without one it slides itself.
+    preparing ??= frame.prepare().catch(() => false);
+    await preparing;
+    if (generation !== request) return;
+  }
+  if (!animateSlide) {
+    finish();
     return;
   }
   running = animate(progress, to, {
-    ...SPRING,
+    type: "tween",
+    duration: 0.18,
+    ease: [0.2, 0, 0.2, 1],
     onUpdate: write,
-    onComplete: () => {
-      write(to);
-      running = null;
-      if (to === 0) set({ shown: false });
-    },
+    onComplete: finish,
   });
 }
 
@@ -77,7 +101,7 @@ export function setLibrary(open: boolean, tab?: LibraryTab) {
     return;
   }
   set({ open, ...(open && { shown: true }), ...(tab && { tab }) });
-  slide(open ? 1 : 0);
+  void slide(open ? 1 : 0);
 }
 
 /** The list should load again: history changed under it. */

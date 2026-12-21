@@ -3,6 +3,7 @@ import { Command as CommandPrimitive } from "cmdk";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import {
+  IconAdjustmentsHorizontal,
   IconArrowDown,
   IconArrowLeft,
   IconArrowRight,
@@ -47,7 +48,8 @@ import type { Filter } from "@/components/mail-list";
 import { FOLDERS } from "@/folders";
 import { listDate, senderName } from "@/format";
 import { matchShortcut, type ShortcutId } from "@/shortcuts";
-import { api, errorText } from "@/api";
+import { api, errorText, isTauri } from "@/api";
+import { listen } from "@tauri-apps/api/event";
 import { addTask, lastTask, useTasks } from "@/tasks/store";
 import { sectionKey, splitStatus, type TaskStatus } from "@/tasks/tick";
 import { STATUSES, STATUS_META } from "@/tasks/status";
@@ -68,6 +70,7 @@ import type { TgChat } from "@/telegram/types";
 import type { Account, HistorySuggestion, MessageSummary } from "@/types";
 import { localPng } from "@/browser/favicon";
 import { siteLabel } from "@/browser/address";
+import { cardAnchor } from "@/browser/card-anchor";
 
 export type CommandBarMode = "search" | "task";
 
@@ -798,6 +801,22 @@ export function CommandBar(p: Props) {
     </CommandGroup>
   );
 
+  // The site settings card (browser/site-settings.tsx) is open: its icon stays shown. The card closes by
+  // itself when this window is pressed (the layer loses focus first), so a press on the icon while it's open
+  // is told by when the press began and when the card closed: that press only closes it.
+  const [siteSettingsOpen, setSiteSettingsOpen] = useState(false);
+  const siteSettingsClosed = useRef(0);
+  const siteSettingsPress = useRef({ at: 0, wasOpen: false });
+  const siteSettingsOpenRef = useRef(false);
+  siteSettingsOpenRef.current = siteSettingsOpen;
+  useEffect(() => {
+    if (!isTauri) return;
+    const closed = listen("relay-site-settings-closed", () => { siteSettingsClosed.current = Date.now(); setSiteSettingsOpen(false); });
+    return () => void closed.then(fn => fn());
+  }, []);
+  // A different page in front has its own settings: the card is gone with the layer's focus, and the icon rests.
+  const pageId = page?.id;
+  useEffect(() => setSiteSettingsOpen(false), [pageId]);
   const switching = useBrowserSelect(s => s.switching);
   const titleOnly = useTitleOnly();
   const docked = page && (switching ? pageLabel("", "") : pageLabel(page.url, page.title));
@@ -806,7 +825,7 @@ export function CommandBar(p: Props) {
     <>
       {/* The trigger, centred in the window strip: the page in front ("site / title", as Zen docks it),
           or the applied search when there is one. */}
-      <div className="group/bar relative w-full">
+      <div data-address-bar="" className="group/bar relative w-full">
         <button
           type="button"
           onClick={() => p.onOpenChange(true)}
@@ -843,13 +862,34 @@ export function CommandBar(p: Props) {
           )}
         </button>
         {docked && !switching && page && <LoadingGlow loading={page.loading} />}
-        {docked && !switching && page?.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
-          // The page's zoom, where the search shows its shortcut: off 100% only, and a click resets it.
-          <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2">
-            <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset")}
-              className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
-              {Math.round(page.zoom * 100)}%
-            </button>
+        {docked && !switching && page && (
+          // Where the search shows its shortcut, on hover: the page's zoom (off 100% only; a click resets it)
+          // and the site's settings, its permissions.
+          <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2 items-center gap-1">
+            {page.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
+              <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset")}
+                className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
+                {Math.round(page.zoom * 100)}%
+              </button>
+            )}
+            {page.url.startsWith("https://") && (
+              <Button type="button" variant="ghost" size="icon-2xs" aria-label="Site settings" title="Site settings" data-strip-chip=""
+                aria-expanded={siteSettingsOpen}
+                onPointerDown={() => { siteSettingsPress.current = { at: Date.now(), wasOpen: siteSettingsOpenRef.current }; }}
+                onClick={(e) => {
+                  const press = siteSettingsPress.current;
+                  if (press.wasOpen || siteSettingsClosed.current >= press.at - 150) return;
+                  // The card hangs below the title bar, as far under it as the address bar sits above its bottom edge,
+                  // and ends where the address bar does.
+                  const at = cardAnchor(e.currentTarget);
+                  if (!at) return;
+                  void api.browser.showSiteSettings({ tab: page.id, ...at })
+                    .then(shown => setSiteSettingsOpen(shown)).catch(() => {});
+                }}
+                className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", siteSettingsOpen ? "bg-black/7 text-foreground opacity-100 dark:bg-white/10" : "opacity-0 group-hover/bar:opacity-100")}>
+                <IconAdjustmentsHorizontal />
+              </Button>
+            )}
           </span>
         )}
         {p.search && (

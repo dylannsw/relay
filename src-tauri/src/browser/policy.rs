@@ -1,5 +1,5 @@
 //! Native requests are denied unless the foreground document receives a matching
-//! one-time answer from the main UI. Never send a URL with a query or path to the prompt.
+//! answer from the main UI (Allow or Block, kept for the site: Relay's site settings show and change it). Never send a URL with a query or path to the prompt.
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -27,6 +27,7 @@ struct Request {
 impl Drop for Request {
     fn drop(&mut self) {
         let _ = self.app.emit_to("main", "browser-prompt-closed", self.id);
+        let _ = self.app.emit_to(crate::menu_layer::LABEL, "browser-prompt-closed", self.id);
         unsafe {
             let _ = self.deferral.Complete();
         }
@@ -53,18 +54,26 @@ pub(super) fn test_destination(path: Option<std::path::PathBuf>) {
     TEST_DESTINATION.with(|d| *d.borrow_mut() = path);
 }
 
-pub fn answer(id: u32, allow: bool) -> crate::error::Result<()> {
+/// `remember`: the answer was the person's own, so a permission's is kept for the site (a timeout or a
+/// tab change answers without remembering).
+pub fn answer(id: u32, allow: bool, remember: bool) -> crate::error::Result<()> {
     let Some(request) = PENDING.with(|p| p.borrow_mut().take_if(|r| r.id == id)) else { return Ok(()) };
-    if allow && imp::foreground(request.tab, request.generation, true) {
-        unsafe {
-            match &request.action {
-                Action::Permission(a) => a.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW),
-                Action::External(a) => a.SetCancel(false),
+    let allowed = allow && imp::foreground(request.tab, request.generation, true);
+    unsafe {
+        match &request.action {
+            Action::Permission(a) => {
+                if remember && allowed == allow {
+                    if let Ok(options) = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                        options.SetSavesInProfile(true).map_err(|e| crate::error::msg(e.to_string()))?;
+                    }
+                }
+                a.SetState(if allowed { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY })
             }
+            Action::External(a) if allowed => a.SetCancel(false),
+            Action::External(_) => Ok(()),
         }
-        .map_err(|e| crate::error::msg(e.to_string()))?;
     }
-    Ok(())
+    .map_err(|e| crate::error::msg(e.to_string()))
 }
 
 fn ask(app: &AppHandle, tab: u32, generation: u32, origin: String, description: String, action: Action, deferral: ICoreWebView2Deferral) {
@@ -76,13 +85,13 @@ fn ask(app: &AppHandle, tab: u32, generation: u32, origin: String, description: 
     }
     PENDING.with(|p| p.replace(Some(request)));
     if app.emit_to("main", "browser-prompt", (id, tab, origin, description)).is_err() {
-        let _ = answer(id, false);
+        let _ = answer(id, false, false);
         return;
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(45)).await;
-        let _ = imp::run(&handle, move |_| answer(id, false));
+        let _ = imp::run(&handle, move |_| answer(id, false, false));
     });
 }
 
@@ -122,6 +131,12 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
                 return a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
             };
             options.SetSavesInProfile(false)?;
+            // One the person already answered for this site (Relay's site settings) is left as it is.
+            let mut saved = COREWEBVIEW2_PERMISSION_STATE::default();
+            a.State(&mut saved)?;
+            if saved != COREWEBVIEW2_PERMISSION_STATE_DEFAULT {
+                return Ok(());
+            }
             a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
             let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
             a.PermissionKind(&mut kind)?;
@@ -131,6 +146,7 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
                 COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "access your location",
                 COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "send notifications",
                 COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "read your clipboard",
+                COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => "download more than one file",
                 COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => return a.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT),
                 _ => return Ok(()),
             };
@@ -197,7 +213,7 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
             let _ = a.SetHandled(true);
             if let Ok(operation) = a.DownloadOperation() {
                 super::downloads::track(&handle, operation.clone(), path);
-                imp::track_download(tab, operation);
+                imp::track_download(&handle, tab, operation, &w);
                 a.SetCancel(false)?;
             }
             Ok(())
@@ -211,6 +227,10 @@ pub unsafe fn wire(app: &AppHandle, tab: u32, generation: u32, webview: &ICoreWe
             if let Some(a) = a {
                 a.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)?;
                 if let Some(site) = origin(&read(|s| a.RequestUri(s))) {
+                    // The site card says why this site was stopped, for as long as the navigation's page is up.
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    let _ = a.ErrorStatus(&mut status);
+                    imp::set_blocked_certificate(tab, generation, site.clone(), super::site::certificate_problem(status).into());
                     let _ = handle.emit_to("main", "browser-certificate-error", (tab, site));
                 }
             }

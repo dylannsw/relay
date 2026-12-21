@@ -16,6 +16,8 @@
 
 #[cfg(windows)]
 mod policy;
+#[cfg(windows)]
+pub mod site;
 pub mod downloads;
 mod zoom;
 #[cfg(windows)]
@@ -32,10 +34,69 @@ pub async fn browser_clear(app: AppHandle, permissions_only: bool) -> Result<()>
     Err(crate::error::msg("Browser unavailable"))
 }
 
+// The site card (site.rs). Each takes the tab only: the site is the one the tab is showing now.
+
+/// What the card's first page shows for the tab's site.
 #[tauri::command]
-pub async fn browser_decide(app: AppHandle, request: u32, allow: bool) -> Result<()> {
+pub async fn browser_site_info(app: AppHandle, tab: u32) -> Result<SiteInfo> {
     #[cfg(windows)]
-    return imp::run_wait(&app, move |_| policy::answer(request, allow)).await;
+    return site::site_info(&app, tab).await;
+    #[cfg(not(windows))]
+    { let _ = (app, tab); Err(crate::error::msg("Browser unavailable")) }
+}
+
+/// The certificate behind the tab's connection, when Chromium reports it.
+#[tauri::command]
+pub async fn browser_site_certificate(app: AppHandle, tab: u32) -> Result<Option<Certificate>> {
+    #[cfg(windows)]
+    return site::site_certificate(&app, tab).await;
+    #[cfg(not(windows))]
+    { let _ = (app, tab); Err(crate::error::msg("Browser unavailable")) }
+}
+
+/// Sets one permission for the tab's site: `state` is "ask", "allow" or "block".
+#[tauri::command]
+pub async fn browser_set_site_permission(app: AppHandle, tab: u32, kind: String, state: String) -> Result<()> {
+    #[cfg(windows)]
+    return site::set_site_permission(&app, tab, kind, state).await;
+    #[cfg(not(windows))]
+    { let _ = (app, tab, kind, state); Err(crate::error::msg("Browser unavailable")) }
+}
+
+/// Puts every permission of the tab's site back to asking.
+#[tauri::command]
+pub async fn browser_reset_site_permissions(app: AppHandle, tab: u32) -> Result<()> {
+    #[cfg(windows)]
+    return site::reset_site_permissions(&app, tab).await;
+    #[cfg(not(windows))]
+    { let _ = (app, tab); Err(crate::error::msg("Browser unavailable")) }
+}
+
+/// Removes the cookies the tab's site is using.
+#[tauri::command]
+pub async fn browser_clear_site_cookies(app: AppHandle, tab: u32) -> Result<()> {
+    #[cfg(windows)]
+    return site::clear_site_cookies(&app, tab).await;
+    #[cfg(not(windows))]
+    { let _ = (app, tab); Err(crate::error::msg("Browser unavailable")) }
+}
+
+/// Settings > Browser: the tracking prevention level of every tab ("off", "basic", "balanced" or "strict").
+#[tauri::command]
+pub async fn browser_set_tracking_prevention(app: AppHandle, level: String) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let level = site::tracking_level(&level)?;
+        return imp::run_wait(&app, move |_| imp::set_tracking(level)).await;
+    }
+    #[cfg(not(windows))]
+    { let _ = (app, level); Err(crate::error::msg("Browser unavailable")) }
+}
+
+#[tauri::command]
+pub async fn browser_decide(app: AppHandle, request: u32, allow: bool, remember: Option<bool>) -> Result<()> {
+    #[cfg(windows)]
+    return imp::run_wait(&app, move |_| policy::answer(request, allow, remember.unwrap_or(true))).await;
     #[cfg(not(windows))]
     Err(crate::error::msg("Browser unavailable"))
 }
@@ -76,6 +137,33 @@ pub struct FaviconVariants {
     pub native: String,
     pub native_size: u32,
     pub original_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteInfo {
+    pub host: String,
+    /// "secure"; "blocked" when Relay stopped this site's certificate (then `problem` says why); "failed" when the
+    /// page didn't load at all, so there's no connection to vouch for.
+    pub connection: &'static str,
+    pub problem: Option<String>,
+    /// Saved answers only: ("camera", "allow" | "block").
+    pub permissions: Vec<(String, String)>,
+    /// Cookies the page's address would send, grouped: (domain, how many).
+    pub cookies: Vec<(String, u32)>,
+    pub tracking: &'static str,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Certificate {
+    pub issuer: String,
+    pub subject: String,
+    /// Seconds since 1970.
+    pub valid_from: f64,
+    pub valid_to: f64,
+    pub protocol: String,
+    pub cipher: String,
 }
 
 /// One row of a page's right-click menu, as WebView2 offers it (Back, Copy image, Inspect...).
@@ -124,13 +212,9 @@ pub struct TabMenu {
     pub sidebar: bool,
 }
 
-/// A message from the browser (Unloaded 3 tabs, a blocked certificate): while a page is on screen,
-/// Relay's own toasts are beneath it, so it shows in the menu layer, above the page. False when no page
-/// is showing or the layer isn't ready: the interface shows it as usual.
-#[tauri::command]
-pub async fn browser_toast(app: AppHandle, message: String, kind: String) -> Result<bool> {
-    use tauri::Emitter;
-    let kind = if kind == "error" { "error" } else { "message" };
+/// A page is on screen and the menu layer above it is listening: what Relay draws there would be hidden
+/// beneath the page, so the layer draws it instead.
+async fn above_page(app: &AppHandle) -> Result<bool> {
     if !TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(false);
     }
@@ -139,9 +223,36 @@ pub async fn browser_toast(app: AppHandle, message: String, kind: String) -> Res
         let (done, wait) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || { let _ = done.send(crate::menu_layer::is_ready()); })
             .map_err(|e| crate::error::msg(e.to_string()))?;
-        if !wait.await.unwrap_or(false) {
-            return Ok(false);
-        }
+        return Ok(wait.await.unwrap_or(false));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(true)
+    }
+}
+
+/// A new download's icon flying to the Library button (downloads/fly.ts), from `start` to `end` in CSS
+/// pixels of the window: while a page is on screen it would fly beneath the page, so it flies in the menu
+/// layer, above it. False when no page is showing or the layer isn't ready: the interface flies it itself.
+#[tauri::command]
+pub async fn browser_fly(app: AppHandle, start: (f64, f64), end: (f64, f64)) -> Result<bool> {
+    use tauri::Emitter;
+    if ![start.0, start.1, end.0, end.1].iter().all(|v| v.is_finite()) || !above_page(&app).await? {
+        return Ok(false);
+    }
+    Ok(app.emit_to(crate::menu_layer::LABEL, "relay-fly", serde_json::json!({ "start": start, "end": end })).is_ok())
+}
+
+/// A message from the browser (Unloaded 3 tabs, a blocked certificate): while a page is on screen,
+/// Relay's own toasts are beneath it, so it shows in the menu layer, above the page. False when no page
+/// is showing or the layer isn't ready: the interface shows it as usual.
+#[tauri::command]
+pub async fn browser_toast(app: AppHandle, message: String, kind: String) -> Result<bool> {
+    use tauri::Emitter;
+    let kind = if kind == "error" { "error" } else { "message" };
+    if !above_page(&app).await? {
+        return Ok(false);
     }
     let message: String = message.chars().take(300).collect();
     Ok(app.emit_to(crate::menu_layer::LABEL, "relay-toast", serde_json::json!({ "message": message, "kind": kind })).is_ok())
@@ -157,8 +268,14 @@ pub async fn browser_sidebar_menu(app: AppHandle, tab: u32, x: i32, y: i32, rows
 
 /// The interface's answer to `browser-menu`: the row chosen, or `None` when the menu closed.
 #[tauri::command]
-pub async fn browser_menu_choose(app: AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool) -> Result<()> {
-    imp::run_wait(&app, move |app| imp::menu_choose(app, request, command, save, restore)).await
+pub async fn browser_menu_choose(app: AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool, linger: Option<bool>) -> Result<()> {
+    imp::run_wait(&app, move |app| imp::menu_choose(app, request, command, save, restore, linger.unwrap_or(false))).await
+}
+
+/// The layer has finished the answered menu's exit animation: the layer empties (unless another menu has opened since).
+#[tauri::command]
+pub async fn browser_menu_dismiss(app: AppHandle, request: u32) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::menu_dismiss(request)).await
 }
 
 #[cfg(windows)]
@@ -242,7 +359,7 @@ pub async fn browser_command(app: AppHandle, id: u32, action: String) -> Result<
 /// `in`, `out` or `reset` for the tab's page zoom, which its site remembers.
 #[tauri::command]
 pub async fn browser_zoom(app: AppHandle, id: u32, action: String) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::zoom(id, &action)).await
+    imp::run_wait(&app, move |app| imp::zoom(app, id, &action)).await
 }
 
 /// Makes `id` the tab that shows; `focus` moves keyboard focus into the page.
@@ -264,10 +381,17 @@ pub async fn browser_layout(app: AppHandle, bounds: Option<Bounds>, sequence: Op
 
 /// Relay's own webview's launch arguments (tauri.conf.json's `additionalBrowserArgs`, wry's defaults plus
 /// one): every window on Relay's webview data must start with the same ones, or WebView2 won't open it.
+/// Browser tabs run in this same engine (their own profile), so they start with these too; SmartScreen,
+/// which wry's defaults turn off, stays on.
 /// `--force-color-profile=srgb` draws colours as they are, not converted for the screen's colour profile,
 /// as Firefox does and as web pages in tabs show: on a wide-gamut screen the window strip in a site's
 /// colour then matches the site.
 pub const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --force-color-profile=srgb";
+
+/// Relay's engine's scroll bars (tauri.conf.json's `scrollBarStyle`), which every window on it must
+/// match like WEBVIEW_ARGS: pages' bars float over the page, thin until pointed at, instead of taking
+/// ~17px of its width. Relay's own CSS bars draw on top. Older runtimes keep the classic bars.
+pub const SCROLL_BAR_STYLE: tauri::webview::ScrollBarStyle = tauri::webview::ScrollBarStyle::FluentOverlay;
 
 /// A colour reading: the most common colour and how much of the strip it covers (0–1).
 #[derive(Serialize)]
@@ -281,6 +405,21 @@ pub struct TopColor {
 #[tauri::command]
 pub async fn browser_top_color(app: AppHandle, id: u32) -> Result<Option<TopColor>> {
     imp::top_color(&app, id).await
+}
+
+/// A still of tab `id`'s page as it is on screen, for the Library to slide while the page itself waits
+/// beneath Relay: posted to Relay's interface as a shared buffer marked `{"slide": request}`, with its
+/// width and height in physical pixels answered, and the column from which its rows are RGBA rather than
+/// BGRA (imp::slide_frame). `None` when the page isn't showing in front.
+#[tauri::command]
+pub async fn browser_slide_frame(app: AppHandle, id: u32, request: u32) -> Result<Option<(u32, u32, u32)>> {
+    #[cfg(windows)]
+    return imp::slide_frame(&app, id, request).await;
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id, request);
+        Ok(None)
+    }
 }
 
 /// The most common colour along the top `rows` of an image, bucketed to 5 bits a channel and averaged
@@ -388,7 +527,7 @@ mod imp {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::*;
     use windows::core::{Interface, BOOL, HSTRING, PWSTR};
-    use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+    use windows::Win32::Foundation::{E_ACCESSDENIED, E_POINTER, HWND, RECT};
 
     use super::{favicon, Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
     use crate::error::{msg, Result};
@@ -430,6 +569,8 @@ mod imp {
         generation: u32,
         url: String,
         navigation: Option<u64>,
+        /// Where the navigation in flight is headed (its last redirect): a download from there ends it.
+        navigation_uri: String,
         queued: Option<String>,
         icon: Option<Arc<favicon::Icon>>,
         icon_native: Option<Arc<favicon::Icon>>,
@@ -450,6 +591,10 @@ mod imp {
         zoom_host: String,
         /// That site's zoom as last seen, to tell which way a change went.
         zoom_last: f64,
+        /// The site whose certificate Relay refused, and why, until a page loads: the site card says so.
+        blocked_certificate: Option<(String, String)>,
+        /// Where the last navigation was headed when it failed (no connection, a name that doesn't resolve...), until the next one starts.
+        load_failed: Option<String>,
     }
 
     impl Instance {
@@ -528,6 +673,8 @@ mod imp {
         /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
         sleep_after: Option<Option<Duration>>,
         unload_after: Option<Option<Duration>>,
+        /// Settings > Browser: the tracking prevention level for every tab, once the interface has sent it.
+        tracking: Option<COREWEBVIEW2_TRACKING_PREVENTION_LEVEL>,
     }
 
     impl Browser {
@@ -536,7 +683,7 @@ mod imp {
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             self.instances.insert(
                 id,
-                Instance { generation, url, navigation: None, queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0 },
+                Instance { generation, url, navigation: None, navigation_uri: String::new(), queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0, blocked_certificate: None, load_failed: None },
             );
             generation
         }
@@ -587,7 +734,7 @@ mod imp {
         BROWSER.with(|b| f(&mut b.borrow_mut()))
     }
 
-    fn tab_parts(id: u32) -> Option<(ICoreWebView2Controller, ICoreWebView2)> {
+    pub(super) fn tab_parts(id: u32) -> Option<(ICoreWebView2Controller, ICoreWebView2)> {
         with(|b| b.tabs.get(&id).map(|t| (t.controller.clone(), t.webview.clone())))
     }
 
@@ -627,44 +774,66 @@ mod imp {
         }
     }
 
+    /// The tabs' profile inside Relay's own WebView2 engine. One engine (one manager, GPU, network
+    /// and storage process) runs Relay's interface and every tab; this profile keeps the tabs'
+    /// cookies, logins, cache, permissions and downloads apart from the interface's own profile, and
+    /// clearing browser data clears only it.
+    const PROFILE: &str = "browser";
+
+    /// Takes Relay's own engine from the main window's webview, for the tabs. Tauri made it with
+    /// Relay's launch arguments (WEBVIEW_ARGS: SmartScreen stays on) and floating scroll bars.
+    /// Tauri's IPC, init scripts and custom schemes belong to its own webviews, not the engine, so a
+    /// controller made here gets none of them.
     fn create_env(app: &AppHandle) -> Result<()> {
-        let state = app.state::<std::sync::Arc<crate::state::AppState>>();
-        let folder = state.data_dir().join("browser");
-        create_env_in(app, folder)
+        let window = app.get_webview_window("main").ok_or_else(|| msg("Relay's window isn't open."))?;
+        let handle = app.clone();
+        window
+            .with_webview(move |w| {
+                // SAFETY: on the webview's own thread, as `with_webview` guarantees.
+                let env = unsafe { w.controller().CoreWebView2().and_then(|v| v.cast::<ICoreWebView2_2>()).and_then(|v| v.Environment()) };
+                let waiting = with(|b| {
+                    if let Ok(env) = &env {
+                        b.env = Some(env.clone());
+                    }
+                    b.waiting.take().unwrap_or_default()
+                });
+                match env {
+                    Ok(env) => waiting.into_iter().for_each(|f| f(&handle, &env)),
+                    Err(e) => {
+                        eprintln!("browser: couldn't reach WebView2: {e}");
+                        // Dropped outside `with`: each one's guard reports its tab as failed.
+                        drop(waiting);
+                    }
+                }
+            })
+            .map_err(|e| msg(format!("Couldn't start the browser: {e}")))
     }
 
-    fn create_env_in(app: &AppHandle, folder: std::path::PathBuf) -> Result<()> {
-        std::fs::create_dir_all(&folder)?;
-        let handle = app.clone();
-        let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |code, env| {
-            let env = code.and_then(|_| env.ok_or_else(|| E_POINTER.into()));
-            let waiting = with(|b| {
-                if let Ok(env) = &env {
-                    b.env = Some(env.clone());
-                }
-                b.waiting.take().unwrap_or_default()
-            });
-            match env {
-                Ok(env) => waiting.into_iter().for_each(|f| f(&handle, &env)),
-                Err(e) => eprintln!("browser: couldn't start WebView2: {e}"),
-            }
-            Ok(())
-        }));
-        // Keep SmartScreen enabled. Use the same colour profile as in
-        // Relay's window (WEBVIEW_ARGS), so the strip matches the page.
-        let options = CoreWebView2EnvironmentOptions::default();
-        // SAFETY: plain setter on an options object we own.
-        unsafe { options.set_additional_browser_arguments("--force-color-profile=srgb".to_string()) };
-        // Pages' scroll bars float over the page, thin until pointed at, instead of taking ~17px of
-        // its width (Windows' classic bars). Older runtimes ignore it and keep the classic ones.
-        // SAFETY: plain setter on an options object we own.
-        unsafe { options.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY) };
-        let options: ICoreWebView2EnvironmentOptions = options.into();
-        // SAFETY: on the main thread; the handler runs later on this same thread.
-        unsafe {
-            CreateCoreWebView2EnvironmentWithOptions(None, &HSTRING::from(folder.as_os_str()), &options, &handler)
-                .map_err(|e| msg(format!("Couldn't start the browser: {e}")))
+    /// Makes a controller in the tabs' profile, never Relay's own. A runtime too old for named
+    /// profiles refuses here instead of falling back to Relay's profile.
+    unsafe fn create_controller(
+        env: &ICoreWebView2Environment,
+        hwnd: HWND,
+        handler: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    ) -> windows::core::Result<()> {
+        let env = env.cast::<ICoreWebView2Environment10>()?;
+        let options = env.CreateCoreWebView2ControllerOptions()?;
+        options.SetProfileName(&HSTRING::from(PROFILE))?;
+        options.SetIsInPrivateModeEnabled(false)?;
+        env.CreateCoreWebView2ControllerWithOptions(hwnd, &options, handler)
+    }
+
+    /// The webview's profile, checked to be the tabs' one before anything uses it.
+    pub(super) unsafe fn tab_profile(webview: &ICoreWebView2) -> windows::core::Result<ICoreWebView2Profile> {
+        let profile = webview.cast::<ICoreWebView2_13>()?.Profile()?;
+        let mut name = PWSTR::null();
+        profile.ProfileName(&mut name)?;
+        let mut private = BOOL::default();
+        profile.IsInPrivateModeEnabled(&mut private)?;
+        if take_pwstr(name) != PROFILE || private.as_bool() {
+            return Err(E_ACCESSDENIED.into());
         }
+        Ok(profile)
     }
 
     fn main_hwnd(app: &AppHandle) -> Result<HWND> {
@@ -743,8 +912,7 @@ mod imp {
                         };
                         unsafe {
                             controller.SetIsVisible(false)?;
-                            let profile =
-                                controller.CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?;
+                            let profile = tab_profile(&controller.CoreWebView2()?)?.cast::<ICoreWebView2Profile2>()?;
                             profile.ClearBrowsingData(
                                 kinds,
                                 &ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
@@ -756,7 +924,9 @@ mod imp {
                             )
                         }
                     }));
-                    let _ = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) };
+                    if let Err(e) = unsafe { create_controller(env, hwnd, &handler) } {
+                        eprintln!("browser: couldn't open the browser profile: {e}");
+                    }
                 }),
             )
         })
@@ -899,7 +1069,7 @@ mod imp {
                     report(&handle, id, &webview);
                     Ok(())
                 }));
-                if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
+                if let Err(e) = unsafe { create_controller(env, hwnd, &handler) } {
                     eprintln!("browser: couldn't open a tab: {e}");
                 }
             }),
@@ -916,6 +1086,11 @@ mod imp {
     ) -> windows::core::Result<()> {
         let mut token = 0i64;
 
+        // Only ever wire a tab that is in the tabs' profile.
+        let profile = tab_profile(webview)?;
+        if let (Some(level), Ok(profile)) = (with(|b| b.tracking), profile.cast::<ICoreWebView2Profile3>()) {
+            profile.SetPreferredTrackingPreventionLevel(level)?;
+        }
         let settings = webview.Settings()?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
@@ -996,7 +1171,7 @@ mod imp {
         controller.add_ZoomFactorChanged(
             &ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
                 if with(|b| b.current(id, generation)) {
-                    zoom_changed(&handle_zoom, id, generation);
+                    zoom_changed(&handle_zoom, id, generation, None);
                 }
                 Ok(())
             })),
@@ -1013,12 +1188,14 @@ mod imp {
                 }
                 let mut nav = 0;
                 args.NavigationId(&mut nav)?;
+                let uri = read(|s| args.Uri(s));
                 super::policy::cancel(Some(id));
                 cancel_menu(Some(id));
                 with(|b| {
                     if let Some(i) = b.instances.get_mut(&id) {
                         if i.navigation != Some(nav) { i.reset_icon_navigation(); }
                         i.navigation = Some(nav);
+                        i.navigation_uri = uri;
                     }
                     if let Some(t) = b.tabs.get_mut(&id) {
                         t.safe_at_sleep = false;
@@ -1045,6 +1222,19 @@ mod imp {
                 });
                 let mut ok = BOOL::default();
                 let _ = args.IsSuccess(&mut ok);
+                if !ok.as_bool() {
+                    // A navigation the person stopped or replaced leaves the page as it was; any other failure is an error page.
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    let _ = args.WebErrorStatus(&mut status);
+                    if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                        // A refused certificate leaves the page as it was; it isn't a page that failed to load.
+                        with(|b| if let Some(i) = b.instances.get_mut(&id).filter(|i| i.blocked_certificate.is_none()) { i.load_failed = Some(i.navigation_uri.clone()); });
+                    }
+                }
+                if ok.as_bool() {
+                    // A new page is on screen: what the site card said about the one before no longer applies.
+                    with(|b| if let Some(i) = b.instances.get_mut(&id) { i.blocked_certificate = None; i.load_failed = None; });
+                }
                 if let (true, Some(webview)) = (ok.as_bool(), &w) {
                     crate::history::page_loaded(&handle_favicon, read(|s| webview.Source(s)), read(|s| webview.DocumentTitle(s)));
                 }
@@ -1269,6 +1459,8 @@ mod imp {
 
     thread_local! {
         static MENU: RefCell<Option<PageMenu>> = const { RefCell::new(None) };
+        /// The menu answered but still playing its exit in the layer.
+        static LINGERING: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     }
     static NEXT_MENU: AtomicU32 = AtomicU32::new(1);
 
@@ -1394,10 +1586,21 @@ mod imp {
         )
     }
 
-    pub fn menu_choose(app: &AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool) -> Result<()> {
+    /// Answers the menu. With `linger` the layer stays up, so the menu can play its exit (its frost still follows,
+    /// `menu_frost`) until the layer says it's done (`menu_dismiss`), or a second later whatever it says.
+    pub fn menu_choose(app: &AppHandle, request: u32, command: Option<i32>, save: bool, restore: bool, linger: bool) -> Result<()> {
         let Some(p) = MENU.with(|m| m.borrow_mut().take_if(|p| p.request == request)) else { return Ok(()) };
         let tab = p.tab;
-        crate::menu_layer::dismiss();
+        if linger {
+            LINGERING.set(Some(request));
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let _ = run(&handle, move |_| menu_dismiss(request));
+            });
+        } else {
+            crate::menu_layer::dismiss();
+        }
         if save {
             if let Some(image) = &p.image {
                 let _ = app.emit_to("main", "browser-save-image", image);
@@ -1474,8 +1677,22 @@ mod imp {
         Ok(())
     }
 
+    /// The answered menu's exit is over: the layer empties, unless another menu is up or on its way.
+    pub fn menu_dismiss(request: u32) -> Result<()> {
+        // Only the menu that's playing its exit empties the layer: a card (site settings, a permission request) or
+        // a newer menu that has the layer since keeps it.
+        if LINGERING.get() != Some(request) {
+            return Ok(());
+        }
+        LINGERING.set(None);
+        if MENU.with(|m| m.borrow().is_none()) {
+            crate::menu_layer::dismiss();
+        }
+        Ok(())
+    }
+
     pub fn menu_frost(request: u32, frames: Vec<crate::menu_layer::Frame>, shadow: Option<crate::menu_layer::Shadow>) -> Result<()> {
-        if current_menu(request) {
+        if current_menu(request) || LINGERING.get() == Some(request) {
             crate::menu_layer::frost(frames, shadow);
         }
         Ok(())
@@ -1548,12 +1765,25 @@ mod imp {
         with(|b| b.current(id, generation))
     }
 
-    pub(super) fn track_download(id: u32, operation: ICoreWebView2DownloadOperation) {
-        with(|b| {
-            if let Some(i) = b.instances.get_mut(&id) {
-                i.downloads.push(operation);
+    /// A download started in tab `id`. If the tab's navigation in flight is what turned into it, that
+    /// navigation is over: the page stays as it was, and WebView2 may never say the navigation completed,
+    /// which would leave the tab loading (and the address bar's glow running).
+    pub(super) fn track_download(app: &AppHandle, id: u32, operation: ICoreWebView2DownloadOperation, webview: &ICoreWebView2) {
+        // SAFETY: main thread.
+        let uri = read(|s| unsafe { operation.Uri(s) });
+        let ended = with(|b| {
+            let Some(i) = b.instances.get_mut(&id) else { return false };
+            i.downloads.push(operation);
+            let ended = i.navigation.is_some() && !uri.is_empty() && i.navigation_uri == uri;
+            if ended {
+                i.navigation = None;
+                i.navigation_uri.clear();
             }
+            ended
         });
+        if ended {
+            report(app, id, webview);
+        }
     }
 
     pub(super) fn read(f: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
@@ -1920,12 +2150,14 @@ mod imp {
 
     /// The zoom changed while a page of its site was showing: the site remembers it and the site's other
     /// tabs follow. (Changes before the page has its site's zoom are the browser's own reset: ignored.)
-    unsafe fn zoom_changed(app: &AppHandle, id: u32, generation: u32) {
+    unsafe fn zoom_changed(app: &AppHandle, id: u32, generation: u32, known: Option<f64>) {
         let Some((controller, webview)) = tab_parts(id) else { return };
         let Some(host) = super::zoom::host_of(&read(|s| webview.Source(s))) else { return };
         let mut factor = 1.0;
-        if controller.ZoomFactor(&mut factor).is_err() {
-            return;
+        match known {
+            Some(f) => factor = f,
+            None if controller.ZoomFactor(&mut factor).is_err() => return,
+            None => {}
         }
         if !with(|b| b.instances.get(&id).is_some_and(|i| i.generation == generation && i.zoom_host == host)) {
             return;
@@ -1956,7 +2188,7 @@ mod imp {
     }
 
     /// `in`, `out` or `reset` for tab `id`'s page.
-    pub fn zoom(id: u32, action: &str) -> Result<()> {
+    pub fn zoom(app: &AppHandle, id: u32, action: &str) -> Result<()> {
         if with(|b| b.unloaded.contains_key(&id)) {
             return Ok(());
         }
@@ -1971,7 +2203,12 @@ mod imp {
                 "reset" => 1.0,
                 _ => return Err(msg("Unknown zoom action.")),
             };
-            controller.SetZoomFactor(next).map_err(|e| msg(e.to_string()))
+            controller.SetZoomFactor(next).map_err(|e| msg(e.to_string()))?;
+            // Report the level now rather than wait for the browser's change event, which a reset can miss.
+            if let Some(generation) = with(|b| b.instances.get(&id).map(|i| i.generation)) {
+                zoom_changed(app, id, generation, Some(next));
+            }
+            Ok(())
         }
     }
 
@@ -2218,7 +2455,7 @@ mod imp {
     }
 
     /// Calls a DevTools method on tab `id` and hands its JSON answer (or None) to `done`, once.
-    fn devtools(id: u32, method: &'static str, params: serde_json::Value, done: impl FnOnce(Option<serde_json::Value>) + 'static) {
+    pub(super) fn devtools(id: u32, method: &'static str, params: serde_json::Value, done: impl FnOnce(Option<serde_json::Value>) + 'static) {
         devtools_raw(id, method, params, move |raw| done(raw.and_then(|s| serde_json::from_str(&s).ok())));
     }
 
@@ -2249,9 +2486,7 @@ mod imp {
     // Limit the entire app to one screenshot/decode, even during rapid tab changes.
     static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-    pub async fn top_color(app: &AppHandle, id: u32) -> Result<Option<super::TopColor>> {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        let Ok(permit) = READING.try_acquire() else { return Ok(None) };
+    async fn capture(app: &AppHandle, id: u32) -> Result<Option<(String, u32)>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         run(app, move |app| {
             let visible = with(|b| b.active == Some(id) && !b.covered && b.tabs.get(&id).is_some_and(|t| t.visible));
@@ -2276,12 +2511,178 @@ mod imp {
             Ok(())
         })?;
         let Ok(Ok((Some(json), rows))) = tokio::time::timeout(Duration::from_secs(3), rx).await else { return Ok(None) };
+        Ok(Some((json, rows)))
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Shot<'a> {
+        data: &'a str,
+    }
+
+    /// The page in front as it is this moment, for the Library slide (library/store.ts): the tab's window
+    /// as the compositor has it (PrintWindow), so exactly what shows, untouched by anything over it, and
+    /// ready in about 20 ms whatever the page is doing. With the Library open, part of the page is pushed
+    /// past the window's edge, where nothing is composed: those columns come from the page's own picture
+    /// (DevTools' screenshot, taken alongside). A still is tens of megabytes on a large screen, so it
+    /// reaches the interface as a shared buffer that script reads in place, not as a command's answer.
+    /// Answers its width and height, and the column the page's own picture starts at.
+    pub async fn slide_frame(app: &AppHandle, id: u32, request: u32) -> Result<Option<(u32, u32, u32)>> {
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic};
+        let place = run_wait(app, move |app| {
+            let host = with(|b| if b.active == Some(id) && !b.covered { b.tabs.get(&id).filter(|t| t.visible).map(|t| t.host) } else { None });
+            let Some(host) = host else { return Ok(None) };
+            let main = main_hwnd(app)?;
+            // SAFETY: main thread, live windows; the structs are plain data.
+            unsafe {
+                let mut r: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+                let mut client: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+                if IsIconic(main.0 as _) != 0 || GetWindowRect(host.0 as _, &mut r) == 0 || GetClientRect(main.0 as _, &mut client) == 0 {
+                    return Ok(None);
+                }
+                let mut edge = windows_sys::Win32::Foundation::POINT { x: client.right, y: 0 };
+                ClientToScreen(main.0 as _, &mut edge);
+                if r.right <= r.left || r.bottom <= r.top {
+                    return Ok(None);
+                }
+                Ok(Some((host.0 as isize, r, edge.x)))
+            }
+        })
+        .await?;
+        let Some((host, rect, edge)) = place else { return Ok(None) };
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        // Columns from `shown` on are past the window's edge.
+        let shown = (edge - rect.left).clamp(0, width);
+        let own = async {
+            if shown < width { page_picture(app, id, width as u32, height as u32).await } else { Ok(None) }
+        };
+        let copy = tauri::async_runtime::spawn_blocking(move || print_window(host, width, height));
+        let (own, copy) = tokio::join!(own, copy);
+        let Ok(Some(mut pixels)) = copy else { return Ok(None) };
+        if shown < width {
+            let Some(picture) = own? else { return Ok(None) };
+            // Row by row, the hidden columns in the picture's own RGBA (script converts only the rest). A
+            // picture a pixel or two short repeats its last column and row.
+            let (w, from) = (width as usize, shown as usize);
+            let (pw, ph) = (picture.width() as usize, picture.height() as usize);
+            let source = picture.as_raw();
+            let end = w.min(pw);
+            for y in 0..height as usize {
+                let sy = y.min(ph - 1);
+                let target = &mut pixels[y * w * 4..(y + 1) * w * 4];
+                if from < end {
+                    target[from * 4..end * 4].copy_from_slice(&source[(sy * pw + from) * 4..(sy * pw + end) * 4]);
+                }
+                for x in end.max(from)..w {
+                    let sx = (sy * pw + pw - 1) * 4;
+                    target[x * 4..x * 4 + 4].copy_from_slice(&source[sx..sx + 4]);
+                }
+            }
+        }
+        let main = app.get_webview_window("main").ok_or_else(|| msg("Relay's window isn't open."))?;
+        let (done, posted) = tokio::sync::oneshot::channel();
+        main.with_webview(move |w| {
+            // SAFETY: on the webview's own thread, as `with_webview` guarantees; the buffer is `pixels.len()`
+            // bytes and is only written before it's posted.
+            let post = || unsafe {
+                let buffer = w.environment().cast::<ICoreWebView2Environment12>()?.CreateSharedBuffer(pixels.len() as u64)?;
+                let mut target = std::ptr::null_mut();
+                buffer.Buffer(&mut target)?;
+                if target.is_null() {
+                    return Err(windows::core::Error::from(E_POINTER));
+                }
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), target, pixels.len());
+                let tag = HSTRING::from(format!("{{\"slide\":{request}}}"));
+                let sent = w.controller().CoreWebView2()?.cast::<ICoreWebView2_17>()?
+                    .PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, &tag);
+                // Script keeps its own hold on the memory until it releases it.
+                let _ = buffer.Close();
+                sent
+            };
+            let _ = done.send(post().is_ok());
+        })
+        .map_err(|e| msg(e.to_string()))?;
+        Ok(posted.await.unwrap_or(false).then_some((width as u32, height as u32, shown as u32)))
+    }
+
+    /// Tab `id`'s page as it draws itself (DevTools' screenshot, the whole viewport: a clipped one resizes
+    /// it), in RGBA rows at `width` x `height`. The screenshot is the viewport at the page's own scale,
+    /// which can round a pixel or so off its window's size (more under some zooms), so it's fitted.
+    async fn page_picture(app: &AppHandle, id: u32, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        run(app, move |_| {
+            let params = serde_json::json!({ "format": "jpeg", "quality": 92, "optimizeForSpeed": true });
+            devtools_raw(id, "Page.captureScreenshot", params, move |shot| {
+                let _ = tx.send(shot);
+            });
+            Ok(())
+        })?;
+        let Ok(Ok(Some(json))) = tokio::time::timeout(Duration::from_millis(500), rx).await else { return Ok(None) };
+        tauri::async_runtime::spawn_blocking(move || {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let shot = serde_json::from_str::<Shot>(&json).ok()?;
+            let bytes = STANDARD.decode(shot.data).ok()?;
+            let mut picture = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+            // Off by a pixel or two, rows are copied as they are (slide_frame); more is a real difference.
+            if picture.width().abs_diff(width) > 2 || picture.height().abs_diff(height) > 2 {
+                // DynamicImage's own method: built with the image crate's optimisation even in dev builds.
+                picture = picture.resize_exact(width, height, image::imageops::FilterType::Triangle);
+            }
+            Some(picture.into_rgba8())
+        })
+        .await
+        .map_err(|e| msg(e.to_string()))
+    }
+
+    /// A window's content as the compositor has it, at `width` x `height` physical pixels, in BGRA rows.
+    fn print_window(host: isize, width: i32, height: i32) -> Option<Vec<u8>> {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::Storage::Xps::PrintWindow;
+        // Through the compositor, so DirectComposition content (the page) is included.
+        use windows_sys::Win32::UI::WindowsAndMessaging::PW_RENDERFULLCONTENT;
+        let len = width as usize * height as usize * 4;
+        // SAFETY: every handle made here is released here; the DIB's bits live until DeleteObject.
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            let dc = CreateCompatibleDC(screen);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height; // top-down rows
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let mut bits = std::ptr::null_mut();
+            let bitmap = if dc.is_null() { std::ptr::null_mut() } else { CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
+            let mut out = None;
+            if !bitmap.is_null() && !bits.is_null() {
+                let old = SelectObject(dc, bitmap);
+                if PrintWindow(host as _, dc, PW_RENDERFULLCONTENT) != 0 {
+                    GdiFlush();
+                    out = Some(std::slice::from_raw_parts(bits as *const u8, len).to_vec());
+                }
+                SelectObject(dc, old);
+            }
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            if !dc.is_null() {
+                DeleteDC(dc);
+            }
+            ReleaseDC(std::ptr::null_mut(), screen);
+            out
+        }
+    }
+
+    pub async fn top_color(app: &AppHandle, id: u32) -> Result<Option<super::TopColor>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let Ok(permit) = READING.try_acquire() else { return Ok(None) };
+        let Some((json, rows)) = capture(app, id).await? else { return Ok(None) };
         tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            #[derive(serde::Deserialize)]
-            struct Shot<'a> {
-                data: &'a str,
-            }
             let shot = serde_json::from_str::<Shot>(&json).ok()?;
             let picture = STANDARD.decode(shot.data).ok()?;
             super::common_color(&picture, rows)
@@ -2331,6 +2732,43 @@ mod imp {
             b.unload_after = Some(minutes(unload_minutes));
         });
         Ok(())
+    }
+
+    /// Settings > Browser: the tracking prevention level. The tabs share one profile, so one tab's webview sets it
+    /// for all of them, and tabs made later are given it as they're wired.
+    pub fn set_tracking(level: COREWEBVIEW2_TRACKING_PREVENTION_LEVEL) -> Result<()> {
+        with(|b| b.tracking = Some(level));
+        if let Some(webview) = with(|b| b.tabs.values().next().map(|t| t.webview.clone())) {
+            // SAFETY: main thread.
+            unsafe { tab_profile(&webview).and_then(|p| p.cast::<ICoreWebView2Profile3>()).and_then(|p| p.SetPreferredTrackingPreventionLevel(level)) }
+                .map_err(|e| msg(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// The address a tab shows now (main thread).
+    pub(super) fn tab_source(id: u32) -> Option<String> {
+        let (_, webview) = tab_parts(id)?;
+        // SAFETY: main thread.
+        Some(read(|s| unsafe { webview.Source(s) }))
+    }
+
+    /// A site whose certificate was refused during this tab's navigation, with the reason.
+    pub(super) fn blocked_certificate(id: u32) -> Option<(String, String)> {
+        with(|b| b.instances.get(&id).and_then(|i| i.blocked_certificate.clone()))
+    }
+
+    /// Where the tab's last navigation was headed if it failed.
+    pub(super) fn load_failed(id: u32) -> Option<String> {
+        with(|b| b.instances.get(&id).and_then(|i| i.load_failed.clone()))
+    }
+
+    pub(super) fn set_blocked_certificate(id: u32, generation: u32, site: String, problem: String) {
+        with(|b| {
+            if let Some(i) = b.instances.get_mut(&id).filter(|i| i.generation == generation) {
+                i.blocked_certificate = Some((site, problem));
+            }
+        });
     }
 
     /// Whether a tab's page is playing sound: it's never unloaded then (nor can it be suspended).
@@ -2621,7 +3059,7 @@ mod imp {
                     std::thread::sleep(Duration::from_millis(2));
                 }
             };
-            create_env_in(&handle, dir.path().join("browser")).unwrap();
+            create_env(&handle).unwrap();
             pump(&mut app, &|| with(|b| b.env.is_some()));
             layout(Some(Bounds { x: 0, y: 0, width: 800, height: 600, radius: 10 }), None).unwrap();
             let start = Instant::now();
@@ -2937,7 +3375,7 @@ mod imp {
         Ok(())
     }
     pub fn reset() {}
-    pub fn zoom(_: u32, _: &str) -> Result<()> {
+    pub fn zoom(_: &AppHandle, _: u32, _: &str) -> Result<()> {
         Ok(())
     }
     pub fn keep_loaded(_: u32, _: bool) -> Result<()> {
@@ -2947,7 +3385,10 @@ mod imp {
         Ok(())
     }
     pub fn set_unload_shortcut(_: String) -> Result<()> { Ok(()) }
-    pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> {
+    pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool, _: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn menu_dismiss(_: u32) -> Result<()> {
         Ok(())
     }
     pub fn sidebar_menu(_: &AppHandle, _: u32, _: i32, _: i32, _: Vec<super::SidebarMenuRow>) -> Result<bool> {

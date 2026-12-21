@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "menu-layer",
-  "description": "The menu layer (page-menu: menu.html, Relay's own page, where a browser tab's right-click menu shows): only the commands that menu needs, and events (it hears menus from Rust). No remote URLs.",
+  "description": "The menu layer (page-menu: menu.html, Relay's own page, where a browser tab's right-click menu shows): only the commands that menu and its cards (permission request, site settings) need, and events (it hears menus from Rust). No remote URLs.",
   "webviews": [
     "page-menu"
   ],
@@ -14,6 +14,15 @@
     "allow-browser-menu-reveal",
     "allow-browser-menu-frost",
     "allow-browser-menu-choose",
-    "allow-browser-toast-frames"
+    "allow-browser-menu-dismiss",
+    "allow-browser-toast-frames",
+    "allow-browser-decide",
+    "allow-browser-popover-frame",
+    "allow-browser-site-info",
+    "allow-browser-site-certificate",
+    "allow-browser-set-site-permission",
+    "allow-browser-reset-site-permissions",
+    "allow-browser-clear-site-cookies",
+    "allow-browser-set-tracking-prevention"
   ]
 }

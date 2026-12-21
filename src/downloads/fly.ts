@@ -1,12 +1,11 @@
-import { isTauri } from "@/api";
-import { coverPage } from "@/browser/store";
-
 /**
  * A new download's icon flying to the Library button, as Zen's does (ZenDownloadAnimation.mjs, MPL 2.0,
  * adapted): a circle with a down arrow leaves the last click, rises on an arc toward whichever side of
  * the window has more room, swells to 1.8x half way and shrinks to 0.45x as it lands, fading out
  * in the last few percent. Where the Library button is out of sight it lands at the window's corner.
  */
+import { api, isTauri } from "@/api";
+
 const STEPS = 60;
 const MAX_ARC = 1200;
 const ARC_RATIO = 2;
@@ -45,10 +44,22 @@ function keyframes(dx: number, dy: number, arc: number, down: boolean): Keyframe
   return frames;
 }
 
-/** Fly an icon from `start` to the Library button. `landed` runs as it arrives (also with motion reduced). */
+/**
+ * Fly an icon from `start` to the Library button. `landed` runs as it arrives (also with motion reduced).
+ * While a browser page is on screen it flies in the menu layer, the window above the page (browser_fly):
+ * drawn here it would pass beneath the page.
+ */
 export function flyDownload(start: Point, landed: () => void) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return landed();
   const { end } = destination();
+  if (!isTauri) return flyIcon(start, end, landed);
+  void api.browser.fly(start, end)
+    .then((above) => above ? void window.setTimeout(landed, DURATION) : flyIcon(start, end, landed))
+    .catch(() => flyIcon(start, end, landed));
+}
+
+/** The flight itself, drawn in this page: Relay's window, or the menu layer. */
+export function flyIcon(start: Point, end: Point, done: () => void = () => {}) {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const distance = Math.hypot(dx, dy);
@@ -60,14 +71,12 @@ export function flyDownload(start: Point, landed: () => void) {
   const el = document.createElement("div");
   el.className = "pointer-events-none fixed flex size-[30px] items-center justify-center rounded-full bg-popover text-(--brand) shadow-lg ring-1 ring-border";
   el.style.cssText += `left:${start.x}px;top:${start.y}px;z-index:2147483000;opacity:0`;
+  el.dataset.downloadFly = "";
   el.innerHTML = ARROW;
   document.body.appendChild(el);
-  // The page sits over Relay's own pixels; lower it beneath for the flight so the icon stays in view.
-  if (isTauri) void coverPage(true);
-  const done = () => {
+  const finish = () => {
     el.remove();
-    if (isTauri) void coverPage(false);
-    landed();
+    done();
   };
-  el.animate(keyframes(dx, dy, arc, down), { duration: DURATION, easing: EASING, fill: "forwards" }).addEventListener("finish", done, { once: true });
+  el.animate(keyframes(dx, dy, arc, down), { duration: DURATION, easing: EASING, fill: "forwards" }).addEventListener("finish", finish, { once: true });
 }

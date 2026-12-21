@@ -114,6 +114,47 @@ function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return preview ? mocks().then((m) => m.mockInvoke<T>(cmd, args)) : invoke<T>(cmd, args);
 }
 
+/** WebView2's own channel to the page: a still of a tab arrives on it as a shared buffer, read in place. */
+type SharedBufferEvent = Event & { additionalData?: { slide?: number }; getBuffer(): ArrayBuffer };
+const webview = (globalThis as { chrome?: { webview?: {
+  addEventListener(type: "sharedbufferreceived", listener: (e: SharedBufferEvent) => void): void;
+  releaseBuffer(buffer: ArrayBuffer): void;
+} } }).chrome?.webview;
+const stills = new Map<number, (buffer: ArrayBuffer) => void>();
+webview?.addEventListener("sharedbufferreceived", (e) => {
+  const buffer = e.getBuffer();
+  const take = stills.get(e.additionalData?.slide ?? -1);
+  if (take) take(buffer);
+  else webview.releaseBuffer(buffer);
+});
+let stillRequest = 0;
+
+/** Rows of BGRA up to column `rgba`, RGBA from there (the part past the window's edge: browser.rs slide_frame). */
+export interface Still { pixels: ArrayBuffer; width: number; height: number; rgba: number; release: () => void }
+
+/** Tab `id`'s page as it is on screen (browser.rs slide_frame); null when it isn't showing or is slow to come. */
+async function slideFrame(id: number, wait = 300): Promise<Still | null> {
+  if (!webview || !isTauri) return null;
+  const request = ++stillRequest;
+  // The buffer and the command's answer travel separately: either can come first.
+  const arrived = new Promise<ArrayBuffer>((resolve) => stills.set(request, resolve));
+  const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), wait));
+  try {
+    const size = await Promise.race([invoke<[number, number, number] | null>("browser_slide_frame", { id, request }), late]);
+    const pixels = size && await Promise.race([arrived, late]);
+    if (!size || !pixels) return null;
+    const release = () => webview.releaseBuffer(pixels);
+    if (pixels.byteLength !== size[0] * size[1] * 4) {
+      release();
+      return null;
+    }
+    return { pixels, width: size[0], height: size[1], rgba: size[2], release };
+  } finally {
+    // One that comes after this is released as it arrives.
+    stills.delete(request);
+  }
+}
+
 export const api = {
   getConfig: () => call<Config>("get_config"),
   saveConfig: (config: Config) => call<Config>("save_config", { config }),
@@ -272,7 +313,12 @@ export const api = {
 
   /** Browser tabs: WebView2 pages placed over the Browser page (see src-tauri/src/browser.rs). */
   browser: {
-    decide: (request: number, allow: boolean) => invoke<void>("browser_decide", { request, allow }),
+    /** `remember`: keep a permission's answer for the site (not when the dialog was just dismissed). */
+    decide: (request: number, allow: boolean, remember = true) => invoke<void>("browser_decide", { request, allow, remember }),
+    showSiteSettings: (card: { tab: number; right: number; y: number }) =>
+      invoke<boolean>("browser_site_settings_show", { card }),
+    showPrompt: (card: { request: number; origin: string; description: string; x: number; y: number }) =>
+      invoke<boolean>("browser_prompt_show", { card }),
     clear: (permissionsOnly: boolean) => invoke<void>("browser_clear", { permissionsOnly }),
     preview: (url: string) => invoke<string>("bookmark_image_preview", { url }),
     open: (url: string) => invoke<number>("browser_open", { url }),
@@ -289,6 +335,8 @@ export const api = {
     onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
     onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
+    /** The page in front as it is on screen (null when it isn't showing): release it when done. */
+    slideFrame,
     /** Something of Relay's is over the page (it goes beneath Relay, still rendered), or no longer is. */
     cover: (covered: boolean) => invoke<void>("browser_cover", { covered }),
     /** A tab was unloaded after a long time out of sight. */
@@ -298,6 +346,9 @@ export const api = {
     /** A sidebar tab's menu in the menu layer, at physical pixels of the window's client area; false when the layer can't show it. */
     /** A browser message shown above the page, in the menu layer; false when no page is showing (show it as usual). */
     toast: (message: string, kind: "message" | "error") => invoke<boolean>("browser_toast", { message, kind }),
+    /** A download's icon flying above the page, in the menu layer (CSS pixels); false when no page is showing (fly it as usual). */
+    fly: (start: { x: number; y: number }, end: { x: number; y: number }) =>
+      invoke<boolean>("browser_fly", { start: [start.x, start.y], end: [end.x, end.y] }),
     sidebarMenu: (tab: number, x: number, y: number, rows: { id: number; name: string; label: string; enabled: boolean; separator?: boolean }[]) =>
       invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
     /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */
@@ -491,6 +542,8 @@ export const api = {
     gitDiff: (cwd: string) => call<{ branch: string | null; diff: string }>("agent_git_diff", { cwd }),
     /** A file of the project's repository as it is on disk; `path` as git names it. */
     readFile: (cwd: string, path: string) => call<string>("agent_read_file", { cwd, path }),
+    /** Opens `path` in File Explorer if it's a folder (true); false for a file, which the changes panel shows. */
+    openFolder: (cwd: string, path: string) => call<boolean>("agent_open_folder", { cwd, path }),
     /** Session changes, new or changed items, streamed text, and saved conversations changing. */
     onEvent: (cb: (e: AgentEvent) => void): Promise<() => void> => {
       if (preview) return mocks().then((m) => m.mockAgentEvents(cb));
@@ -530,5 +583,3 @@ export function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
   return JSON.stringify(e);
 }
-    /** Opens `path` in File Explorer if it's a folder (true); false for a file, which the changes panel shows. */
-    openFolder: (cwd: string, path: string) => call<boolean>("agent_open_folder", { cwd, path }),

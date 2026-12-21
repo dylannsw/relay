@@ -65,7 +65,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { frameOf, physicalReach } from "@/browser/layer-frame";
+import { frameOf, motionOf, physicalReach } from "@/browser/layer-frame";
 
 /**
  * Relay's icon for each of WebView2's own rows, by the row's name: its English label in lower camel case
@@ -209,7 +209,7 @@ const useMenu = () =>
     () => menu,
   );
 
-/** The menu being answered: still drawn until the layer has emptied, so nothing shows half gone. */
+/** The menu being answered: still drawn while it plays its exit, then until the layer has emptied, so nothing shows half gone. */
 let closing: number | null = null;
 let started = false;
 let latestRequest = 0;
@@ -231,20 +231,39 @@ async function start() {
 }
 
 /**
- * Answers the menu: the row chosen, or null when it closed. Rust empties the layer and hides the frost
- * before the call returns; only then does the menu go from the page, so it never shows without its frost.
+ * Answers the menu: the row chosen, or null when it closed. The layer starts the frost's exit in the compositor,
+ * and as that has begun the menu plays its own (so the two keep time); the answer is acted on then. Rust empties
+ * the layer once the exit is over, and only then does the menu go from the page, so it never shows without its
+ * frost nor the frost without it. A menu that opened meanwhile (a right-click on the page during the exit) is
+ * left alone.
  */
 function closeMenu(command: number | null, save = false, restore = false) {
   const request = menu?.request;
   if (request === undefined || closing === request) return;
   closing = request;
-  void invoke("browser_menu_choose", { request, command, save, restore }).catch(() => {}).finally(() => {
-    if (menu?.request === request) set(null);
-  });
+  const menus = placedMenus();
+  const frames = menus.map((m) => ({ ...menuFrame(m), motion: motionOf(m as HTMLElement, true) }));
+  void invoke("browser_menu_frost", { request, frames, shadow: physicalReach() })
+    .catch(() => {})
+    .then(() => {
+      menus.forEach((m) => m.setAttribute("data-closing", ""));
+      return invoke("browser_menu_choose", { request, command, save, restore, linger: true }).catch(() => {});
+    })
+    .then(() => Promise.race([
+      Promise.all(placedMenus().flatMap((m) => m.getAnimations()).map((a) => a.finished.catch(() => {}))),
+      new Promise((done) => setTimeout(done, 300)),
+    ]))
+    .then(() => (menu?.request === request ? invoke("browser_menu_dismiss", { request }).catch(() => {}) : undefined))
+    .finally(() => {
+      if (menu?.request === request) set(null);
+    });
 }
 
 /** Every menu showing (the menu and any open submenu) once Radix has placed it. */
 const placedMenus = () => [...document.querySelectorAll(PAGE_MENU)].filter((m) => m.hasAttribute("data-side"));
+
+/** One menu's box as the layer is told of it: its popper wrapper, which the entrance and exit animations don't move. */
+const menuFrame = (m: Element) => frameOf(m.closest("[data-radix-popper-content-wrapper]") ?? m);
 
 function Rows({ items }: { items: BrowserMenuItem[] }) {
   // No separator first, last, or twice in a row.
@@ -318,34 +337,44 @@ export function PageMenu() {
   }, [open?.request]);
 
   // Shown once drawn (a frame after Radix has placed it); then the frost and the area covered follow
-  // the menus. A submenu shows once the layer covers it (`data-covered`), so none is ever cut off.
+  // the menus (one update in flight at a time, the next the latest state). A menu's entrance is held at its
+  // start until the layer has it (`data-covered`), and its frost's entrance is played by the compositor from
+  // the same moment. A submenu shows once the layer covers it, so none is ever cut off.
   useEffect(() => {
     if (!open) return;
     const request = open.request;
     let revealed = false;
+    let busy = false;
     let last = "";
     let frame = 0;
     const send = () => {
+      frame = 0;
       const menus = placedMenus();
       if (!menus.length || closing === request) return;
-      const frames = menus.map((m) => frameOf(m));
-      const key = JSON.stringify(frames);
+      const rests = menus.map(menuFrame);
+      const key = JSON.stringify(rests);
       const covered = () => menus.forEach((m) => m.setAttribute("data-covered", ""));
-      if (key === last) return covered();
-      last = key;
-      if (!revealed) {
+      if (key === last) covered();
+      else if (!busy) {
+        last = key;
+        busy = true;
+        const done = () => {
+          busy = false;
+          covered();
+          changed();
+        };
+        // A menu not yet covered is coming in: its frost comes in with it.
+        const frames = rests.map((f, i) => (menus[i].hasAttribute("data-covered") ? f : { ...f, motion: motionOf(menus[i] as HTMLElement) }));
+        const command = revealed ? "browser_menu_frost" : "browser_menu_reveal";
         revealed = true;
-        void invoke("browser_menu_reveal", { request, frames, shadow: physicalReach() }).then(covered, covered);
-      } else {
-        void invoke("browser_menu_frost", { request, frames, shadow: physicalReach() }).then(covered, covered);
+        void invoke(command, { request, frames, shadow: physicalReach() }).then(done, done);
       }
     };
     const changed = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(send);
+      if (!frame) frame = requestAnimationFrame(send);
     };
     const observer = new MutationObserver(changed);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "data-state", "data-side"] });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "data-state", "data-side", "data-closing"] });
     changed();
     return () => {
       observer.disconnect();

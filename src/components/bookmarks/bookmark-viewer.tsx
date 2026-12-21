@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
   IconArrowLeft, IconArrowRight, IconBookmark, IconDownload, IconExternalLink, IconFolderOpen, IconFolderSymlink,
@@ -84,14 +85,14 @@ function ViewerContents({ bookmark, hasPrevious, hasNext, step, onClose, onEdit,
               onDimensions={(width, height) => { if (width && height) setMeasured((current) => ({ ...current, [selected]: { width, height } })); }} />
           </div>
           {bookmark.media.length > 1 && (
-            <div aria-label="Bookmark media" role="toolbar" className="flex shrink-0 gap-2 overflow-x-auto p-3">
+            <ScrollArea scrollX aria-label="Bookmark media" role="toolbar" className="shrink-0" viewportClassName="flex gap-2 p-3">
               {bookmark.media.map((asset, index) => (
                 <Button key={`${index}:${asset.reference}`} variant={index === selected ? "default" : "outline"} size="sm"
                   aria-pressed={index === selected} onClick={() => setSelected(index)} title={mediaName(asset)} className="max-w-52 shrink-0">
                   {!asset.mediaPath && <IconPhotoOff />} <span className="truncate">{mediaName(asset)}</span>
                 </Button>
               ))}
-            </div>
+            </ScrollArea>
           )}
         </div>
         <aside className="menu-glass flex w-full min-w-0 shrink-0 flex-col overflow-hidden rounded-[14px] corner-smooth md:w-80">

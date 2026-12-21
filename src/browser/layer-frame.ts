@@ -18,6 +18,27 @@ export const physicalReach = (reach: Reach = SHADOW_REACH) => {
   return { left: reach.left * dpr, top: reach.top * dpr, right: reach.right * dpr, bottom: reach.bottom * dpr };
 };
 
+/** How long an exit takes, and how small it ends (page-menu-out in styles.css). */
+export const EXIT_MS = 120;
+const EXIT_SCALE = 0.95;
+
+/**
+ * The frost's entrance or exit for something that animates in or out (a menu, a card), for the layer to play in
+ * the compositor beside the element's own CSS animation, which starts when the layer has the frame and the
+ * element loses `data-covered`/gains `data-closing`. An entrance is read off the element while its animation is
+ * still held at its start (scale, slide and the point it scales about); an exit is the one in styles.css.
+ */
+export function motionOf(el: HTMLElement, out = false) {
+  const dpr = window.devicePixelRatio;
+  const style = getComputedStyle(el);
+  const [ox, oy] = style.transformOrigin.split(" ").map(parseFloat);
+  const origin = { originX: (ox || 0) / (el.offsetWidth || 1), originY: (oy || 0) / (el.offsetHeight || 1) };
+  if (out) return { out, scale: EXIT_SCALE, dx: 0, dy: 0, ...origin, ms: EXIT_MS };
+  const m = new DOMMatrix(style.transform === "none" ? undefined : style.transform);
+  const timing = el.getAnimations()[0]?.effect?.getComputedTiming().duration;
+  return { out, scale: m.a || 1, dx: m.e * dpr, dy: m.f * dpr, ...origin, ms: typeof timing === "number" ? timing : 150 };
+}
+
 /** An element's box and corner, with its shadow's reach if it has one. */
 export function frameOf(el: Element, reach?: Reach) {
   const r = el.getBoundingClientRect();

@@ -51,10 +51,11 @@ export function WindowStrip({ center, left, browsing = false }: {
   return (
     <div
       data-tauri-drag-region
+      data-window-strip=""
       data-site-tint={tint ? "" : undefined}
       style={tint ?? undefined}
       className={cn(
-        "relative mr-[var(--library-shift,0px)] flex h-(--window-strip-height) shrink-0 items-center justify-between px-[11px] select-none",
+        "relative flex h-(--window-strip-height) shrink-0 items-center justify-between px-[11px] select-none",
         "shadow-[inset_0_-1px_0_var(--card-highlight),inset_0_-2px_0_var(--border)] dark:shadow-[inset_0_-1px_0_var(--border)]",
       )}
     >

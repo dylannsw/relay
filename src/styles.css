@@ -939,10 +939,25 @@
    live page (menu_layer.rs, menu.html). Its rim, corners and shadow are Relay's own (the layer shows the
    shadow's reach round each menu, browser_menu_reveal). Its frost is the compositor's live blur, in a window
    beneath cut to the menu's box, so no backdrop-filter here (there's nothing behind it in this page to blur),
-   and no entrance animation: the blur is the menu's full shape from its first frame. */
+   and an entrance and exit that the layer follows frame by frame (browser-menu.tsx `menuFrame`): the frost is
+   cut to where the menu is, at its opacity, as it scales, slides and fades. The entrance is Relay's own menu's
+   (the classes on ContextMenuContent); the exit is this one, for every way a menu closes. */
 [data-page-menu] {
-  animation: none !important;
   backdrop-filter: none !important;
+}
+/* Entrances wait, held at their start, until the layer has the thing's frost (`data-covered`): the frost's own
+   entrance, played by the compositor, starts then too. */
+:is([data-page-menu], [data-site-popover], [data-permission-card]):not([data-covered]) {
+  animation-play-state: paused;
+}
+[data-page-menu][data-closing],
+[data-site-popover][data-closing],
+[data-permission-card][data-closing] {
+  animation: page-menu-out 120ms ease forwards !important;
+  pointer-events: none;
+}
+@keyframes page-menu-out {
+  to { opacity: 0; transform: scale(0.95); }
 }
 /* A submenu shows once the layer covers it (the layer covers only the menus and their shadows, and the area
    follows a frame later): drawn before, it would show cut off. Opacity, not visibility, so it can still
@@ -2022,10 +2037,10 @@ html.menu-layer #root {
 /* The native card's frost is supplied by the compositor, just like the page menu. */
 /* In the menu layer the frost is native (there's nothing behind it in the layer's page to blur); the rim,
    corners and shadow are Relay's own (layer-frame.ts). */
-.menu-layer :is([data-tab-hover-card], [data-sonner-toast]) { backdrop-filter: none !important; }
+.menu-layer :is([data-tab-hover-card], [data-sonner-toast], [data-permission-card], [data-site-popover]) { backdrop-filter: none !important; }
 
 /* The Library (src/library/store.ts): `--library` is how far its panel has slid out, 0 to 1, written on every
-   frame of a spring. The panel fits a line of download details and the frame slides by the excess over
+   animation frame. The panel fits a line of download details and the frame slides by the excess over
    the sidebar. The sidebar, covered, scales to 96% and fades out over the first third, as Zen's toolbox does. */
 :root {
   --library: 0;
@@ -2043,11 +2058,10 @@ html.menu-layer #root {
 [data-library][data-shown] ~ [data-slot="sidebar-inset"] {
   z-index: var(--z-sticky);
 }
-/* Keep the document viewport intact. Only the caption strip needs to fit the visible width. */
+/* Slide the entire frame, including the title bar, without resizing the document. */
 [data-library][data-shown] ~ [data-slot="sidebar-inset"] {
   --library-travel: var(--library-width);
-  --library-shift: calc(var(--library) * var(--library-travel));
-  translate: var(--library-shift) 0;
+  translate: calc(var(--library) * var(--library-travel)) 0;
 }
 [data-slot="sidebar"][data-state="expanded"] ~ [data-library][data-shown] ~ [data-slot="sidebar-inset"] {
   --library-travel: calc(var(--library-width) - var(--sidebar-width));
