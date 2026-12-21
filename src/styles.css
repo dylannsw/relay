@@ -982,6 +982,16 @@ html.menu-layer #root {
   background-color: color-mix(in srgb, var(--foreground) 10%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
 }
+/* Pill tabs on glass (PillTabs in a card or menu): the window's solid track and raised pill would sit on the
+   frost like stickers, so the track becomes a faint foreground tint the blur shows through, and the selected
+   pill is the hover pill's own fill and hairline ring, a step stronger than the track. */
+.menu-glass [data-slot="tabs-list"][data-variant="default"] {
+  background-color: var(--tint-hover);
+}
+.menu-glass [data-pill-tab] {
+  background-color: color-mix(in srgb, var(--foreground) 12%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
 /* Engraved separator: 2px tall, edge to edge (the components' -mx-2 meets the rim). */
 :is([data-slot="context-menu-separator"], [data-slot="dropdown-menu-separator"], [data-slot="select-separator"], .menu-divider) {
   height: 0;
@@ -2034,35 +2044,3 @@ html.menu-layer #root {
 /* In the menu layer the frost is native (there's nothing behind it in the layer's page to blur); the rim,
    corners and shadow are Relay's own (layer-frame.ts). */
 
-/* The Library (src/library/store.ts): `--library` is how far its panel has slid out, 0 to 1, written on every
-   animation frame. The panel fits a line of download details and the frame slides by the excess over
-   the sidebar. The sidebar, covered, scales to 96% and fades out over the first third, as Zen's toolbox does. */
-:root {
-  --library: 0;
-  --library-width: min(540px, 95vw);
-}
-/* Resolve rem/vw to CSS pixels once for both the native page and the frame. */
-@property --library-travel {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-/* The frame follows the Library in DOM order. Keep them on the same layer above the
-   sidebar so the frame's outer shadow ring paints over the panel's trailing edge. */
-[data-library],
-[data-library][data-shown] ~ [data-slot="sidebar-inset"] {
-  z-index: var(--z-sticky);
-}
-/* Slide the entire frame, including the title bar, without resizing the document. */
-[data-library][data-shown] ~ [data-slot="sidebar-inset"] {
-  --library-travel: var(--library-width);
-  translate: calc(var(--library) * var(--library-travel)) 0;
-}
-[data-slot="sidebar"][data-state="expanded"] ~ [data-library][data-shown] ~ [data-slot="sidebar-inset"] {
-  --library-travel: calc(var(--library-width) - var(--sidebar-width));
-}
-[data-slot="sidebar-container"] [data-slot="sidebar-inner"] {
-  --library-fade: min(1, calc(var(--library) * 3));
-  opacity: calc(1 - var(--library-fade));
-  scale: calc(1 - var(--library-fade) * 0.04);
-}

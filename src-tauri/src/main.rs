@@ -148,7 +148,6 @@ fn main() {
             menu_layer::browser_layer_ready,
             menu_layer::browser_hover_card_event,
             browser::browser_top_color,
-            browser::browser_slide_frame,
             browser::browser_watch_scroll,
             taskbar::set_taskbar_icon,
             dictation::dictation_start,

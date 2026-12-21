@@ -156,6 +156,7 @@ export function PillTabs<T extends string>(props: {
             >
               {props.value === f.id && (
                 <motion.span
+                  data-pill-tab=""
                   layoutId="pill"
                   transition={glide}
                   className="absolute inset-0 rounded-[inherit] corner-smooth bg-background smooth-shadow-ring-xs dark:bg-input/40"

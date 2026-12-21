@@ -7,7 +7,6 @@ import { addressList, dedupeAddresses, prefixSubject } from "@/format";
 import { folderLabel } from "@/folders";
 import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } from "@/shortcuts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { LibraryPanel } from "@/components/library/library-panel";
 import { toggleLibrary } from "@/library/store";
 import { startDownloads } from "@/downloads/store";
 import { WindowStrip } from "@/components/title-bar";
@@ -947,7 +946,6 @@ export default function App() {
           onOpenSettings={() => openSettings()}
           draftCounts={draftCounts}
         />
-        <LibraryPanel onBrowse={() => { setView({ kind: "browser" }); clearSelection(); }} />
         <SidebarInset
           className={cn(
             "frame min-w-0 overflow-hidden",

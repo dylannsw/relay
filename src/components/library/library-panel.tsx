@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconArrowBackUp, IconArrowLeft, IconFile, IconFolder, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldX, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
+import { IconArrowBackUp, IconFile, IconFolder, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldX, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
 import { api, errorText, type BrowserDownload, type DownloadAction } from "@/api";
 import type { HistoryVisit } from "@/types";
 import { siteLabel } from "@/browser/address";
@@ -11,7 +11,6 @@ import { bytes } from "@/format";
 import historySprite from "@/assets/zen/library-history-sprite.svg?raw";
 import downloadsSprite from "@/assets/zen/library-downloads-sprite.svg?raw";
 import { Sprite, type SpriteCue } from "@/components/library/sprite";
-import { SidebarBrand } from "@/components/title-bar";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
@@ -55,47 +54,38 @@ function dayLabel(day: number) {
   return text.charAt(0).toLocaleUpperCase() + text.slice(1);
 }
 
-/** The panel that slides over the sidebar (library/store.ts): a rail of sections beside the section's own list. */
+/**
+ * The Library, in the sidebar in place of its usual contents (app-sidebar.tsx), at the sidebar's own width:
+ * its sections' icons along the top, then the open section's search field and list. Closing it is the back
+ * button in the sidebar's footer, where the Library button sits.
+ */
 export function LibraryPanel({ onBrowse }: { onBrowse: () => void }) {
-  const { open, shown, tab } = useLibrary();
-  // Escape closes the panel, from wherever focus is. The search field keeps the key while it has text to
+  const { tab } = useLibrary();
+  // Escape closes the Library, from wherever focus is. The search field keeps the key while it has text to
   // clear, and a menu or dialog that is open has it first.
   useEffect(() => {
-    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[role=dialog], [role=alertdialog], [role=menu]")) setLibrary(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
+  }, []);
   return (
-    <div
-      data-library=""
-      data-shown={shown || undefined}
-      inert={!open}
-      className="fixed inset-y-0 left-0 flex bg-sidebar text-sidebar-foreground"
-      style={{
-        width: "var(--library-width)",
-        transform: "translateX(calc(-100% * (1 - var(--library))))",
-        visibility: shown ? "visible" : "hidden",
-      }}
-    >
-      <Rail />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div data-tauri-drag-region className="h-(--window-strip-height) shrink-0" />
-        {shown && (tab === "history" ? <HistorySection onBrowse={onBrowse} /> : <DownloadsSection onBrowse={onBrowse} />)}
-      </div>
+    <div data-library="" className="flex min-h-0 flex-1 flex-col">
+      <Sections />
+      {tab === "history" ? <HistorySection onBrowse={onBrowse} /> : <DownloadsSection onBrowse={onBrowse} />}
     </div>
   );
 }
 
-function Rail() {
+/** The sections, side by side above the search field: Zen's icons, each over its name. */
+function Sections() {
   const { tab } = useLibrary();
   const [cue, setCue] = useState<SpriteCue>(null);
   useEffect(() => {
     setCue((c) => ({ kind: "play", n: (c?.n ?? 0) + 1 }));
   }, [tab]);
-  const tabStyle = "flex flex-col items-center gap-1 rounded-[10px] px-3 py-4 text-[12px] font-medium [--sprite-fill:transparent] [--sprite-stroke:currentColor] hover:bg-tint-hover aria-[current=page]:bg-sidebar-accent aria-[current=page]:[--sprite-fill:color-mix(in_srgb,var(--brand),white_60%)] aria-[current=page]:[--sprite-stroke:var(--brand)] dark:aria-[current=page]:[--sprite-fill:color-mix(in_srgb,var(--brand),black_60%)]";
+  const tabStyle = "flex flex-col items-center gap-1 rounded-[10px] px-2 py-2.5 text-[12px] font-medium [--sprite-fill:transparent] [--sprite-stroke:currentColor] hover:bg-tint-hover aria-[current=page]:bg-sidebar-accent aria-[current=page]:[--sprite-fill:color-mix(in_srgb,var(--brand),white_60%)] aria-[current=page]:[--sprite-stroke:var(--brand)] dark:aria-[current=page]:[--sprite-fill:color-mix(in_srgb,var(--brand),black_60%)]";
   const [clearing, setClearing] = useState<(typeof CLEAR_RANGES)[number] | null>(null);
   const clear = async () => {
     const range = clearing;
@@ -110,9 +100,8 @@ function Rail() {
     }
   };
   return (
-    <nav aria-label="Library" className="relative grid w-27.5 shrink-0 grid-rows-[1fr_auto_1fr]">
-      <SidebarBrand />
-      <div className="flex flex-col gap-2 px-2.5">
+    <nav aria-label="Library" className="shrink-0 px-1.5 pt-2">
+      <div className="grid grid-cols-2 gap-1">
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <button
@@ -144,16 +133,6 @@ function Rail() {
           <Sprite svg={downloadsSprite} size={20} cue={tab === "downloads" ? cue : null} />
           Downloads
         </button>
-      </div>
-      <div className="self-end px-3.5 pb-4">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="Close Library" onClick={() => setLibrary(false)}>
-              <IconArrowLeft className="size-5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">Close Library</TooltipContent>
-        </Tooltip>
       </div>
       <AlertDialog open={!!clearing} onOpenChange={(o) => !o && setClearing(null)}>
         <AlertDialogContent>
@@ -229,11 +208,11 @@ function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
   const term = query.trim().toLowerCase();
   const matches = rows?.filter((row) => (row.name + " " + row.host).toLowerCase().includes(term));
   return (
-    <section aria-label="Downloads" className="flex min-w-0 flex-1 flex-col">
-      <div className="px-3.5 pt-4 pb-2">
+    <section aria-label="Downloads" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="px-1.5 pt-2 pb-2">
         <SearchField autoFocus value={query} onValueChange={setQuery} placeholder="Search Downloads…" aria-label="Search Downloads" />
       </div>
-      <ScrollArea className="flex-1" viewportClassName="px-2.5 pb-2.5">
+      <ScrollArea className="flex-1" viewportClassName="px-1.5 pb-2">
         {!matches ? <div className="flex justify-center py-3"><Spinner /></div> : !matches.length ? (
           <Empty className="flex-none px-3 py-8">
             <EmptyHeader><EmptyDescription>{term ? "No downloads found" : "Files you download will show up here."}</EmptyDescription></EmptyHeader>
@@ -283,7 +262,9 @@ function DownloadRow({ row, act, ask }: { row: BrowserDownload; act: (action: Do
   const detail = live ? (active ? transfer : "Paused · " + progress)
     : [complete ? bytes(received) : status === "blocked" ? "Blocked by Windows security" : status === "failed" ? "Interrupted" : "Canceled", row.host].filter(Boolean).join(" · ");
   return (
-    <div data-download-row="" className="group/row relative flex min-w-0 items-center gap-2 rounded-xl py-2 pr-1.5 pl-3">
+    // At the sidebar's width the row's buttons take no room until they show (on hover or focus, as a history
+    // row's do), so the name and progress keep the whole line; the ring at the start still shows how far it is.
+    <div data-download-row="" className="group/row relative flex min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2">
       {live ? (
         <svg viewBox="0 0 24 24" role="progressbar" aria-label={row.name} aria-valuenow={percent}
           className={cn("size-5 shrink-0 -rotate-90", active ? "text-(--brand)" : "text-muted-foreground", active && percent === undefined && "motion-safe:animate-spin")}>
@@ -293,19 +274,19 @@ function DownloadRow({ row, act, ask }: { row: BrowserDownload; act: (action: Do
       ) : status === "blocked" ? <IconShieldX className="size-5 shrink-0 text-destructive" />
         : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
       <button type="button" disabled={!complete} onClick={() => row.risky ? ask() : act("open")} title={row.name}
-        className="flex min-w-0 flex-1 flex-col text-left">
+        className="flex min-w-0 flex-1 flex-col text-left group-focus-within/row:pr-16 group-hover/row:pr-16">
         <bdi className="w-full truncate text-sm font-medium">{row.name}</bdi>
         <span className="w-full truncate text-xs text-muted-foreground" title={detail}>{detail}</span>
       </button>
-      <div className={cn("flex shrink-0 gap-0.5", !live && "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100")}>
+      <div className="absolute top-1/2 right-1.5 flex -translate-y-1/2 gap-0.5 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
         {live ? <>
-          {active ? <RowAction size="icon-sm" label="Pause download" onClick={() => act("pause")}><IconPlayerPause /></RowAction>
-            : <RowAction size="icon-sm" label="Resume download" onClick={() => act("resume")}><IconPlayerPlay /></RowAction>}
-          <RowAction size="icon-sm" label="Cancel download" onClick={() => act("cancel")}><IconX /></RowAction>
+          {active ? <RowAction label="Pause download" onClick={() => act("pause")}><IconPlayerPause /></RowAction>
+            : <RowAction label="Resume download" onClick={() => act("resume")}><IconPlayerPlay /></RowAction>}
+          <RowAction label="Cancel download" onClick={() => act("cancel")}><IconX /></RowAction>
         </> : <>
-          {complete ? <RowAction size="icon-sm" label="Show in folder" onClick={() => act("reveal")}><IconFolder /></RowAction>
-            : row.retryable && status !== "blocked" && <RowAction size="icon-sm" label="Retry download" onClick={() => act("retry")}><IconRefresh /></RowAction>}
-          <RowAction size="icon-sm" label="Remove from list" onClick={() => act("remove")}><IconX /></RowAction>
+          {complete ? <RowAction label="Show in folder" onClick={() => act("reveal")}><IconFolder /></RowAction>
+            : row.retryable && status !== "blocked" && <RowAction label="Retry download" onClick={() => act("retry")}><IconRefresh /></RowAction>}
+          <RowAction label="Remove from list" onClick={() => act("remove")}><IconX /></RowAction>
         </>}
       </div>
     </div>
@@ -398,11 +379,11 @@ function HistorySection({ onBrowse }: { onBrowse: () => void }) {
   };
 
   return (
-    <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
-      <div className="px-3.5 pt-4 pb-2">
+    <section aria-label="History" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="px-1.5 pt-2 pb-2">
         <SearchField ref={search} value={query} onValueChange={setQuery} placeholder="Search History…" aria-label="Search History" />
       </div>
-      <ScrollArea className="flex-1" viewportClassName="px-2.5 pb-2.5">
+      <ScrollArea className="flex-1" viewportClassName="px-1.5 pb-2">
         {state !== "loading" && rows.length === 0 ? (
           <Empty className="flex-none px-3 py-8">
             <EmptyHeader>
@@ -434,7 +415,7 @@ function HistorySection({ onBrowse }: { onBrowse: () => void }) {
 function Row({ row, onOpen, onForget }: { row: HistoryVisit; onOpen: () => void; onForget: () => void }) {
   return (
     <div data-history-row="" className="group/row relative">
-      <button type="button" onClick={onOpen} className="flex w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2 text-left">
+      <button type="button" onClick={onOpen} className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left">
         {localPng(row.icon) ? (
           <img src={row.icon} alt="" draggable={false} className="size-4 shrink-0 rounded-[3px]" />
         ) : (
@@ -456,11 +437,11 @@ function Row({ row, onOpen, onForget }: { row: HistoryVisit; onOpen: () => void;
   );
 }
 
-function RowAction({ label, onClick, children, size = "icon-xs" }: { label: string; onClick: () => void; children: React.ReactNode; size?: "icon-xs" | "icon-sm" }) {
+function RowAction({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size={size} aria-label={label} onClick={onClick}>{children}</Button>
+        <Button variant="ghost" size="icon-xs" aria-label={label} onClick={onClick}>{children}</Button>
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>

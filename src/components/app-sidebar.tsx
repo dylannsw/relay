@@ -2,6 +2,7 @@ import { SidebarBrand } from "@/components/title-bar";
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   IconAlertCircle,
+  IconArrowLeft,
   IconBriefcase,
   IconBriefcase2,
   IconFolder,
@@ -40,12 +41,14 @@ import {
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/shortcut-kbd";
 import { Sprite, type SpriteCue } from "@/components/library/sprite";
-import { toggleLibrary, useLibrary } from "@/library/store";
+import { setLibrary, toggleLibrary, useLibrary } from "@/library/store";
+import { LibraryPanel } from "@/components/library/library-panel";
 import { useDownloads } from "@/downloads/store";
 import { DownloadCard } from "@/components/downloads/download-card";
 import librarySprite from "@/assets/zen/library-sprite.svg?raw";
@@ -697,9 +700,11 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
 
 /**
  * The row at the foot of the sidebar: the Library (Zen's icon, which plays as the pointer reaches it and
- * opens the panel that slides over the sidebar) and Settings.
+ * shows the Library in the sidebar) and Settings. While the Library is up, its button is the way back, in
+ * the same place, so the footer itself never moves.
  */
 function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
+  const { open: library } = useLibrary();
   const [cue, setCue] = useState<SpriteCue>(null);
   const next = (kind: "in" | "out" | "play") => setCue((c) => ({ kind, n: (c?.n ?? 0) + 1 }));
   // A download's icon has just landed on this button: the icon plays once, as it does for the pointer.
@@ -711,25 +716,38 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
   }, [landed]);
   return (
     <div className="flex items-center justify-between">
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Library"
-            data-library-button=""
-            onClick={() => toggleLibrary("history")}
-            onPointerEnter={() => next("in")}
-            onPointerLeave={() => next("out")}
-            className="dark:[--sprite-glow:white]"
-          >
-            <Sprite svg={librarySprite} size={20} cue={cue} />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="top" align="start">
-          Library <ShortcutKbd id="history" />
-        </TooltipContent>
-      </Tooltip>
+      {library ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label="Close Library" onClick={() => setLibrary(false)}>
+              <IconArrowLeft className="size-5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" align="start">
+            Close Library <ShortcutKbd id="history" />
+          </TooltipContent>
+        </Tooltip>
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Library"
+              data-library-button=""
+              onClick={() => toggleLibrary("history")}
+              onPointerEnter={() => next("in")}
+              onPointerLeave={() => next("out")}
+              className="dark:[--sprite-glow:white]"
+            >
+              <Sprite svg={librarySprite} size={20} cue={cue} />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" align="start">
+            Library <ShortcutKbd id="history" />
+          </TooltipContent>
+        </Tooltip>
+      )}
       <Tooltip>
         <TooltipTrigger asChild>
           <Button variant="ghost" size="icon" aria-label="Settings" onClick={onOpenSettings}>
@@ -745,10 +763,27 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
 }
 
 export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings, draftCounts, className }: Props) {
-  const { shown } = useLibrary();
+  const { open: library } = useLibrary();
+  // The Library lives in the sidebar, so asking for it (its shortcut, the command bar, a download card) with the
+  // sidebar folded away brings the sidebar back.
+  const { open: sidebarOpen, setOpen: setSidebarOpen } = useSidebar();
+  useEffect(() => {
+    if (library && !sidebarOpen) setSidebarOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [library]);
   return (
-    <Sidebar inert={shown} variant="inset" className={className}>
+    <Sidebar variant="inset" className={className}>
       <SidebarBrand />
+      {/* The Library takes the sidebar's place between the brand and the footer, which stay put. What it covers
+          stays mounted (so what you folded or unfolded is kept) and fades back in when it closes. */}
+      {library && (
+        <div className="flex min-h-0 flex-1 flex-col animate-in fade-in slide-in-from-right-6 duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
+          <LibraryPanel onBrowse={() => onView({ kind: "browser" })} />
+        </div>
+      )}
+      {/* Only fades: the items inside slide in again by themselves as they show (Hub from the left, Code from
+          the right), and a slide here would add to theirs. */}
+      <div hidden={library} className="flex min-h-0 flex-1 flex-col animate-in fade-in duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
       {/* Pinned: the items below scroll under it, fading out at the edge like the model list. */}
       <SidebarGroup className={cn(GUTTER, "pb-0 shrink-0")}>
         <ModeSwitch view={view} onView={onView} />
@@ -781,12 +816,13 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
 
         </div>
       </SidebarContent>
+      </div>
 
       <SidebarFooter className="shrink-0 p-0">
         <DownloadCard />
         {/* Extend the divider through the sidebar's 8px outer padding. */}
         <div aria-hidden className="menu-divider -mx-2 shrink-0" />
-        {view.kind === "code" && (
+        {view.kind === "code" && !library && (
           <SidebarMenu className={GUTTER}>
             <SidebarMenuItem>
               <ArchivedMenu />

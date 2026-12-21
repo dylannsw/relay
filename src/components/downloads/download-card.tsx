@@ -40,7 +40,8 @@ const isLive = (row: BrowserDownload) => row.status === "active" || row.status =
  */
 export function DownloadCard() {
   const { shown } = useDownloads();
-  const { shown: covered } = useLibrary();
+  // The Library has the sidebar (its Downloads lists these anyway).
+  const { open: covered } = useLibrary();
   const { open, isMobile, openMobile } = useSidebar();
   const [expanded, setExpanded] = useState(false);
   const [heights, setHeights] = useState<Record<string, number>>({});
@@ -51,7 +52,8 @@ export function DownloadCard() {
     if (shown.length <= 1) setExpanded(false);
   }, [shown.length]);
 
-  if (!shown.length) return null;
+  // Not under the Library: its Downloads section lists these, and its list needs the room. (Their timers wait.)
+  if (!shown.length || covered) return null;
   // A card that has just arrived is measured before paint; until then it borrows the height of one
   // already measured, so the cards behind never start from nothing and grow back.
   const known = shown.map((r) => heights[r.id]).find((h) => h !== undefined) ?? 0;

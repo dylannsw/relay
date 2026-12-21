@@ -18,7 +18,7 @@ import { PillTabs } from "@/components/mail-list";
 import { cn } from "@/lib/utils";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { leave, onShow } from "@/browser/layer";
-import { CARD_WIDTH, cardLeft } from "@/browser/card-anchor";
+import { CARD_WIDTH } from "@/browser/card-anchor";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
 
 type Request = { tab: number; right: number; y: number };
@@ -124,15 +124,24 @@ export function SiteSettings() {
   const slideIn = cn(slide && "animate-in fade-in duration-300 ease-(--ease-out-soft) motion-reduce:animate-none", slide === "in" && "slide-in-from-right-6", slide === "back" && "slide-in-from-left-6");
 
   return (
-    <div className="fixed z-50" style={{ left: cardLeft(open.right), top: open.y, width: CARD_WIDTH }}>
+    // Spans from the window's left edge to the card's right edge, so the card hangs from its right at whatever
+    // width it takes, and never closer than 8px to the window's left.
+    <div className="pointer-events-none fixed left-0 z-50 flex justify-end pl-2" style={{ top: open.y, width: open.right }}>
     <div
       ref={card} role="group" aria-label="Site information" data-site-popover="" data-layer="modal" data-layer-motion=""
-      className="menu-glass origin-top-right rounded-[14px] corner-smooth p-3 text-sm text-popover-foreground select-none animate-in fade-in-0 zoom-in-95 slide-in-from-top-2 duration-150"
+      style={{ minWidth: CARD_WIDTH }}
+      className="pointer-events-auto menu-glass origin-top-right rounded-[14px] corner-smooth p-3 text-sm text-popover-foreground select-none animate-in fade-in-0 zoom-in-95 slide-in-from-top-2 duration-150"
     >
+      {/* The card's width, the same on every page: the full permission list, laid out but unseen, so its longest
+          name and widest switch set it in whatever font Relay is using. Everything else is contained (it fits the
+          width, it doesn't push it), so a long host or certificate wraps or truncates instead of widening the card. */}
+      <div aria-hidden inert className="invisible h-0 overflow-hidden">
+        <PermissionList sizer saved={saved} onChange={setPermission} />
+      </div>
       {/* Only what changes between pages moves: the header's title and the body slide, while the card, the
           header's height and the divider under it stay put. Both headers are the back button's height (24px)
           so the divider sits at the same place on every page. */}
-      <div className="mb-2 h-6">
+      <div className="mb-2 h-6 contain-inline-size">
         <div key={page} className={cn("flex h-full items-center gap-1", page === "main" && "px-0.5", slideIn)}>
           {page === "main" ? (
             <bdi dir="ltr" className="min-w-0 flex-1 truncate font-semibold">{info.host}</bdi>
@@ -150,7 +159,7 @@ export function SiteSettings() {
           sliding in shows from the card's edge (and the main page's full-width divider still reaches it). */}
       <div
         style={{ height: bodyHeight }}
-        className={cn("overflow-clip [overflow-clip-margin:12px]", slide && "transition-[height] duration-300 ease-(--ease-out-soft) motion-reduce:transition-none")}
+        className={cn("overflow-clip [overflow-clip-margin:12px] contain-inline-size", slide && "transition-[height] duration-300 ease-(--ease-out-soft) motion-reduce:transition-none")}
       >
       <div ref={body} key={page} className={cn("relative isolate", page === "main" ? "pt-1.5" : "pt-2", slideIn)}>
       <SidebarHoverPill rows={ROWS} active='[aria-checked="true"]' className="menu-hover-pill" />
@@ -179,9 +188,9 @@ export function SiteSettings() {
           {page === "permissions" && (
             <>
               <PermissionList saved={saved} onChange={setPermission} />
-              <div className="mt-2 flex justify-end">
-                <Button variant="ghost" size="sm" disabled={info.permissions.length === 0} onClick={reset}>Reset permissions</Button>
-              </div>
+              <Footer>
+                <Button variant="tinted" size="sm" disabled={info.permissions.length === 0} onClick={reset}>Reset permissions</Button>
+              </Footer>
             </>
           )}
         </>
@@ -210,21 +219,37 @@ function Link({ icon: Icon, children, hint, tone, onClick }: { icon: Icon; child
   );
 }
 
-/** One row per permission: its icon and name, with the stock PillTabs picking Ask / Allow / Block. */
-function PermissionList({ kinds, saved, onChange }: { kinds?: string[]; saved: (kind: string) => State; onChange: (kind: string, s: State) => void }) {
+/** A page's closing action: under a full-width etched divider, at the right, in line with the switches. */
+function Footer({ children }: { children: ReactNode }) {
   return (
-    <ul className="flex flex-col gap-1">
+    <>
+      <div className="menu-divider -mx-3 mt-3" />
+      <div className="flex justify-end gap-2 px-1.5 pt-3">{children}</div>
+    </>
+  );
+}
+
+/**
+ * One row per permission: its icon and name, with the stock PillTabs picking Ask / Allow / Block. A grid, so the
+ * names share one column as wide as the longest, and the switches all end at the right edge: the longest name is
+ * 16px (gap-x-2 + pr-2) from the switch column, and the card is as wide as that needs (the `sizer` copy).
+ */
+function PermissionList({ kinds, saved, onChange, sizer }: { kinds?: string[]; saved: (kind: string) => State; onChange: (kind: string, s: State) => void; sizer?: boolean }) {
+  return (
+    <ul className="grid grid-cols-[auto_auto_1fr] items-center gap-x-2 gap-y-1 px-1.5">
       {PERMISSIONS.filter(p => !kinds || kinds.includes(p.kind)).map(({ kind, label, icon: Icon, ask }) => (
-        <li key={kind} className="flex items-center gap-2 px-1.5">
+        <li key={kind} className="col-span-full grid grid-cols-subgrid items-center">
           <Icon className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-          <PillTabs
-            id={`permission-${kind}`}
-            value={saved(kind)}
-            items={[{ id: "ask", label: ask }, { id: "allow", label: "Allow" }, { id: "block", label: "Block" }] as const}
-            onChange={s => onChange(kind, s)}
-            triggerClass="px-2 text-xs"
-          />
+          <span className="pr-2 whitespace-nowrap">{label}</span>
+          <div className="justify-self-end">
+            <PillTabs
+              id={`permission-${kind}${sizer ? "-sizer" : ""}`}
+              value={saved(kind)}
+              items={[{ id: "ask", label: ask }, { id: "allow", label: "Allow" }, { id: "block", label: "Block" }] as const}
+              onChange={s => onChange(kind, s)}
+              triggerClass="px-2 text-xs"
+            />
+          </div>
         </li>
       ))}
     </ul>
@@ -281,6 +306,7 @@ function Cookies({ info, tab, onCleared }: { info: Info; tab: number; onCleared:
     invoke("browser_clear_site_cookies", { tab }).then(() => { setConfirming(false); onCleared(); }).catch(() => setFailed(true));
   };
   return (
+    <>
     <div className="flex flex-col gap-2">
       {total === 0 ? <p className="px-1.5 text-muted-foreground">This site isn't storing any cookies.</p> : (
         <ul className="flex flex-col gap-1">
@@ -293,18 +319,21 @@ function Cookies({ info, tab, onCleared }: { info: Info; tab: number; onCleared:
         </ul>
       )}
       {failed && <p className="px-1.5 text-xs text-destructive">Couldn't clear the cookies.</p>}
-      {total > 0 && (confirming ? (
-        <div className="flex flex-col gap-2 px-1.5">
-          <p className="text-xs leading-snug text-muted-foreground">This signs you out of {info.host}.</p>
-          <div className="flex justify-end gap-2">
+      {total > 0 && confirming && <p className="px-1.5 text-xs leading-snug text-muted-foreground">This signs you out of {info.host}.</p>}
+    </div>
+    {total > 0 && (
+      <Footer>
+        {confirming ? (
+          <>
             <Button variant="ghost" size="sm" onClick={() => setConfirming(false)}>Cancel</Button>
             <Button size="sm" variant="destructive" onClick={clear}>Clear cookies</Button>
-          </div>
-        </div>
-      ) : (
-        <div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>Clear cookies</Button></div>
-      ))}
-    </div>
+          </>
+        ) : (
+          <Button variant="tinted" size="sm" onClick={() => setConfirming(true)}>Clear cookies</Button>
+        )}
+      </Footer>
+    )}
+    </>
   );
 }
 
