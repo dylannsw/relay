@@ -310,10 +310,17 @@ pub async fn browser_zoom(app: AppHandle, id: u32, action: String) -> Result<()>
     imp::run_wait(&app, move |app| imp::zoom(app, id, &action)).await
 }
 
-/// Makes `id` the tab that shows; `focus` moves keyboard focus into the page.
+/// Makes `id` the tab that shows; `focus` moves keyboard focus into the page. `background` is the page
+/// area's colour, which a tab shows until its first page has loaded.
 #[tauri::command]
-pub async fn browser_activate(app: AppHandle, id: u32, focus: bool) -> Result<()> {
-    imp::run_wait(&app, move |app| imp::activate(app, id, focus)).await
+pub async fn browser_activate(app: AppHandle, id: u32, focus: bool, background: Option<[u8; 3]>) -> Result<()> {
+    imp::run_wait(&app, move |app| {
+        if let Some(rgb) = background {
+            imp::set_loading_background(rgb);
+        }
+        imp::activate(app, id, focus)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -528,6 +535,8 @@ mod imp {
         blocked_certificate: Option<(String, String)>,
         /// Where the last navigation was headed when it failed (no connection, a name that doesn't resolve...), until the next one starts.
         load_failed: Option<String>,
+        /// The tab still shows `loading_background`, not white, behind its page.
+        loading_background: bool,
     }
 
     impl Instance {
@@ -608,7 +617,12 @@ mod imp {
         unload_after: Option<Option<Duration>>,
         /// Settings > Browser: the tracking prevention level for every tab, once the interface has sent it.
         tracking: Option<COREWEBVIEW2_TRACKING_PREVENTION_LEVEL>,
+        /// What a new tab shows until its first page has loaded: the page area's colour, as last sent.
+        loading_background: Option<COREWEBVIEW2_COLOR>,
     }
+
+    /// WebView2's own default, which pages that set no background are written for.
+    const PAGE_WHITE: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR { A: 255, R: 255, G: 255, B: 255 };
 
     impl Browser {
         fn start(&mut self, id: u32, url: String) -> u32 {
@@ -616,7 +630,7 @@ mod imp {
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             self.instances.insert(
                 id,
-                Instance { generation, url, navigation: None, navigation_uri: String::new(), queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0, blocked_certificate: None, load_failed: None },
+                Instance { generation, url, navigation: None, navigation_uri: String::new(), queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0, blocked_certificate: None, load_failed: None, loading_background: false },
             );
             generation
         }
@@ -743,16 +757,21 @@ mod imp {
     }
 
     /// Makes a controller in the tabs' profile, never Relay's own. A runtime too old for named
-    /// profiles refuses here instead of falling back to Relay's profile.
+    /// profiles refuses here instead of falling back to Relay's profile. `background` is set before the
+    /// controller exists: set afterwards, its first frame can still be white.
     unsafe fn create_controller(
         env: &ICoreWebView2Environment,
         hwnd: HWND,
+        background: Option<COREWEBVIEW2_COLOR>,
         handler: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
     ) -> windows::core::Result<()> {
         let env = env.cast::<ICoreWebView2Environment10>()?;
         let options = env.CreateCoreWebView2ControllerOptions()?;
         options.SetProfileName(&HSTRING::from(PROFILE))?;
         options.SetIsInPrivateModeEnabled(false)?;
+        if let (Some(color), Ok(options)) = (background, options.cast::<ICoreWebView2ControllerOptions3>()) {
+            options.SetDefaultBackgroundColor(color)?;
+        }
         env.CreateCoreWebView2ControllerWithOptions(hwnd, &options, handler)
     }
 
@@ -857,7 +876,7 @@ mod imp {
                             )
                         }
                     }));
-                    if let Err(e) = unsafe { create_controller(env, hwnd, &handler) } {
+                    if let Err(e) = unsafe { create_controller(env, hwnd, None, &handler) } {
                         eprintln!("browser: couldn't open the browser profile: {e}");
                     }
                 }),
@@ -949,6 +968,9 @@ mod imp {
                 }
                 let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
                 creating.host = Some(hwnd);
+                // A pop-up with no address may never load a page: its opener writes into the blank one.
+                let background = with(|b| b.loading_background).filter(|_| popup.is_none() || super::web_url(&url).is_ok());
+                with(|b| if let Some(i) = b.instances.get_mut(&id) { i.loading_background = background.is_some() });
                 let handle = app.clone();
                 let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
                     let mut guard = creating;
@@ -1002,7 +1024,7 @@ mod imp {
                     report(&handle, id, &webview);
                     Ok(())
                 }));
-                if let Err(e) = unsafe { create_controller(env, hwnd, &handler) } {
+                if let Err(e) = unsafe { create_controller(env, hwnd, background, &handler) } {
                     eprintln!("browser: couldn't open a tab: {e}");
                 }
             }),
@@ -1138,6 +1160,15 @@ mod imp {
             })),
             &mut token,
         )?;
+        if let Ok(w2) = webview.cast::<ICoreWebView2_2>() {
+            w2.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    page_arrived(id, generation);
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
         let on = changed(app);
         let handle_favicon = app.clone();
         webview.add_NavigationCompleted(
@@ -1153,6 +1184,10 @@ mod imp {
                         i.complete(nav);
                     }
                 });
+                // One that ended without a page (a download, a failed load) has no document to wait for.
+                if with(|b| b.instances.get(&id).is_some_and(|i| i.navigation.is_none())) {
+                    page_arrived(id, generation);
+                }
                 let mut ok = BOOL::default();
                 let _ = args.IsSuccess(&mut ok);
                 if !ok.as_bool() {
@@ -1302,6 +1337,27 @@ mod imp {
             &mut token,
         )?;
         Ok(())
+    }
+
+    pub fn set_loading_background([r, g, b]: [u8; 3]) {
+        with(|browser| browser.loading_background = Some(COREWEBVIEW2_COLOR { A: 255, R: r, G: g, B: b }));
+    }
+
+    /// The tab's first page is in: what's behind it goes back to white, or a page that sets no background
+    /// would have its black text on Relay's dark one. Later pages keep white: the one before stays up until
+    /// the next has something to draw.
+    fn page_arrived(id: u32, generation: u32) {
+        let controller = with(|b| {
+            let i = b.instances.get_mut(&id).filter(|i| i.generation == generation)?;
+            if !std::mem::take(&mut i.loading_background) {
+                return None;
+            }
+            b.tabs.get(&id).map(|t| t.controller.clone())
+        });
+        if let Some(controller) = controller.and_then(|c| c.cast::<ICoreWebView2Controller2>().ok()) {
+            // SAFETY: main thread.
+            let _ = unsafe { controller.SetDefaultBackgroundColor(PAGE_WHITE) };
+        }
     }
 
     fn valid_url(text: &str) -> bool {
@@ -3033,6 +3089,21 @@ mod imp {
             for id in [20, 21, 22] {
                 close(id).unwrap();
             }
+            // A new tab shows the page area's colour until its page is in, then white behind it again.
+            set_loading_background([17, 17, 17]);
+            create_tab(&handle, 30, site.url.clone(), None).unwrap();
+            let behind = || with(|b| {
+                let controller = b.tabs.get(&30)?.controller.cast::<ICoreWebView2Controller2>().unwrap();
+                let mut color = COREWEBVIEW2_COLOR::default();
+                unsafe { controller.DefaultBackgroundColor(&mut color).unwrap() };
+                Some((color.A, color.R, color.G, color.B))
+            });
+            let first = std::cell::Cell::new(None);
+            pump(&mut app, &|| { first.set(behind()); first.get().is_some() });
+            assert_eq!(first.get(), Some((255, 17, 17, 17)));
+            pump(&mut app, &|| behind() == Some((255, 255, 255, 255)));
+            println!("A loading tab showed Relay's colour, then white behind its page");
+            close(30).unwrap();
             close(12).unwrap();
             assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty()));
             with(|b| b.env = None);
@@ -3115,6 +3186,7 @@ mod imp {
     pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> {
         Ok(())
     }
+    pub fn set_loading_background(_: [u8; 3]) {}
     pub fn reset() {}
     pub fn zoom(_: &AppHandle, _: u32, _: &str) -> Result<()> {
         Ok(())

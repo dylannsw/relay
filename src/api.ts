@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { pageBackground } from "./browser/page-background";
 import type {
   BookmarkBoard, BookmarkMedia, BookmarkNoteChange, BookmarksConfig, BookmarksSnapshot, BookmarkWriteOutcome, OrikoPreview, OrikoResult,
   BookmarkTarget, NewBookmark, BookmarkHandoff, CaptureOutcome, CaptureRequest, CaptureStage,
@@ -291,7 +292,8 @@ export const api = {
     open: (url: string) => invoke<number>("browser_open", { url }),
     navigate: (id: number, url: string) => invoke<void>("browser_navigate", { id, url }),
     command: (id: number, action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_command", { id, action }),
-    activate: (id: number, focus: boolean) => invoke<void>("browser_activate", { id, focus }),
+    /** `background`: what the tab shows until its page has drawn, if this loads it. */
+    activate: (id: number, focus: boolean) => invoke<void>("browser_activate", { id, focus, background: pageBackground() }),
     close: (id: number) => invoke<void>("browser_close", { id }),
     /** The most common colour along the top of a tab's visible page, or null. */
     topColor: (id: number) =>
