@@ -610,7 +610,15 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   // Stable, as is onReply, so opening and closing a panel doesn't draw the whole conversation again.
   const openGitNow = useRef(openGit);
   openGitNow.current = openGit;
-  const openChange = useCallback((path: string, line?: number) => openGitNow.current(path, line), []);
+  const projectPathNow = useRef(project?.path);
+  projectPathNow.current = project?.path;
+  // A link to a folder opens it in File Explorer; the panel only shows files. Unreadable as a folder
+  // (or no project folder): it goes to the panel as before.
+  const openChange = useCallback((path: string, line?: number) => {
+    const cwd = projectPathNow.current;
+    if (!cwd) return openGitNow.current(path, line);
+    api.agent.openFolder(cwd, path).then((isFolder) => isFolder || openGitNow.current(path, line), () => openGitNow.current(path, line));
+  }, []);
   const reply = useCallback((text: string) => queueMessage(session.id, text), [session.id]);
 
   // Your messages' Rewind and Edit (items.tsx), as in the Claude app. Claude sessions only, and

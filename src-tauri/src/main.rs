@@ -286,6 +286,7 @@ fn main() {
             // Claude processes don't outlive Relay.
             if let tauri::RunEvent::Exit = event {
                 if let Some(agent) = app.try_state::<Arc<agent::Agent>>() {
+            agent::git::agent_open_folder,
                     agent.shutdown();
                 }
             }

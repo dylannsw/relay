@@ -107,6 +107,19 @@ pub async fn agent_read_file(cwd: String, path: String) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// A reply's link to a folder opens it in File Explorer (the changes panel shows files only).
+/// Returns whether `path` (absolute, or relative to `cwd`) was a folder; a file is left to the panel.
+#[tauri::command]
+pub async fn agent_open_folder(app: tauri::AppHandle, cwd: String, path: String) -> Result<bool> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = Path::new(&cwd).join(&path); // an absolute `path` replaces `cwd`
+    if !target.is_dir() {
+        return Ok(false);
+    }
+    app.opener().open_path(target.to_string_lossy(), None::<&str>).map_err(|e| msg(e.to_string()))?;
+    Ok(true)
+}
+
 /// A file a turn changed, with the lines it added and removed (None for a binary file).
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

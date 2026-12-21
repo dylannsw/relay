@@ -377,7 +377,10 @@ impl Agent {
             changed
         };
         let mut threads = self.codex_refresh();
-        threads.extend(self.gemini_refresh());
+        // Only while Antigravity is already up for something else: this must not start it.
+        if self.gemini_running() {
+            threads.extend(self.gemini_refresh());
+        }
         if changed.is_empty() && threads.is_empty() {
             return;
         }
@@ -576,6 +579,12 @@ impl Agent {
         st.stamp = stamp;
         st.threads = threads;
         changed
+    }
+
+    /// Whether the Gemini reader is up. Background checks refresh only then, so Antigravity starts
+    /// when you use Gemini (open a Gemini session, or the import list), not when Relay opens.
+    fn gemini_running(&self) -> bool {
+        self.gemini.lock().unwrap().reader.as_mut().is_some_and(|r| r.alive())
     }
 
     fn gemini_threads(&self) -> Vec<gemini::Thread> {
@@ -1082,7 +1091,11 @@ impl Agent {
         let mut out: Vec<(String, i64)> = self.desktop_sessions().into_iter().filter(|d| !d.archived).map(|d| (d.cwd, d.updated_at)).collect();
         // A thread in a temp folder (a throwaway run, like Relay's own live test) makes no project.
         out.extend(self.codex_threads().into_iter().filter(|t| !codex::temp_folder(&t.cwd)).map(|t| (t.cwd, t.updated_at)));
-        out.extend(self.gemini_threads().into_iter().filter(|t| !codex::temp_folder(&t.cwd)).map(|t| (t.cwd, t.updated_at)));
+        // Antigravity's conversations only count once you use Gemini in Relay: the prune mustn't
+        // be what starts it.
+        if self.db(store::sessions).is_ok_and(|all| all.iter().any(|s| s.provider == Provider::Gemini)) {
+            out.extend(self.gemini_threads().into_iter().filter(|t| !codex::temp_folder(&t.cwd)).map(|t| (t.cwd, t.updated_at)));
+        }
         out
     }
 
@@ -1191,7 +1204,8 @@ impl Agent {
         // A Gemini session shows its conversation's latest activity, and Antigravity's title for it
         // where it has no name of its own yet.
         if out.iter().any(|s| s.provider == Provider::Gemini) {
-            let threads = self.gemini_threads();
+            // From the last list, if Antigravity is up: listing sessions mustn't start it.
+            let threads = if self.gemini_running() { self.gemini_threads() } else { self.gemini.lock().unwrap().threads.clone() };
             for s in out.iter_mut().filter(|s| s.provider == Provider::Gemini) {
                 if let Some(t) = threads.iter().find(|t| s.thread_id.as_deref() == Some(t.id.as_str())) {
                     s.updated_at = s.updated_at.max(t.updated_at);

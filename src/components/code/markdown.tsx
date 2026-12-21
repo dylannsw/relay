@@ -112,6 +112,13 @@ const components: Components = {
 /** Tables and code blocks bring their own Copy (ReplyTable, MarkdownCodeBlock). */
 const controls = { table: false, code: false, mermaid: false } as const;
 
+/**
+ * Gemini links files as `file:///C:/...`, which Streamdown's harden step always refuses (shown as
+ * "[blocked]"). A bare `C:/...` fails too (its "c:" reads as a scheme the sanitizer strips), so the
+ * drive path goes under the same made-up origin as Claude's relative links, which `fileOf` reads.
+ */
+const fileLinks = (text: string) => text.replace(/\]\(<?file:\/\/\/?([a-z]:[^)>\s]*)>?\)/gi, `](${FILE_ORIGIN}$1)`);
+
 export function Markdown({ text, streaming = false, className }: { text: string; streaming?: boolean; className?: string }) {
   return (
     <MessageResponse
@@ -130,7 +137,7 @@ export function Markdown({ text, streaming = false, className }: { text: string;
       linkSafety={{ enabled: false }}
       isAnimating={streaming}
     >
-      {text}
+      {fileLinks(text)}
     </MessageResponse>
   );
 }

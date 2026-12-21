@@ -530,3 +530,5 @@ export function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
   return JSON.stringify(e);
 }
+    /** Opens `path` in File Explorer if it's a folder (true); false for a file, which the changes panel shows. */
+    openFolder: (cwd: string, path: string) => call<boolean>("agent_open_folder", { cwd, path }),
