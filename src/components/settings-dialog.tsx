@@ -94,6 +94,7 @@ import {
   CUSTOM_ACCENT,
   customAccent,
   FONTS,
+  GRADIENT_LOOKS,
   isFontInstalled,
   setAppearance,
   TOAST_POSITIONS,
@@ -2141,6 +2142,9 @@ function AppearanceTab() {
             );
           })}
         </div>
+      </SettingRow>
+      <SettingRow title="Gradient buttons" description="How Add Bookmark looks: white text on a deeper blue, or navy text on a paler one.">
+        <PillTabs id="gradient-look" value={prefs.gradientLook} items={GRADIENT_LOOKS} onChange={(gradientLook) => setAppearance({ gradientLook })} />
       </SettingRow>
       <SettingRow title="Notification position" description="Where Relay's pop-up notifications appear.">
         <div className="flex items-center gap-2">

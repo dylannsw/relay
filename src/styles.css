@@ -1024,6 +1024,69 @@ html.menu-layer #root {
 .dark .menu-glass[data-variant="glass"]:is(:hover, [aria-expanded="true"]):not(:disabled) {
   background-color: color-mix(in srgb, var(--foreground) 10%, var(--menu-bg));
 }
+/* The gradient button (ui/gradient-button.tsx): a blue surface with a stronger or brighter blue glow near the
+   top and a pale one along the bottom, in a light rim. Its colours are its own, not the accent's. Two looks,
+   picked in Settings > Appearance: a deep one with white text, whose pale parts stay clear of the label, and
+   a pale one with navy text. Each glow is painted once, on its own layer, and only its transform animates, so
+   the compositor moves it without repainting. Unlayered, so the surface wins over Button's bg-primary and its
+   hover. */
+.gradient-button {
+  --gb-sides: linear-gradient(90deg, rgb(190 220 255 / 70%), transparent 9%, transparent 91%, rgb(190 220 255 / 70%));
+  --gb-base: linear-gradient(#1484da 65%, #7db8ff);
+  --gb-rim: linear-gradient(#b2d6ff, #b2d6ff);
+  --gb-pale: radial-gradient(closest-side, #b2d6ff, rgb(178 214 255 / 55%) 45%, rgb(178 214 255 / 0%));
+  --gb-pale-inset: 66% 12% -34%;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: #fff;
+  background: var(--gb-sides) padding-box, var(--gb-base) padding-box, var(--gb-rim) border-box;
+}
+.gradient-button[data-look="navy"] {
+  --gb-sides: linear-gradient(90deg, rgb(226 240 255 / 90%), transparent 24%, transparent 76%, rgb(226 240 255 / 90%));
+  --gb-base: linear-gradient(#7ab6ff, #72b2ff 45%, #c6dfff);
+  --gb-rim: linear-gradient(90deg, #fff, #b2d6ff 24%, #b2d6ff 76%, #fff);
+  --gb-pale: radial-gradient(closest-side, #fff, rgb(255 255 255 / 55%) 45%, rgb(255 255 255 / 0%));
+  --gb-pale-inset: 45% 12% -55%;
+  color: #04214a;
+}
+/* Light mode's icon floor would turn the icon a paler blue than its label. */
+.gradient-button .tabler-icon {
+  color: inherit;
+}
+.gradient-button::before,
+.gradient-button::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  will-change: transform;
+}
+.gradient-button::before {
+  inset: -55% 5% 0;
+  background: radial-gradient(closest-side, #2d8dfe 10%, rgb(45 141 254 / 60%) 45%, rgb(45 141 254 / 0%));
+  animation: gradient-button-blue 3s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+}
+.gradient-button::after {
+  inset: var(--gb-pale-inset);
+  background: var(--gb-pale);
+  animation: gradient-button-pale 3.8s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+}
+@keyframes gradient-button-blue {
+  from { transform: translate(-38%, 0) scale(1); }
+  to { transform: translate(38%, 10%) scale(1.15); }
+}
+@keyframes gradient-button-pale {
+  from { transform: translate(42%, 0) scale(1.15); }
+  to { transform: translate(-42%, -8%) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gradient-button::before,
+  .gradient-button::after {
+    animation: none;
+    will-change: auto;
+  }
+}
 /* The same engraving stood upright, for dividers between buttons in a row (inside a .menu-glass surface). */
 .menu-divider-upright {
   width: 0;

@@ -18,6 +18,7 @@ import { PageHeader, PageTitle } from "@/components/page-header";
 import { SelectionBar, SelectionBarAction, SelectionBarSeparator } from "@/components/selection-bar";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { GradientButton } from "@/components/ui/gradient-button";
 import { Spinner } from "@/components/ui/spinner";
 import { usePendingDeletes } from "@/lib/undo-delete";
 import { BoardManager, BoardSelect, BookmarkPropertiesDialog, MoveBookmarksDialog } from "./bookmark-editors";
@@ -198,9 +199,9 @@ export function BookmarksPage({ onOpenSettings }: { onOpenSettings: () => void }
             <div className="ml-auto" />
             <PillTabs id="bookmark-header-tile-size" value={appearance.tileSize} items={BOOKMARK_TILE_SIZES}
               triggerClass="w-8" onChange={(tileSize) => saveBookmarksAppearance({ tileSize })} />
-            <Button ref={addControl} size="sm" aria-label="Add Bookmark" onClick={addBookmark}>
+            <GradientButton ref={addControl} size="sm" aria-label="Add Bookmark" onClick={addBookmark}>
               <IconPlus /><span className="hidden sm:inline">Add Bookmark</span>
-            </Button>
+            </GradientButton>
           </>
         )}
       </PageHeader>

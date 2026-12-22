@@ -111,6 +111,14 @@ export type AppIconId = (typeof APP_ICONS)[number]["id"];
 /** The icon built into the .exe and installer (`app-icon.svg`); the others are applied at run time. */
 export const DEFAULT_APP_ICON: AppIconId = "terminal";
 
+/** The looks of the gradient button (ui/gradient-button.tsx), named by their text colour; styles.css draws them. */
+export const GRADIENT_LOOKS = [
+  { id: "white", label: "White text" },
+  { id: "navy", label: "Navy text" },
+] as const;
+
+export type GradientLook = (typeof GRADIENT_LOOKS)[number]["id"];
+
 export interface AppearancePrefs {
   accent: string;
   /** The colour-picker colour as "#rrggbb"; "" until one is picked. Kept when a preset is chosen. */
@@ -120,12 +128,14 @@ export interface AppearancePrefs {
   toastPosition: ToastPosition;
   /** The icon shown in the title bar and on the taskbar. */
   appIcon: AppIconId;
+  /** How gradient buttons (Add Bookmark) look. */
+  gradientLook: GradientLook;
   /** Play sound effects (the shockwave's). */
   sounds: boolean;
 }
 
 const KEY = "relay.appearance";
-const DEFAULTS: AppearancePrefs = { accent: "blue", customAccent: "", font: "default", toastPosition: "bottom-right", appIcon: DEFAULT_APP_ICON, sounds: true };
+const DEFAULTS: AppearancePrefs = { accent: "blue", customAccent: "", font: "default", toastPosition: "bottom-right", appIcon: DEFAULT_APP_ICON, gradientLook: "white", sounds: true };
 
 let prefs: AppearancePrefs = DEFAULTS;
 const listeners = new Set<() => void>();
@@ -143,6 +153,7 @@ function read(): AppearancePrefs {
       font: FONTS.some((x) => x.id === saved.font) ? saved.font : DEFAULTS.font,
       toastPosition: TOAST_POSITIONS.some((x) => x.id === saved.toastPosition) ? saved.toastPosition : DEFAULTS.toastPosition,
       appIcon: APP_ICONS.some((x) => x.id === saved.appIcon) ? saved.appIcon : DEFAULTS.appIcon,
+      gradientLook: GRADIENT_LOOKS.some((x) => x.id === saved.gradientLook) ? saved.gradientLook : DEFAULTS.gradientLook,
       sounds: typeof saved.sounds === "boolean" ? saved.sounds : DEFAULTS.sounds,
     };
   } catch {
