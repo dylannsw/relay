@@ -966,11 +966,11 @@ html[data-page-held] .cb-list {
 .page-still {
   --page-zoom: 0.993;
 }
-.page-still > img {
+.page-still > :is(img, canvas) {
   transition: scale 0.14s ease-out;
 }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-page-held]):has(> body > .cmdbar[data-state="open"]) .page-still > img {
+  html:not([data-page-held]):has(> body > .cmdbar[data-state="open"]) .page-still > :is(img, canvas) {
     scale: var(--page-zoom);
   }
 }

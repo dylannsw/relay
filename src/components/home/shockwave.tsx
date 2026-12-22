@@ -356,7 +356,8 @@ export function Shockwave({ ref, radii, scope, layerZ = "z-(--z-sticky)" }: {
           const r = g.getBoundingClientRect();
           g.style.setProperty("--halo-glint", glintGradient(box.left + cx - r.left, box.top + cy - r.top, px.ring, rings, dark));
         }
-        if (glints.length) lit.dataset.halo = "";
+        // Marked for the whole run: styles.css lights the glints, and the Browser page keeps its page's picture up (browser-page.tsx).
+        lit.dataset.halo = "";
         // Everything that reads --halo-r / --halo-s (they don't inherit; see styles.css): the ring
         // layer, its edge line and each glint.
         const readers = [el, ...(line ? [line] : []), ...glints];

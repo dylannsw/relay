@@ -2078,9 +2078,9 @@ pub fn agent_set_provider(agent: Ag<'_>, session_id: String, provider: Provider)
     Ok(agent.view(s))
 }
 
-/// Asks a short-lived Claude Code for your usage limits now, as /usage does: `initialize`, then a
-/// `get_usage` control request. No message is sent, so nothing is billed. None if it doesn't answer.
-async fn read_claude_usage(path: &str) -> Option<Vec<types::UsageWindow>> {
+/// Sends a short-lived Claude Code control requests and returns its answer to the one with id
+/// `want`. No message is sent, so nothing is billed. None if it doesn't answer.
+async fn ask_claude(path: &std::path::Path, requests: String, want: &str) -> Option<Value> {
     let mut cmd = tokio::process::Command::new(path);
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .stdin(Stdio::piped())
@@ -2091,14 +2091,13 @@ async fn read_claude_usage(path: &str) -> Option<Vec<types::UsageWindow>> {
     cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
-    let ask = claude::initialize("init") + &claude::control_request("usage", serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true }));
-    stdin.write_all(ask.as_bytes()).await.ok()?;
+    stdin.write_all(requests.as_bytes()).await.ok()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
     let read = async {
         while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-            if v["type"] == "control_response" && v["response"]["request_id"] == "usage" {
-                return claude::usage_report_of(&v["response"]["response"]);
+            let Ok(mut v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v["type"] == "control_response" && v["response"]["request_id"] == want {
+                return Some(v["response"]["response"].take());
             }
         }
         None
@@ -2107,6 +2106,12 @@ async fn read_claude_usage(path: &str) -> Option<Vec<types::UsageWindow>> {
     drop(stdin);
     let _ = child.kill().await;
     out
+}
+
+/// Your usage limits now, as /usage asks for them: `initialize`, then a `get_usage` request.
+async fn read_claude_usage(path: &str) -> Option<Vec<types::UsageWindow>> {
+    let ask = claude::initialize("init") + &claude::control_request("usage", serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true }));
+    claude::usage_report_of(&ask_claude(path.as_ref(), ask, "usage").await?)
 }
 
 /// How Relay reaches Claude, Codex and Gemini: each CLI, the login it uses and its usage limits.
@@ -2167,6 +2172,15 @@ pub async fn agent_gemini_models() -> Result<Vec<codex::Model>> {
     })
     .await
     .map_err(|e| msg(e.to_string()))?
+}
+
+/// The models Claude Code offers you, with each one's effort steps: its answer to `initialize`
+/// lists them. Empty without Claude Code.
+#[tauri::command]
+pub async fn agent_claude_models() -> Result<Vec<codex::Model>> {
+    let Some(path) = claude::find_cli() else { return Ok(vec![]) };
+    let answer = ask_claude(&path, claude::initialize("init"), "init").await;
+    answer.map(|v| claude::models_of(&v)).ok_or_else(|| msg("Claude Code didn't say which models it has."))
 }
 
 /// The models Codex offers you, with each one's effort steps. Empty without Codex.

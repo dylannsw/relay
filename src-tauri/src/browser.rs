@@ -369,6 +369,18 @@ pub async fn browser_still(app: AppHandle, id: u32) -> Result<tauri::ipc::Respon
     Ok(tauri::ipc::Response::new(imp::still(&app, id).await?))
 }
 
+/// Sends tab `id`'s page to `frames` as it changes (JPEGs), so what moves on it keeps moving in its picture
+/// while it's covered. One page at a time; runs until `browser_live_stop` is given the channel's id.
+#[tauri::command]
+pub async fn browser_live(app: AppHandle, id: u32, frames: tauri::ipc::Channel<tauri::ipc::Response>) -> Result<()> {
+    imp::run_wait(&app, move |app| imp::live(app, id, frames)).await
+}
+
+#[tauri::command]
+pub async fn browser_live_stop(app: AppHandle, stream: u32) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::live_stop(Some(stream))).await
+}
+
 /// The most common colour along the top `rows` of an image, bucketed to 5 bits a channel and averaged
 /// within the bucket (Zen's `commonColor`), so anti-aliasing and noise don't pull it off the page's
 /// real colour, and its share. Every other pixel across is plenty.
@@ -2529,6 +2541,84 @@ mod imp {
         .map_err(|e| msg(e.to_string()))
     }
 
+    /// A page's frames on their way to Relay: the channel's id, the tab, and the event registration.
+    struct Live {
+        stream: u32,
+        tab: u32,
+        receiver: ICoreWebView2DevToolsProtocolEventReceiver,
+        token: i64,
+    }
+
+    thread_local! {
+        static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
+    }
+
+    #[derive(serde::Deserialize)]
+    struct LiveFrame<'a> {
+        data: &'a str,
+        #[serde(rename = "sessionId")]
+        session: i64,
+    }
+
+    pub fn live(app: &AppHandle, id: u32, frames: tauri::ipc::Channel<tauri::ipc::Response>) -> Result<()> {
+        live_stop(None)?;
+        let Some((_, webview)) = tab_parts(id) else { return Ok(()) };
+        let stream = frames.id();
+        let handle = app.clone();
+        let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: main thread.
+            let json = read(|s| unsafe { args.ParameterObjectAsJson(s) });
+            let (app, frames) = (handle.clone(), frames.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let Ok(frame) = serde_json::from_str::<LiveFrame>(&json) else { return };
+                if let Ok(picture) = STANDARD.decode(frame.data) {
+                    let _ = frames.send(tauri::ipc::Response::new(picture));
+                }
+                // Answered only once it's sent: Chromium holds back new frames meanwhile, so they can't pile up.
+                let session = frame.session;
+                let _ = run(&app, move |_| {
+                    if LIVE.with(|l| l.borrow().as_ref().is_some_and(|l| l.stream == stream)) {
+                        devtools_raw(id, "Page.screencastFrameAck", serde_json::json!({ "sessionId": session }), |_| {});
+                    }
+                    Ok(())
+                });
+            });
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: main thread.
+        let receiver = unsafe {
+            let receiver = webview
+                .GetDevToolsProtocolEventReceiver(&HSTRING::from("Page.screencastFrame"))
+                .map_err(|e| msg(e.to_string()))?;
+            receiver.add_DevToolsProtocolEventReceived(&handler, &mut token).map_err(|e| msg(e.to_string()))?;
+            receiver
+        };
+        LIVE.with(|l| *l.borrow_mut() = Some(Live { stream, tab: id, receiver, token }));
+        devtools_raw(id, "Page.enable", serde_json::json!({}), |_| {});
+        // Every other frame: plenty for a video, and half the work while Relay is animating over it.
+        let params = serde_json::json!({ "format": "jpeg", "quality": 75, "maxWidth": 2560, "maxHeight": 1600, "everyNthFrame": 2 });
+        devtools_raw(id, "Page.startScreencast", params, |_| {});
+        Ok(())
+    }
+
+    /// Stops the stream with this channel id, if it's the one running (None: whichever is).
+    pub fn live_stop(stream: Option<u32>) -> Result<()> {
+        let ended = LIVE.with(|l| {
+            let mut l = l.borrow_mut();
+            if stream.is_some_and(|s| l.as_ref().is_some_and(|l| l.stream != s)) { None } else { l.take() }
+        });
+        if let Some(live) = ended {
+            // SAFETY: main thread.
+            let _ = unsafe { live.receiver.remove_DevToolsProtocolEventReceived(live.token) };
+            devtools_raw(live.tab, "Page.stopScreencast", serde_json::json!({}), |_| {});
+            devtools_raw(live.tab, "Page.disable", serde_json::json!({}), |_| {});
+        }
+        Ok(())
+    }
+
     thread_local! {
         /// The watched tab and its last scroll position, and whether a check is under way.
         static SCROLL: RefCell<(Option<(u32, f64, f64)>, bool)> = const { RefCell::new((None, false)) };
@@ -2990,6 +3080,39 @@ mod imp {
             for id in 1..=11 {
                 close(id).unwrap();
             }
+            // Covered by Relay, a page that moves (a video, say) goes on sending its frames, until stopped.
+            create_tab(&handle, 20, "about:blank".into(), None).unwrap();
+            activate(&handle, 20, false).unwrap();
+            pump(&mut app, &|| with(|b| b.tabs.get(&20).is_some_and(|t| t.visible) && b.instances[&20].navigation.is_none()));
+            let drawing = "const c = document.body.appendChild(document.createElement('canvas')), g = c.getContext('2d'); c.width = 700; c.height = 500; (function draw(t) { g.fillStyle = `hsl(${t / 5} 80% 50%)`; g.fillRect(0, 0, 700, 500); requestAnimationFrame(draw); })(0)";
+            devtools(20, "Runtime.evaluate", serde_json::json!({ "expression": drawing }), |_| {});
+            cover(&handle, true).unwrap();
+            let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let got = sizes.clone();
+            let frames = tauri::ipc::Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Raw(picture) = body {
+                    let image = image::load_from_memory(&picture).unwrap();
+                    got.lock().unwrap().push((image.width(), image.height()));
+                }
+                Ok(())
+            });
+            let stream = frames.id();
+            live(&handle, 20, frames).unwrap();
+            let wait = |app: &mut tauri::App, ms: u64| {
+                let until = Instant::now() + Duration::from_millis(ms);
+                pump(app, &|| Instant::now() >= until);
+            };
+            wait(&mut app, 1800);
+            let (count, last) = { let sizes = sizes.lock().unwrap(); (sizes.len(), sizes.last().copied()) };
+            println!("A covered page sent {count} frames in 1.8s, the last {last:?}");
+            assert!(count > 18, "a covered page must keep moving");
+            live_stop(Some(stream)).unwrap();
+            wait(&mut app, 200);
+            let stopped = sizes.lock().unwrap().len();
+            wait(&mut app, 400);
+            assert_eq!(sizes.lock().unwrap().len(), stopped, "no frames once stopped");
+            cover(&handle, false).unwrap();
+            close(20).unwrap();
             // A real local HTTP favicon is returned by GetFavicon at a much
             // smaller resolution than its original network payload. Verify the
             // production controller pipeline publishes the full 64px instead.
@@ -3284,5 +3407,11 @@ mod imp {
     }
     pub async fn still(_: &AppHandle, _: u32) -> Result<Vec<u8>> {
         Ok(Vec::new())
+    }
+    pub fn live(_: &AppHandle, _: u32, _: tauri::ipc::Channel<tauri::ipc::Response>) -> Result<()> {
+        Ok(())
+    }
+    pub fn live_stop(_: Option<u32>) -> Result<()> {
+        Ok(())
     }
 }

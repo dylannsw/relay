@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -306,6 +306,13 @@ export const api = {
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
     /** A picture (JPEG) of the page in front as it is on screen; empty when it isn't showing or takes too long. */
     still: (id: number) => invoke<ArrayBuffer>("browser_still", { id }),
+    /** The page's frames (JPEGs) as it changes, covered or not, until the returned function is called. */
+    live: (id: number, onFrame: (picture: ArrayBuffer) => void) => {
+      const frames = new Channel<ArrayBuffer>(onFrame);
+      const started = invoke<void>("browser_live", { id, frames }).catch(() => {});
+      // (Never ahead of its own start, which would leave it running.)
+      return () => void started.then(() => invoke<void>("browser_live_stop", { stream: frames.id })).catch(() => {});
+    },
     /** Something of Relay's is over the page (it goes beneath Relay, still rendered), or no longer is. */
     cover: (covered: boolean) => invoke<void>("browser_cover", { covered }),
     /** A tab was unloaded after a long time out of sight. */
@@ -471,6 +478,7 @@ export const api = {
     newSession: (projectId: string, mode: AgentMode, plan: boolean, provider?: AgentProvider) =>
       call<AgentSession>("agent_new_session", { projectId, mode, plan, provider }),
     setProvider: (sessionId: string, provider: AgentProvider) => call<AgentSession>("agent_set_provider", { sessionId, provider }),
+    claudeModels: () => call<CodexModel[]>("agent_claude_models"),
     codexModels: () => call<CodexModel[]>("agent_codex_models"),
     geminiModels: () => call<CodexModel[]>("agent_gemini_models"),
     connections: () => call<AgentConnection[]>("agent_connections"),

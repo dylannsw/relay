@@ -173,6 +173,27 @@ pub fn initialize(id: &str) -> String {
     control_request(id, json!({ "subtype": "initialize", "promptSuggestions": true }))
 }
 
+/// The models in Claude Code's answer to `initialize`, its default first. It lists aliases ("opus",
+/// "default"); saved conversations name the model itself, so that's the id, and each is kept once.
+/// The label is left as the id: the UI names Claude models from theirs.
+pub fn models_of(answer: &Value) -> Vec<super::codex::Model> {
+    let mut out: Vec<super::codex::Model> = Vec::new();
+    for m in answer["models"].as_array().into_iter().flatten() {
+        let Some(id) = m["resolvedModel"].as_str() else { continue };
+        if out.iter().any(|x| x.id == id) {
+            continue;
+        }
+        out.push(super::codex::Model {
+            id: id.into(),
+            label: id.into(),
+            efforts: m["supportedEffortLevels"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default(),
+            default_effort: None,
+            is_default: m["value"] == "default",
+        });
+    }
+    out
+}
+
 pub fn interrupt(id: &str) -> String {
     control_request(id, json!({ "subtype": "interrupt" }))
 }
@@ -1684,6 +1705,29 @@ the error"));
         assert_eq!(w[0].used, 79.4);
         assert_eq!(w[1].resets_at, Some(1_797_692_399_000));
         assert!(usage_report_of(&json!({ "rate_limits": null })).is_none());
+    }
+
+    #[test]
+    fn models_from_initialize() {
+        let m = models_of(&json!({ "models": [
+            { "value": "default", "resolvedModel": "claude-opus-5-6", "supportedEffortLevels": ["low", "high"] },
+            { "value": "opus", "resolvedModel": "claude-opus-5-6", "supportedEffortLevels": ["low", "high"] },
+            { "value": "sonnet", "resolvedModel": "claude-sonnet-5-6" },
+            { "value": "odd" },
+        ] }));
+        assert_eq!(m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["claude-opus-5-6", "claude-sonnet-5-6"]);
+        assert_eq!(m[0].efforts, ["low", "high"]);
+        assert!(m[0].is_default && !m[1].is_default);
+        assert!(models_of(&json!({})).is_empty());
+    }
+
+    /// The real thing, on this PC: which models the installed CLI has. Sends no message.
+    #[tokio::test]
+    #[ignore]
+    async fn live_models() {
+        let m = super::super::agent_claude_models().await.unwrap();
+        println!("{:?}", m.iter().map(|m| (&m.id, &m.efforts)).collect::<Vec<_>>());
+        assert!(!m.is_empty());
     }
 
     #[test]

@@ -9,6 +9,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { api, isTauri, errorText } from "@/api";
+import { loadModels } from "@/agent/model-pick";
 
 export type UpdateStatus =
   | { kind: "idle" }
@@ -194,6 +195,8 @@ export async function installCliUpdate(): Promise<void> {
   setCli({ status: { kind: "updating", latest } });
   try {
     const cli = await api.agent.cliUpdate();
+    // A new version can bring new models.
+    void loadModels("claude", true);
     const installed = cliVersion(cli.version);
     const done = installed !== null && !olderThan(installed, latest);
     setCli({

@@ -161,6 +161,38 @@ export async function pageStill(id: number): Promise<string | null> {
   return url;
 }
 
+/** Draws tab `id`'s page into `canvas` as it changes, until the returned function is called. A frame that comes while one is being decoded replaces any other waiting. */
+export function pageLive(id: number, canvas: HTMLCanvasElement): () => void {
+  let live = true;
+  let busy = false;
+  let next: ArrayBuffer | null = null;
+  const draw = async () => {
+    if (busy) return;
+    busy = true;
+    while (live && next) {
+      const picture = next;
+      next = null;
+      const frame = await createImageBitmap(new Blob([picture], { type: "image/jpeg" })).catch(() => null);
+      if (!frame) continue;
+      if (live) {
+        if (canvas.width !== frame.width) canvas.width = frame.width;
+        if (canvas.height !== frame.height) canvas.height = frame.height;
+        canvas.getContext("2d")?.drawImage(frame, 0, 0);
+      }
+      frame.close();
+    }
+    busy = false;
+  };
+  const stop = api.browser.live(id, (picture) => {
+    next = picture;
+    void draw();
+  });
+  return () => {
+    live = false;
+    stop();
+  };
+}
+
 /** Brings the Browser page to the front, from wherever Relay is. */
 export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
 

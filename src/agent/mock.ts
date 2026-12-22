@@ -570,6 +570,10 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
           usage: { at, windows: [{ label: "Weekly limit", used: 3, resetsAt: at + 6 * 24 * h }] } },
       ], 700) as Promise<T>;
     }
+    case "agent_claude_models": {
+      const m = (id: string, isDefault = false) => ({ id, label: id, efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: null, isDefault });
+      return delay([m("claude-opus-5-6", true), m("claude-fable-5-2"), m("claude-sonnet-5-6"), m("claude-haiku-5-5")]) as Promise<T>;
+    }
     case "agent_gemini_models": {
       const steps = ["low", "medium", "high", "xhigh"];
       const m = (id: string, label: string, isDefault = false) => ({ id, label, efforts: steps, defaultEffort: "high", isDefault });

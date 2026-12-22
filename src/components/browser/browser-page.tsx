@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { CARD_WIDTH, cardAnchor, cardLeft } from "@/browser/card-anchor";
 import { onScreen } from "@/browser/on-screen";
-import { activateRestored, command, coverPage, decide, layoutPage, pageStill, useBrowserSelect, usePageInFront } from "@/browser/store";
+import { activateRestored, command, coverPage, decide, layoutPage, pageLive, pageStill, useBrowserSelect, usePageInFront } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
@@ -18,7 +18,7 @@ import { activateRestored, command, coverPage, decide, layoutPage, pageStill, us
  * for them to dim and blur, until their dimming has gone too: the command bar goes before it does (tooltips
  * don't count: they're small and brief). A page's own right-click menu isn't one of these: it shows in a window of its own
  * above the live page (browser-menu.tsx, menu_layer.rs). A tab dragged in the sidebar is one: its card can be carried
- * out over the page (tab-drag.tsx).
+ * out over the page (tab-drag.tsx). The add-task wave counts too (`waving`): it can only bend what Relay itself draws.
  */
 const OVERLAY = "[role=dialog], [role=alertdialog], [data-slot=dialog-overlay], [data-slot=alert-dialog-overlay], [data-tab-ghost], [data-radix-popper-content-wrapper]:not(:has([data-slot=tooltip-content]))";
 
@@ -36,25 +36,40 @@ const nextPaint = () => new Promise<void>((done) => {
 /** How long to wait for the picture to be shown: the overlay it holds must open regardless. */
 const SHOWN_LIMIT = 600;
 
-/** Whether any of Relay's overlays is open. One that opens over a page on screen (`over`) is held as it does. */
+/** The window-wide add-task wave is running (home/shockwave.tsx marks <body>). */
+const waving = () => document.body.hasAttribute("data-halo");
+
+/** Whether any of Relay's overlays is open, or the add-task wave is passing. One that opens over a page on screen (`over`) is held as it does. */
 function useOverlay(over: boolean): boolean {
   const [overlay, setOverlay] = useState(false);
   const page = useRef(over);
   page.current = over;
   useEffect(() => {
+    // The live page doesn't wait for a wave already running as this opens, nor for one you act during.
+    let skipWave = waving();
     let open = !!document.querySelector(OVERLAY);
     setOverlay(open);
     // (Runs before the overlay is first painted.)
-    const observer = new MutationObserver(() => {
-      const now = !!document.querySelector(OVERLAY);
+    const update = () => {
+      if (!waving()) skipWave = false;
+      const now = !!document.querySelector(OVERLAY) || (waving() && !skipWave);
       if (now === open) return;
       open = now;
       hold(open && page.current);
       setOverlay(open);
-    });
-    observer.observe(document.body, { childList: true });
+    };
+    const observer = new MutationObserver(update);
+    observer.observe(document.body, { childList: true, attributes: true, attributeFilter: ["data-halo"] });
+    const act = (e: Event) => {
+      if (!waving() || (e instanceof KeyboardEvent && e.repeat)) return;
+      skipWave = true;
+      update();
+    };
+    const acts = ["pointerdown", "wheel", "keydown"] as const;
+    for (const type of acts) window.addEventListener(type, act, { capture: true, passive: true });
     return () => {
       observer.disconnect();
+      for (const type of acts) window.removeEventListener(type, act, { capture: true });
       hold(false);
     };
   }, []);
@@ -137,12 +152,15 @@ export function BrowserPage() {
 
   // Covered, the page goes beneath Relay's webview, still rendered (not hidden: a hidden WebView2 shows
   // a blank frame when shown again). Its picture must be on screen before it goes under, and it must be back on
-  // top before the picture goes, so that every frame shows one or the other.
+  // top before the picture goes, so that every frame shows one or the other. While it's under, its new frames are
+  // drawn over the picture, so a video keeps playing beneath the command bar and the add-task wave.
   const [still, setStill] = useState<{ tab: number; url: string } | null>(null);
   const picture = useRef<HTMLImageElement>(null);
+  const moving = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     if (!isTauri || !activeId) return hold(false);
     let live = true;
+    let stopFrames: (() => void) | undefined;
     void (async () => {
       if (overlay && held()) {
         const url = await pageStill(activeId);
@@ -156,12 +174,16 @@ export function BrowserPage() {
       await coverPage(overlay);
       if (!live) return;
       hold(false);
-      if (overlay) return;
+      if (overlay) {
+        if (moving.current) stopFrames = pageLive(activeId, moving.current);
+        return;
+      }
       await nextPaint();
       if (live) setStill(null);
     })();
     return () => {
       live = false;
+      stopFrames?.();
     };
   }, [overlay, activeId]);
   useEffect(() => () => void (still && URL.revokeObjectURL(still.url)), [still]);
@@ -175,6 +197,7 @@ export function BrowserPage() {
         // The command bar zooms the picture (styles.css, .page-still). Below 100% the copy behind it fills the edge it leaves.
         <div className="page-still pointer-events-none absolute inset-0 overflow-hidden bg-size-[100%_100%] select-none" style={{ backgroundImage: `url("${still.url}")` }}>
           <img key={still.url} ref={picture} src={still.url} alt="" draggable={false} className="size-full" {...{ elementtiming: "page-still" }} />
+          <canvas key={`${still.url} moving`} ref={moving} width={0} height={0} className="absolute inset-0 size-full" />
         </div>
       )}
       {prompt && prompt.tab === activeId && inDialog === prompt.request && (

@@ -513,8 +513,8 @@ export function CommandBar(p: Props) {
   // Pages from history matching what was typed (not the completion shown after it).
   const typedText = fill && fill.full === query ? fill.typed : query;
   const lookup = commandsOnly || mode === "task" ? "" : typedText.trim();
-  /** Nothing typed yet, in the Browser view: the sites visited most are listed instead. */
-  const idle = p.open && p.browsing && mode === "search" && !commandsOnly && !lookup;
+  /** Nothing typed yet, on any page of Relay: the sites visited most are listed instead. */
+  const idle = p.open && mode === "search" && !commandsOnly && !lookup;
   const histSeq = useRef(0);
   useEffect(() => {
     if (!p.open || (!lookup && !idle)) {
@@ -524,7 +524,7 @@ export function CommandBar(p: Props) {
     }
     const id = ++histSeq.current;
     const t = setTimeout(() => {
-      (lookup ? api.history.suggest(lookup, p.browsing ? 6 : 3) : api.history.top(6)).then(
+      (lookup ? api.history.suggest(lookup, 6) : api.history.top(6)).then(
         (found) => {
           if (histSeq.current !== id) return;
           setVisited(found);
@@ -535,7 +535,7 @@ export function CommandBar(p: Props) {
       );
     }, lookup ? 30 : 0);
     return () => clearTimeout(t);
-  }, [lookup, idle, p.open, p.browsing]);
+  }, [lookup, idle, p.open]);
 
   /** Types into the field, then finishes a site or page address from history after it (selected). */
   const onType = (value: string) => {

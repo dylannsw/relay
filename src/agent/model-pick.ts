@@ -25,12 +25,16 @@ export interface AgentModel {
   id: string;
   label: string;
   provider: Provider;
-  /** Codex and Gemini: the effort steps this model offers, and its default. Claude's are `CLAUDE_EFFORTS`. */
+  /** The effort steps this model offers (`CLAUDE_EFFORTS` when its CLI hasn't said), and its default. */
   efforts?: string[];
   defaultEffort?: string | null;
 }
 
-export const MODELS: AgentModel[] = [
+/**
+ * Claude models Relay knows without asking: the whole list until the CLI answers, and after that the
+ * ones it leaves out (it names only the newest of each kind), listed below its own.
+ */
+const BUILT_IN: AgentModel[] = [
   { id: "claude-fable-5-2", label: "Claude Fable 5.2", provider: "anthropic" },
   { id: "claude-opus-5-5", label: "Claude Opus 5.5", provider: "anthropic" },
   { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", provider: "anthropic" },
@@ -54,18 +58,23 @@ export type Effort = (typeof EFFORTS)[number]["id"];
 const CLAUDE_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
 /**
- * Codex's and Gemini's models, asked of each CLI (Codex's `model/list`, `agy models`), so new models
- * appear by themselves.
+ * Each agent's models, asked of its CLI (Claude Code's `initialize`, Codex's `model/list`,
+ * `agy models`), so new models appear by themselves.
  */
-const listed: Record<"codex" | "gemini", AgentModel[]> = { codex: [], gemini: [] };
-const loading: Partial<Record<"codex" | "gemini", Promise<void>>> = {};
+const listed: Record<AgentProvider, AgentModel[]> = { claude: BUILT_IN, codex: [], gemini: [] };
+const loading: Partial<Record<AgentProvider, Promise<void>>> = {};
 
-/** Asks the backend for an agent's models, once (again after a failure). Claude's are built in. */
-export function loadModels(provider: AgentProvider) {
-  if (provider === "claude") return Promise.resolve();
-  const ask = provider === "codex" ? api.agent.codexModels : api.agent.geminiModels;
+/** Asks the backend for an agent's models, once (again after a failure, or with `again`: its CLI was updated). */
+export function loadModels(provider: AgentProvider, again = false) {
+  if (again) delete loading[provider];
+  const ask = { claude: api.agent.claudeModels, codex: api.agent.codexModels, gemini: api.agent.geminiModels }[provider];
   loading[provider] ??= ask()
     .then((list) => {
+      if (provider === "claude") {
+        const own = list.map((m): AgentModel => ({ id: m.id, label: claudeLabel(m.id), provider: "anthropic", efforts: m.efforts }));
+        listed.claude = [...own, ...BUILT_IN.filter((b) => !own.some((m) => m.id === b.id))];
+        return notify();
+      }
       const maker = AGENTS[provider].maker;
       listed[provider] = list.map((m) => ({ id: m.id, label: m.label, provider: maker, efforts: m.efforts, defaultEffort: m.defaultEffort }));
       notify();
@@ -78,13 +87,11 @@ export function loadModels(provider: AgentProvider) {
 
 /** The models the menu lists for a provider. */
 export function modelsFor(provider: AgentProvider): AgentModel[] {
-  if (provider === "claude") return MODELS;
   return listed[provider];
 }
 
 /** The effort steps a model offers, low to high. */
 export function effortsFor(provider: AgentProvider, model: string): Effort[] {
-  if (provider === "claude") return CLAUDE_EFFORTS;
   const list = listed[provider];
   const m = list.find((x) => x.id === model) ?? list[0];
   const steps = (m?.efforts ?? []).filter((e): e is Effort => EFFORTS.some((x) => x.id === e));
@@ -189,12 +196,16 @@ export function modelFor(id: string, provider: AgentProvider = "claude"): AgentM
   const known = modelsFor(provider).find((m) => m.id === id);
   if (known) return known;
   if (provider !== "claude") return { id, label: id, provider: AGENTS[provider].maker };
-  // claude-opus-4-1-20250805 -> Claude Opus 4.1
+  return { id, label: claudeLabel(id), provider: "anthropic" };
+}
+
+/** claude-opus-4-1-20250805 -> Claude Opus 4.1 */
+function claudeLabel(id: string): string {
   const words: string[] = [];
   for (const part of id.replace(/-\d{8}$/, "").split("-")) {
     const end = words.length - 1;
     if (/^\d+$/.test(part) && end >= 0 && /^[\d.]+$/.test(words[end])) words[end] += `.${part}`;
     else words.push(/^\d+$/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1));
   }
-  return { id, label: words.join(" "), provider: "anthropic" };
+  return words.join(" ");
 }
