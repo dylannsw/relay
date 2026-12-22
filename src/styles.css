@@ -985,8 +985,9 @@ html.menu-layer #root {
 /* Pill tabs on glass (PillTabs in a card or menu): the window's solid track and raised pill would sit on the
    frost like stickers. The track is sunk into the glass instead, an inset well: the etched divider's groove
    (--menu-groove, darker than the frost) as its fill, inside the glass's own hairline rim (--menu-rim). The
-   selected pill is the hover pill's fill and hairline ring, raised out of that well. */
-.menu-glass [data-slot="tabs-list"][data-variant="default"] {
+   selected pill is the hover pill's fill and hairline ring, raised out of that well. Only lists holding a
+   sliding pill: the Settings window is glass too, and its section list is a tab list with no track. */
+.menu-glass [data-slot="tabs-list"][data-variant="default"]:has([data-pill-tab]) {
   background-color: var(--menu-groove);
   box-shadow: inset 0 0 0 1px var(--menu-rim);
 }
