@@ -176,8 +176,7 @@ interface Props {
 
 /**
  * Settings pages, grouped by what they're about: the accounts everything else builds on; each
- * part of the app (Home, Mail, Calendar, Tasks, in sidebar order); Relay itself; and, last, the
- * one-time sign-in setup most people only visit once.
+ * part of the app; Relay itself; and, last, the one-time sign-in setup most people only visit once.
  */
 const SECTIONS = [
   { id: "accounts", group: "Accounts", label: "Accounts", icon: IconUsers, note: "Account changes save automatically." },
@@ -237,7 +236,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
             <SidebarHoverPill rows='[data-slot="tabs-trigger"]' active='[aria-selected="true"]' className="rounded-[7px] corner-smooth bg-tint-hover" />
             {SECTIONS.map((x, i) => (
               <Fragment key={x.id}>
-                {/* A small heading where each group (Tasks, Mail, App) starts. */}
+                {/* A small heading where each group (Accounts, Features, Relay, Advanced) starts. */}
                 {SECTIONS[i - 1]?.group !== x.group && (
                   <span className={cn("px-3 pb-1 text-xs font-medium text-muted-foreground", i > 0 ? "pt-4" : "pt-1")}>
                     {x.group}
@@ -318,7 +317,6 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
   );
 }
 
-/** The banner across the top of Home. */
 /** The name Home greets you by; saved when the field loses focus or on Enter. */
 function DisplayNameField({ accounts }: { accounts: Account[] }) {
   const { displayName } = useTasksState();
@@ -460,9 +458,9 @@ function HaloSwatches() {
   );
 }
 
-/** Where the tasks come from: the Obsidian vault and the Tick plugin's notes. */
 const NO_SECTION = "__default__";
 
+/** Tasks: where they come from (the Obsidian vault and the Tick plugin's notes), and where Add as task puts new ones. */
 function TasksTab() {
   const t = useTasks();
   const quick = useQuickAdd();
@@ -1230,7 +1228,7 @@ function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: Chat
   );
 }
 
-/** Browser: where links from mail, chats, calendar, bookmarks and Code open. */
+/** Browser: where links open, the toolbar, sleeping and unloading tabs, tracking prevention, clearing data, and history. */
 function BrowserTab() {
   const target = useLinkTarget();
   const times = useSleepTimes();

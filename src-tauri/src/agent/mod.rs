@@ -58,7 +58,7 @@ const WATCH_FALLBACK: Duration = Duration::from_secs(30);
 /// in another app: long enough for a slow build, short enough that a turn cut off clears itself.
 const BUSY_ELSEWHERE_FOR: Duration = Duration::from_secs(10 * 60);
 
-/// A chat in the Claude app or Codex that could be imported into Relay.
+/// A chat in the Claude app, Codex or Antigravity that could be imported into Relay.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Importable {
@@ -221,7 +221,7 @@ struct Extras {
     approvals: HashMap<String, Approval>,
 }
 
-/// A running Claude process for one session.
+/// One session's running process: `claude`, Codex's app-server or Antigravity's `agy acp`.
 struct Live {
     generation: u64,
     pid: u32,
@@ -1274,8 +1274,8 @@ impl Agent {
         Ok(out)
     }
 
-    /// Chats in the Claude app and Codex you could import, newest first: not archived there, not
-    /// in Relay already (one you archived here imports again as a restore).
+    /// Chats in the Claude app, Codex and Antigravity you could import, newest first: not archived
+    /// there, not in Relay already (one you archived here imports again as a restore).
     fn importable(&self) -> Result<Vec<Importable>> {
         let taken: HashSet<String> = self.db(store::sessions)?.into_iter().filter(|s| !s.hidden).map(|s| s.id).collect();
         let mut out = vec![];
@@ -1307,9 +1307,9 @@ impl Agent {
         Ok(out)
     }
 
-    /// Imports a chat from the Claude app or Codex: its folder joins the list if it isn't on it
-    /// (Claude can only continue a chat where it started), and the chat becomes a Relay session,
-    /// its history still read from the other app's file. One you'd archived here comes back.
+    /// Imports a chat from the Claude app, Codex or Antigravity: its folder joins the list if it
+    /// isn't on it (Claude can only continue a chat where it started), and the chat becomes a Relay
+    /// session, its history still read from the other app's file. One you'd archived here comes back.
     fn import(&self, session_id: &str) -> Result<Session> {
         let found = self.importable()?.into_iter().find(|i| i.id == session_id).ok_or(crate::error::Error::NotFound)?;
         let key = folder_key(&found.folder);
@@ -1547,8 +1547,8 @@ impl Agent {
         Ok(items)
     }
 
-    /// Brings a conversation from the Claude app into Relay, the first time you send in it. Only
-    /// its settings are kept: its history stays in Claude Code's file.
+    /// Saves another app's chat as a Relay session, for `import`. Only its settings are kept: its
+    /// history stays where that app has it. Does nothing for a session Relay already has.
     fn adopt(&self, session_id: &str) -> Result<()> {
         if self.db(|c| store::session(c, session_id)).is_ok() {
             return Ok(());
@@ -1831,7 +1831,7 @@ impl Agent {
         Ok(())
     }
 
-    /// Relay is quitting: end every Claude process now.
+    /// Relay is quitting: end every session's process now.
     pub fn shutdown(&self) {
         let all: Vec<Arc<Live>> = self.live.lock().unwrap().drain().map(|(_, l)| l).collect();
         for live in all {
@@ -2037,7 +2037,6 @@ pub async fn agent_cli_update() -> Result<CliStatus> {
 
 #[tauri::command]
 pub async fn agent_projects(agent: Ag<'_>) -> Result<Vec<Project>> {
-    // Relay's list, with folders of new sessions from the Claude app added (discover_projects).
     let agent = agent.inner().clone();
     tauri::async_runtime::spawn_blocking(move || agent.discover_projects())
         .await
@@ -2062,7 +2061,7 @@ pub fn agent_add_project(agent: Ag<'_>, path: String) -> Result<Project> {
 }
 
 /// Takes the project off Relay's list. Its folder, Claude Code's files and its sessions' settings
-/// stay; it comes back if you add it again or a new session runs there.
+/// stay; it comes back only when you add it again or import a chat that ran there.
 #[tauri::command(async)]
 pub fn agent_remove_project(agent: Ag<'_>, id: String) -> Result<()> {
     let sessions = agent.db(store::sessions)?;
@@ -2072,7 +2071,7 @@ pub fn agent_remove_project(agent: Ag<'_>, id: String) -> Result<()> {
     agent.db(|c| store::remove_project(c, &id, claude::now()))
 }
 
-/// Relay's sessions and the projects' conversations from the Claude app. Reading those files can
+/// Relay's sessions: the ones started here and the ones you imported. Reading their saved files can
 /// take a moment, so it runs off the main thread.
 #[tauri::command]
 pub async fn agent_sessions(agent: Ag<'_>) -> Result<Vec<Session>> {
@@ -2287,8 +2286,6 @@ pub fn agent_answer(agent: Ag<'_>, session_id: String, request_id: String, answe
 
 #[tauri::command(async)]
 pub fn agent_set_mode(agent: Ag<'_>, session_id: String, mode: Mode, plan: bool) -> Result<Session> {
-    // A Claude app (or Codex app) session isn't in Relay's database until it's used here: picking
-    // its mode brings it in, as sending does. Without this the mode couldn't be set on one.
     agent.adopt(&session_id)?;
     let s = agent.db(|c| {
         let mut s = store::session(c, &session_id)?;
@@ -2329,7 +2326,6 @@ pub fn agent_set_bypass_allowed(on: bool) -> Result<bool> {
 
 #[tauri::command(async)]
 pub fn agent_rename_session(agent: Ag<'_>, session_id: String, title: String) -> Result<()> {
-    // One from the Claude app that Relay hasn't used yet gets a row to keep the name in.
     agent.adopt(&session_id)?;
     agent.db(|c| {
         let mut s = store::session(c, &session_id)?;
@@ -2349,11 +2345,9 @@ pub async fn agent_rewind(agent: Ag<'_>, session_id: String, item_id: String, co
     agent.rewind(&session_id, &item_id, conversation, code).await
 }
 
-/// Removes the session from Relay's list. Claude Code's file of it stays where Claude keeps it, so
-/// it's remembered as hidden rather than forgotten, or it would come back as one from the Claude app.
-#[tauri::command]
 /// Archives a session: Relay stops showing it, and Claude Code's saved conversation stays, so the
 /// Claude app still has it. With `forever`, that saved conversation is deleted too.
+#[tauri::command]
 pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<bool>) -> Result<()> {
     agent.stop_session_process(&session_id);
     agent.extras.lock().unwrap().remove(&session_id);
@@ -2368,8 +2362,6 @@ pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<b
             return agent.db(|c| store::delete_session(c, &session_id));
         }
     }
-    // One only seen in Claude Code's files (never used in Relay) is brought in first, so there's a
-    // row to remember it as hidden by (the Claude app still lists it).
     agent.adopt(&session_id)?;
     if forever.unwrap_or(false) {
         if let Some((_, path)) = agent.find_transcript(&session_id) {
@@ -2424,7 +2416,7 @@ pub fn agent_restore_session(agent: Ag<'_>, session_id: String) -> Result<()> {
     Ok(())
 }
 
-/// Chats in the Claude app and Codex you could import into Relay, newest first.
+/// Chats in the Claude app, Codex and Antigravity you could import into Relay, newest first.
 #[tauri::command]
 pub async fn agent_importable(agent: Ag<'_>) -> Result<Vec<Importable>> {
     let agent = agent.inner().clone();
@@ -2616,8 +2608,6 @@ mod tests {
         std::env::remove_var("CLAUDE_CONFIG_DIR");
     }
 
-    /// The session manager against the real `claude` CLI (Haiku): a reply is stored, the session
-    /// resumes after its process ends, and an approval goes through.
     /// The real Codex and Antigravity readers: neither starts with the session list or the background
     /// check, both start when read, close whole (Antigravity's worker too) once idle, and start again.
     /// Lists chats only: sends nothing. `cargo test live_readers_close -- --ignored --nocapture`
@@ -2826,6 +2816,8 @@ mod tests {
         assert!(!agent.importable().unwrap().iter().any(|x| x.id == thread), "Relay's own conversation isn't offered for import");
     }
 
+    /// The session manager against the real `claude` CLI (Haiku): a reply is stored, the session
+    /// resumes after its process ends, and an approval goes through.
     /// `cargo test agent::tests::live_session -- --ignored --nocapture`
     #[test]
     #[ignore]

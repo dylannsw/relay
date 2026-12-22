@@ -1,7 +1,7 @@
 //! Browsing history: every page a tab finishes loading, kept in Relay's own database.
 //!
 //! `history_pages` holds one row per address and `history_visits` one row per visit, so the
-//! address bar can rank by frecency (how often and how recently) and a future History page can
+//! address bar can rank by frecency (how often and how recently) and the History panel can
 //! group by day. Suggestions and autofill read from here; nothing leaves the device.
 
 use std::sync::Arc;

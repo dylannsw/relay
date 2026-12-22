@@ -1589,7 +1589,7 @@ function planTitle(plan: string) {
 
 /**
  * Claude's plan in plan mode (ExitPlanMode), as the Claude app's plan card: what it is and its
- * name, Open plan to read it in full (the floating plan panel, conversation.tsx), then Reject /
+ * name, Open plan to read it in full (the plan's side panel, conversation.tsx), then Reject /
  * Revise… at the left and Accept / a split "Accept and …" button at the right. Accept carries on in
  * the mode under plan mode; the split button switches the session to Auto or Accept edits first, its
  * chevron picking which (remembered on this device, like the Claude app's). Revise… opens a note

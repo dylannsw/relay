@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Handlers = Record<string, (...args: any[]) => any>;
 
 /**

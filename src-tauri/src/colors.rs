@@ -1,4 +1,4 @@
-//! Event colors: from one calendar color, the fills Relay draws events with and a text
+//! Event colors: from one calendar color, the fills Relay draws events with and the text
 //! colors for each: titles at 4.5:1 or more, and a lighter shade for times and places at
 //! 3:1 or more (WCAG 2 contrast).
 //!

@@ -172,7 +172,7 @@ pub fn write(vault_path: &str, note: Note, content: &str, expected: &str) -> Res
     Ok(stamp(&path).unwrap_or_default())
 }
 
-/// Bytes of an image file, for the Tasks banner. Only image files are read.
+/// Bytes of an image file, for the Home banner. Only image files are read.
 pub fn read_image(path: &str) -> Result<Vec<u8>> {
     let p = Path::new(path);
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();

@@ -113,7 +113,6 @@ export function BrowserPage() {
       .then(shown => { if (live && !shown) setInDialog(requestId); })
       .catch(() => { if (live) setInDialog(requestId); });
     return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestId]);
 
   // Places the page over the area, in physical pixels, and follows it as the window resizes. Nothing slides the

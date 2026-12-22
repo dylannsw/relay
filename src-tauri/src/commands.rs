@@ -843,7 +843,7 @@ pub fn tasks_write(state: St<'_>, note: Note, content: String, expected: String)
     tasks::write(&state.config().tasks.vault_path, note, &content, &expected)
 }
 
-/// Copies a picture into Relay's data folder and makes it the Tasks banner.
+/// Copies a picture into Relay's data folder and makes it the Home banner.
 #[tauri::command(async)]
 pub fn set_task_banner(state: St<'_>, source: String) -> Result<Config> {
     let image = tasks::store_banner(state.data_dir(), &source)?;

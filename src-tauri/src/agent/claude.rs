@@ -1092,8 +1092,6 @@ fn mid_turn(m: &Value) -> bool {
     }
 }
 
-/// What you typed in a user message, or None for one that's only tool results or Claude Code's
-/// own bookkeeping (a command's output). A slash command shows as the command.
 /// Blocks Claude Code and the Claude app add to what you sent, for Claude and not for you to read:
 /// reminders (memory, linked sessions, hooks), context from the app, events it reports (a
 /// background task finishing) and messages between its sessions. The Claude app hides them, so
@@ -1142,6 +1140,8 @@ fn user_images(content: &Value) -> Option<Vec<String>> {
     (!images.is_empty()).then_some(images)
 }
 
+/// What you typed in a user message, or None for one that's only tool results or Claude Code's
+/// own bookkeeping (a command's output). A slash command shows as the command.
 fn user_text(content: &Value) -> Option<String> {
     let text = match content {
         Value::String(s) => without_reminders(s),
@@ -1339,9 +1339,6 @@ pub fn summarize(name: &str, input: &Value) -> String {
     clip(&s.unwrap_or_default().replace('\n', " "), 160)
 }
 
-/// A file change's hunks (`structuredPatch`), which Claude Code puts beside a tool result: as
-/// `tool_use_result` when it streams, `toolUseResult` in its files. It's for the message as a
-/// whole, so it's only taken when the message carries one tool result.
 /// The text of a narration block: a thinking block Claude writes as a short line to you while it
 /// works ("Found the table…"), which the Claude app shows as a reply. Its signature says which
 /// kind it is (an encoded "narration" near its start; plain thinking says "thinking" there).
@@ -1355,6 +1352,9 @@ fn narration(block: &Value) -> Option<String> {
     (marked && !text.is_empty()).then(|| text.to_string())
 }
 
+/// A file change's hunks (`structuredPatch`), which Claude Code puts beside a tool result: as
+/// `tool_use_result` when it streams, `toolUseResult` in its files. It's for the message as a
+/// whole, so it's only taken when the message carries one tool result.
 fn patch_of(v: &Value, content: &Value) -> Option<Value> {
     let results = content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result").count();
     if results != 1 {

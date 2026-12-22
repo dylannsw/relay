@@ -90,13 +90,13 @@ export interface HistoryConfig {
   autofill: boolean;
 }
 
-/** A visited page offered while typing in the command bar. */
 /** One row of the History panel: a page and when it was last visited on one day. */
 export interface HistoryVisit extends HistorySuggestion {
   /** Milliseconds since 1970. */
   at: number;
 }
 
+/** A visited page offered while typing in the command bar. */
 export interface HistorySuggestion {
   url: string;
   title: string;

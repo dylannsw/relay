@@ -27,7 +27,7 @@ export function eventStyle(e: CalendarEvent, cal: CalendarInfo | undefined, dark
   const c = cal?.colors ?? GREY;
   const bg = dark ? c.darkBg : c.lightBg;
   const fg = dark ? c.darkText : c.lightText;
-  // The colour bar inside the card's left edge (<EventBar>) and the lighter second lines.
+  // The card's edge (CARD_EDGE in calendar-page.tsx) and the lighter second lines.
   const vars = (bar: string, muted: string) => ({ "--event-bar": bar, "--event-muted": muted }) as CSSProperties;
   if (selected) {
     return {

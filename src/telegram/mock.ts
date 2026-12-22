@@ -135,7 +135,6 @@ const history: Record<string, TgMessage[]> = {
   ],
 };
 
-/** A stand-in sticker: a round face in the given hue, as SVG. */
 /** Whether a sample sticker is animated: those numbered in even hundreds from 200. */
 const mockAnimated = (n: number) => n >= 200 && Math.floor(n / 100) % 2 === 0;
 
@@ -158,6 +157,7 @@ function mockLottie(hue?: number): Promise<ArrayBuffer> {
   return new Response(gz).arrayBuffer();
 }
 
+/** A stand-in sticker: a round face in the given hue, as SVG. */
 function mockFace(hue: number): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><circle cx="256" cy="256" r="240" fill="hsl(${hue} 85% 62%)"/><circle cx="180" cy="210" r="30" fill="#2b1d00"/><circle cx="332" cy="210" r="30" fill="#2b1d00"/><path d="M150 310q106 110 212 0" stroke="#2b1d00" stroke-width="28" fill="none" stroke-linecap="round"/></svg>`;
 }

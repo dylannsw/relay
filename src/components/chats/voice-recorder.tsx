@@ -215,7 +215,6 @@ export function VoiceRecorder({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const bars = [...Array.from({ length: LIVE_BARS - live.length }, () => 0), ...live];

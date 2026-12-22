@@ -16,7 +16,7 @@ export type AgentMode = "supervised" | "auto" | "acceptEdits" | "fullAccess";
 /** Which agent runs a session, fixed for its life. */
 export type AgentProvider = "claude" | "codex" | "gemini";
 
-/** A chat in the Claude app or Codex that can be imported into Relay. */
+/** A chat in the Claude app, Codex or Antigravity that can be imported into Relay. */
 export interface AgentImportable {
   id: string;
   provider: AgentProvider;
@@ -50,7 +50,7 @@ export interface AgentSession {
   busyElsewhere: boolean;
   /** Started outside Relay (the Claude app or the CLI); its history is read from Claude Code's saved file. */
   fromClaude: boolean;
-  /** "Claude app", "Claude Code" or "Codex app", for one started outside Relay. */
+  /** "Claude app", "Claude Code", "Codex app" or "Antigravity", for one started outside Relay. */
   origin: string | null;
   provider: AgentProvider;
   /** How full its context window is, as last read; null until read (`api.agent.context`). */
@@ -87,7 +87,7 @@ export interface ContextPart {
   deferred?: boolean;
 }
 
-/** A model Codex or Gemini offers, from its CLI (Codex's `model/list`, `agy models`). */
+/** A model an agent offers, from its CLI (Claude Code's `initialize`, Codex's `model/list`, `agy models`). */
 export interface CodexModel {
   id: string;
   label: string;
@@ -117,7 +117,7 @@ interface ItemBase {
 
 export type AgentItem = ItemBase &
   (
-    /** `images`: pictures attached to it in the Claude app, as data URLs. */
+    /** `images`: pictures attached to it, as data URLs. */
     | { kind: "user"; text: string; images?: string[] | null }
     | { kind: "text"; text: string; streaming: boolean }
     /** Claude's thinking. The backend doesn't send these yet; the browser preview's sample does. */

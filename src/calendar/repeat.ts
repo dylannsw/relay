@@ -194,7 +194,6 @@ export function useSeries(e: CalendarEvent | null): SeriesInfo | null | undefine
       live = false;
     };
     // Read again after a save or sync (`v`), keeping the old rule on screen meanwhile.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, v]);
   if (!key) return null;
   return state.key === key ? state.value : undefined;

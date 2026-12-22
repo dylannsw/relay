@@ -1,5 +1,5 @@
-//! The full-page fallback: the page is rendered in its own private WebView2 window, which has no
-//! Relay commands (capabilities only cover the main window) and none of Relay's cookies.
+//! The full-page fallback: the page is rendered in an InPrivate window of its own, which has no
+//! Relay commands (no capability names it) and none of Relay's cookies.
 
 use std::time::Duration;
 

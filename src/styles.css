@@ -62,7 +62,7 @@
     /* Three named steps between and below those, for sizes the lists already use:
        text-2xs (11px) calendar gutters and small badges, text-meta (14px) a row's date and
        counts, text-title (16px) a row's title. Use these instead of text-[Npx]. They set the
-       size only (no line height of their own), exactly like the text-[Npx] classes they replace;
+       size only (no line height of their own), as text-[Npx] does;
        src/lib/utils.ts tells cn() they are sizes, not colours. */
     --text-2xs: 0.6875rem;
     --text-meta: 0.875rem;
@@ -248,7 +248,7 @@
     --scrim-media: rgb(0 0 0 / 55%);
     --radius: 0.5rem;
     /* A step below --canvas (0.965) so the framed panel still stands off the sidebar. The selected
-       item and the border keep the same step below the sidebar as before. */
+       item and the border are a step below the sidebar in turn. */
     --sidebar: oklch(0.935 0 0);
     --sidebar-foreground: oklch(0.34 0 0);
     --sidebar-primary: var(--brand);
@@ -261,9 +261,9 @@
     --sidebar-icon-active: var(--brand);
     /* Sidebar section headers (Overview, Telegram, Mail, Accounts): a quieter grey than the rows. */
     --sidebar-label: oklch(0.52 0 0);
-    /* Chip palette (Badge variant="tint"). Account defaults come from the same list in
-       src-tauri/src/commands.rs, and Settings offers them in ACCOUNT_COLORS (settings-dialog.tsx);
-       change all three together. Dark mode derives its colors from these. */
+    /* Chip palette (Badge variant="tint"). The first six are also the account defaults, copied in
+       src-tauri/src/commands.rs: change both together. Settings reads the account colours it offers
+       from here (src/palette.ts). Dark mode derives its colors from these. */
     --chip-blue: #008dff;
     --chip-green: #33c759;
     --chip-purple: #6a42e1;
@@ -271,7 +271,7 @@
     --chip-red: #ee665a;
     --chip-amber: #cf9943;
     --chip-gray: #777777;
-    /* Task section chips (and the Home overview's down badge). */
+    /* Task section chips (src/tasks/chips.ts). */
     --chip-sky: #0ea5e9;
     --chip-teal: #0f9f8c;
     --chip-pink: #e6287a;
@@ -325,7 +325,7 @@
     /* Lifted so it reads on dark bubbles: 4.5:1 or more on your own (the lighter of the two). */
     --mention: oklch(from var(--brand) max(l, 0.82) c h);
     --selected-border: #295971;
-    /* The fill still mixes in the original sky blue, so only the border changes. */
+    /* The fill mixes in a brighter sky blue than the border's. */
     --selected: color-mix(in srgb, var(--card) 86%, oklch(0.746 0.16 232.661));
     --selected-hover: color-mix(in srgb, var(--card) 82%, oklch(0.746 0.16 232.661));
     --tint-hover: color-mix(in oklab, var(--foreground) 10%, transparent);
@@ -497,7 +497,7 @@
       --tw-exit-translate-y: 0 !important;
       --tw-enter-rotate: 0 !important;
       --tw-exit-rotate: 0 !important;
-      /* Transitions (sidebar width, switch thumb, hover scale and colours) stay instant, as before. */
+      /* Transitions (sidebar width, switch thumb, hover scale and colours) are instant. */
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
@@ -853,9 +853,8 @@
 }
 
 /* ==== Toasts: frosted glass ====
-   80% tint plus --frost-shade of black, blur 20px, saturate 1.5, hairline border, squircle (the command bar's
-   recipe before it moved to the menus' glass), tinted
-   to the toast's own theme. Keyed to Sonner's data-sonner-theme, so Mixed (dark toasts over a
+   White at 75% (light) or --frost-dark at 80% (dark), plus --frost-shade of black, over the menus' 12px blur,
+   saturate 1.8; hairline border, squircle. Tinted to the toast's own theme. Keyed to Sonner's data-sonner-theme, so Mixed (dark toasts over a
    light app) gets the dark glass. Unlayered with one more attribute than Sonner's injected rules,
    so these win. --normal-bg stays the solid popover colour: Sonner paints the action button's
    label with it, and a translucent value would let the page show through the label. */
@@ -921,8 +920,8 @@
 }
 
 /* ==== Frosted glass for menus, tooltips and surfaces marked .menu-glass ====
-   The sidebar colour at 72% (light) / 80% (dark), plus --frost-shade of black, over a 12px blur, saturate 1.8: the blur is kept lighter
-   than the command bar's 20px so colour behind still reads as soft shapes rather than a flat tint;
+   The sidebar colour at 72% (light) or --frost-dark at 80% (dark), plus --frost-shade of black, over a 12px blur,
+   saturate 1.8: the blur is kept light so colour behind still reads as soft shapes rather than a flat tint;
    a hairline rim inside and engraved separators (a dark line over a light one).
    Light glass in Light and Mixed (menus stay light there), dark glass in Dark. Unlayered, so these
    win over the components' bg-popover / smooth-shadow-ring-lg / focus:bg-accent / bg-border. */
@@ -2195,7 +2194,6 @@ html.menu-layer #root {
   [data-browser-tab] .browser-tab-close { opacity: .7; pointer-events: auto; }
   [data-browser-tab] .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
 }
-/* The native card's frost is supplied by the compositor, just like the page menu. */
 /* In the menu layer the frost is native (there's nothing behind it in the layer's page to blur); the rim,
    corners and shadow are Relay's own (layer-frame.ts). */
 

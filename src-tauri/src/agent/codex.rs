@@ -165,7 +165,8 @@ pub fn context_from_rollout(path: &Path) -> Option<ContextUsage> {
     context_of(&info["last_token_usage"], info["model_context_window"].as_u64())
 }
 
-/// A model you can pick for Codex, from `model/list`.
+/// A model you can pick, as its agent's CLI lists it: Codex's `model/list` here, and the same shape
+/// for Claude Code's and Antigravity's.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {

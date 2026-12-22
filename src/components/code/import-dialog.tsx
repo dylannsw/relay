@@ -22,7 +22,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [busy, setBusy] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState("");
-  // Read fresh each time it opens: new chats may have started in either app.
+  // Read fresh each time it opens: new chats may have started in the other apps.
   useEffect(() => {
     if (!open) return;
     setList(null);

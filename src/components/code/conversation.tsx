@@ -224,9 +224,10 @@ function EffortLabel({ level }: { level: number }) {
 }
 
 /**
- * The model and effort for what you send next, at the far right of the options row. One pick for
- * every session (see model-pick.ts). It floats as the right-click menus do: their glass, rows and
- * sliding hover pill, with the models scrolling (no bar) above the effort slider.
+ * The model and effort for what you send next, at the right of the options row, before the mode.
+ * Each session has its own; one with no history yet starts from the last pick (see model-pick.ts).
+ * It floats as the right-click menus do: their glass, rows and sliding hover pill, with the models
+ * scrolling (no bar) above the effort slider.
  */
 export function ModelMenu({ session, onProvider }: {
   session: AgentSession;
@@ -387,8 +388,8 @@ function QueueDock({
 
 /**
  * The chat's writing box, for a session: the same tray, field and send button, floating over the
- * conversation's end at the same width. Permissions sit where the chat has Attach and Stickers, and
- * the send button stops Claude while it works.
+ * conversation's end at the same width. Attach sits at the left, the model and permissions at the
+ * right, and the send button stops the agent while it works.
  */
 function Composer({
   session,
@@ -487,7 +488,7 @@ function Composer({
   const stop = () => api.agent.stop(session.id).catch((e) => toast.error(errorText(e)));
 
   return (
-    // As in a chat: 8px wider each side than the messages, and no wider than Settings > Chats allows.
+    // As in a chat: 8px wider each side than the messages, and no wider than Settings > Code allows.
     // Behind its lower half the page shows, so nothing peeks out below it.
     <div ref={boxRef} className="absolute inset-x-0 bottom-0 px-2 pb-3 @3xl/chat:px-[max(92px,calc((100cqw_-_var(--chat-max))/2_-_8px))]">
       <div aria-hidden className="absolute inset-x-0 bottom-0 bg-background" style={{ top: dockH ? dockH / 2 : "50%" }} />
@@ -717,7 +718,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
         </DropdownMenu>
       </PageHeader>
 
-      {/* Laid out as a chat: as wide as Settings > Chats allows, centred past that. */}
+      {/* Laid out as a chat: as wide as Settings > Code allows, centred past that. */}
       <div className="@container/chat relative min-h-0 flex-1" style={{ "--chat-max": `${CHAT_WIDTHS[chatWidth].px}px` } as CSSProperties}>
       {/* AI Elements' Conversation: follows new output while you're at the bottom, stays put if
           you've scrolled up to read. Keyed by session so each opens at its end. */}

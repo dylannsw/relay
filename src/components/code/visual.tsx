@@ -132,7 +132,7 @@ const ICON_FONT = `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@ta
 /**
  * Runs in the frame: its height to Relay so the frame fits it, link clicks and `openLink` to
  * Relay (the sandbox can't open them itself), and a picture of itself when Relay asks for one.
- * `sendPrompt` exists so a visual's buttons don't throw; Relay has no message box to fill yet.
+ * `sendPrompt` exists so a visual's buttons don't throw; it doesn't fill the message box yet.
  */
 const BRIDGE = `<script>(()=>{
 const d=document.documentElement,post=m=>parent.postMessage(Object.assign({relayVisual:1},m),"*");

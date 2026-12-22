@@ -129,7 +129,7 @@ function Card({ row, index, count, expanded, offset, height, paused, onHeight }:
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   // A lone card waits while the pointer is on it; a stack waits as a whole while spread.
   useEffect(() => {

@@ -59,10 +59,9 @@ pub fn open(path: &Path) -> Result<Connection> {
             conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
         }
     }
-    // `added`: the project is in Relay's list, which it stays in once a session has run there or
-    // you added it, even with no sessions left. (It first meant "added by you", the only projects
-    // kept then; rows found from the Claude app before join the list when a session shows up.)
-    // `removed_at`: when you removed it from the list. It comes back only with a newer session.
+    // `added`: the project is in Relay's list, because you added its folder or imported a chat that
+    // ran there. It stays in it even with no sessions left.
+    // `removed_at`: when you removed it from the list. Only `list_project` puts it back.
     for (column, kind) in [("added", "INTEGER NOT NULL DEFAULT 0"), ("removed_at", "INTEGER")] {
         let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = ?1")?.exists([column])?;
         if !has {
@@ -110,8 +109,8 @@ pub fn list_project(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Takes a project off the list, keeping its row (and its sessions' settings), so a scan doesn't
-/// find it again from sessions you already had.
+/// Takes a project off the list, keeping its row (and its sessions' settings) in case it's added
+/// again.
 pub fn remove_project(conn: &Connection, id: &str, at: i64) -> Result<()> {
     conn.execute("UPDATE projects SET removed_at = ?2 WHERE id = ?1", params![id, at])?;
     Ok(())

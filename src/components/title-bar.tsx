@@ -110,7 +110,6 @@ function WindowControls() {
           data-strip-ink=""
           className={cn(ZEN_TILE, tint)}
         >
-          {/* A touch heavier than Tabler's default 2px stroke. */}
           <Icon className="size-4.5" stroke={2.25} />
         </Button>
       ))}

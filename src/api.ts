@@ -326,12 +326,12 @@ export const api = {
     /** A sidebar tab's menu in the layer, at physical pixels of the window's client area; false when the layer can't show it. */
     sidebarMenu: (tab: number, x: number, y: number, rows: { id: number; name: string; label: string; enabled: boolean; separator?: boolean }[]) =>
       invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
-    /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */
     keepLoaded: (id: number, keep: boolean) => invoke<void>("browser_keep_loaded", { id, keep }),
     /** Steps a page's zoom; its site remembers it. */
     zoom: (id: number, action: "in" | "out" | "reset") => invoke<void>("browser_zoom", { id, action }),
     /** A page's zoom changed (or it took its site's): a fraction, 1 for 100%. */
     onZoom: (cb: (id: number, zoom: number) => void) => listen<[number, number]>("browser-zoom", (e) => cb(e.payload[0], e.payload[1])),
+    /** How long a tab out of sight waits to be put to sleep and to be unloaded, in minutes; null for never. */
     setSleep: (sleepMinutes: number | null, unloadMinutes: number | null) =>
       invoke<void>("browser_set_sleep", { sleepMinutes, unloadMinutes }),
     onKey: (cb: (action: BrowserKey) => void) => listen<BrowserKey>("browser-key", (e) => cb(e.payload)),
@@ -511,7 +511,7 @@ export const api = {
     /** Sessions archived in Relay, most recent first. */
     archivedSessions: () => call<AgentSession[]>("agent_archived_sessions"),
     restoreSession: (sessionId: string) => call<void>("agent_restore_session", { sessionId }),
-    /** Chats in the Claude app and Codex that could be imported, newest first. */
+    /** Chats in the Claude app, Codex and Antigravity that could be imported, newest first. */
     importable: () => call<AgentImportable[]>("agent_importable"),
     importSession: (sessionId: string) => call<AgentSession>("agent_import", { sessionId }),
     /** The project's git changes against its last commit, new files included, as unified diff text. */

@@ -132,7 +132,7 @@ function SessionMeta({ s, children }: { s: AgentSession; children?: React.ReactN
     <span className="flex h-4 min-w-0 items-center gap-1.5 text-xs font-normal text-muted-foreground">
       <ProviderIcon provider={AGENTS[s.provider].maker} className="size-3 shrink-0 opacity-60" />
       <span className="min-w-0 truncate">{model}</span>
-      {/* Imported from the Claude app or Codex: a refresh icon, the source in its tooltip. */}
+      {/* Imported from another app: a refresh icon, the source in its tooltip. */}
       {s.origin && (
         <IconRefresh role="img" aria-label={`Imported from the ${s.origin}`} className="size-3 shrink-0">
           <title>Imported from the {s.origin}</title>
@@ -410,8 +410,8 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
 }
 
 /**
- * Projects and their sessions, most recent first: Relay's Claude and Codex sessions (imported chats
- * included) in one list, as T3 Code lists every provider's threads together. Each row shows its provider.
+ * Projects and their sessions, most recent first: every agent's sessions (imported chats included)
+ * in one list, as T3 Code lists every provider's threads together. Each row shows its provider.
  */
 export function CodeSidebarItems() {
   const agent = {
@@ -447,7 +447,7 @@ export function CodeSidebarItems() {
     }
   };
   const one = deleting?.sessions.length === 1 && !deleting.project;
-  // Chats imported from the Claude app or Codex are only removed from Relay; theirs stay.
+  // Chats imported from another app are only removed from Relay; theirs stay.
   const allImported = !!deleting?.sessions.length && deleting.sessions.every(isImported);
   const someImported = !!deleting?.sessions.some(isImported);
   const [importing, setImporting] = useState(false);

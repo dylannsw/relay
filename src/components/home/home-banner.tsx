@@ -54,11 +54,6 @@ export async function chooseBanner(defaultPath?: string): Promise<void> {
   }
 }
 
-/**
- * The Home banner: your picture across the top of the page, drawn as dots (or plain) and
- * fading into the page from halfway down. Hovering shows buttons to change, reposition or
- * remove it. The picture is Relay's own (not Tick's), kept in Relay's data folder.
- */
 /** Minimum height and flex share of the spare room for each banner size (M is the default). */
 export const BANNER_HEIGHTS = {
   s: "min-h-44 flex-[1.6_1_2.5rem]",
@@ -66,6 +61,11 @@ export const BANNER_HEIGHTS = {
   l: "min-h-72 flex-[4_1_2.5rem]",
 } as const;
 
+/**
+ * The Home banner: your picture across the top of the page, drawn as dots (or plain) and
+ * fading into the page from 30% of the way down. Hovering shows buttons to change, reposition or
+ * remove it. The picture is Relay's own (not Tick's), kept in Relay's data folder.
+ */
 export function HomeBanner({ className }: { className?: string }) {
   const { config, vaultPath } = useTasksState();
   const src = config?.bannerImage ?? "";
@@ -148,7 +148,6 @@ export function HomeBanner({ className }: { className?: string }) {
       r.destroy();
       renderer.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picture, contextKey]);
 
   // Anything that changes the drawing: draw again straight away.

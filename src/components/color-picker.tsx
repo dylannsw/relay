@@ -114,7 +114,6 @@ export function ColorPicker({ value, onChange, label, presets, className, trigge
     current.current = value;
     setHsv(hexToHsv(value));
     setFields(fieldsOf(value, format));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
   const emit = (next: Hsv, keepFields = false) => {

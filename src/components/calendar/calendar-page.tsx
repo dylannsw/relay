@@ -247,7 +247,6 @@ export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void })
     setDraft(null);
   };
 
-  /** The header's count, held while it fades out. */
   /** Deletes the picked events that are yours to change; the rest (invitations, shared calendars) stay. */
   const deletePicked = () => {
     const mine = pickedEvents.filter(editable);

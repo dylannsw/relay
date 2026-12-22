@@ -598,7 +598,7 @@ pub fn reactions_of(r: &tl::enums::MessageReactions) -> Vec<TgReaction> {
         .collect()
 }
 
-/// A message for the conversation view.`replies` holds the messages it may be replying to.
+/// A message for the conversation view. `replies` holds the messages it may be replying to.
 pub fn message(m: &Message, replies: &HashMap<i32, Message>) -> TgMessage {
     let reply = reply_id(m).map(|id| match replies.get(&id) {
         Some(r) => TgReply {

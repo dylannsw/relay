@@ -106,7 +106,6 @@ export function EventEditor(props: {
           )
         : formFrom(props.draft.times, { ...props.draft, guests: props.draft.attendees }),
     // Reset only when a different event opens; the panel remounts per event anyway.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [props.mode === "edit" ? props.event.id : "draft"],
   );
   const [f, setF] = useState(initial);
@@ -143,7 +142,6 @@ export function EventEditor(props: {
   useEffect(() => {
     if (!onDraftChange || typeof times === "string") return;
     onDraftChange({ calendarId: f.calendarId, title: f.title, location: f.location, attendees: f.guests, times, recurrence });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [f, recurrence]);
 
   const changes: EventChanges = {};

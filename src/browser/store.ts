@@ -100,9 +100,9 @@ export function layoutPage(bounds: Parameters<typeof api.browser.layout>[0]) {
 
 let selection = 0;
 
-// Keep the address label neutral until the native layer has hidden the previous document.
 /** Tabs that were unloaded and are loading their page again. */
 const waking = new Set<number>();
+/** Shows a tab's page. The address label stays neutral (`switching`) until the native layer has hidden the previous document. */
 async function selectController(id: number, focus: boolean, request: number) {
   if (state.activeId !== id || state.drafting) return;
   // Showing an unloaded tab brings its page back: the tab leaves its faded look at once, while the

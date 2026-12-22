@@ -211,9 +211,9 @@ function subtitle(c: TgChat): string | null {
 
 /**
  * A message as shown: Telegram's, or one you just sent that Telegram hasn't confirmed yet
- * ("sending", with a negative stand-in id) or that didn't go through ("failed").
+ * ("sending", with a negative stand-in id) or that didn't go through ("failed"). A file being
+ * sent carries its path (for Try again).
  */
-/** A message as shown: pending ones carry how sending went, and a file being sent its path (for Try again). */
 type Shown = TgMessage & { pending?: "sending" | "failed"; file?: string; sticker?: TgSticker; voice?: Recording; mentions?: TgMention[]; formats?: TgFormat[] };
 
 let tempSeq = 0;
@@ -1424,7 +1424,7 @@ function MediaChip({ media, hint }: { media: TgMedia; hint?: string }) {
   );
 }
 
-/** A reply quoted in your own bubble: its own blue and text colour (theirs keep the grey tint). */
+/** A reply quoted in your own bubble: a wash of the bubble's text colour (theirs keep the grey tint). */
 const quoteOut = "border-transparent bg-quote-out text-quote-out-foreground";
 
 /** The quoted message's sender (in groups, in their colour) and its text. */
@@ -1439,7 +1439,7 @@ function QuoteLines({ chat, reply, out }: { chat: TgChat; reply: NonNullable<TgM
             {reply.sender ?? "Reply"}
           </span>
         ))}
-      {/* Full strength in yours: fading the text would take it under 4.5:1 on the blue. */}
+      {/* Full strength in yours: faded text would be too faint on the accent. */}
       <span className={cn("truncate", !out && "text-muted-foreground")}>{reply.text || "Message"}</span>
     </>
   );
@@ -1825,7 +1825,6 @@ function Composer(props: {
       stash.current = null;
     }
     // Only when a different message starts (or stops) being edited.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingId]);
   const [files, setFiles] = useState<string[]>([]);
   const area = useRef<RichBoxHandle>(null);
@@ -1846,7 +1845,6 @@ function Composer(props: {
     setActive(0);
     if (!trigger) setDismissed(null);
     // Back to the top whenever what's typed after the @ changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query]);
   const pickMember = (m: TgMember) => {
     if (!trigger) return;

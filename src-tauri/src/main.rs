@@ -65,7 +65,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Lets the UI restart Relay after an update is installed.
         .plugin(tauri_plugin_process::init())
-        // Folder and picture pickers (the vault folder, the Tasks banner).
+        // Folder and picture pickers (the vault folder, the Home banner).
         .plugin(tauri_plugin_dialog::init())
         // Opens where you left it: the window's size, position and maximized state are saved on
         // close and restored at launch (tauri.conf.json's size is only for the very first run).
@@ -97,7 +97,7 @@ fn main() {
             app.manage(tg.clone());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move { tg.autostart(&handle).await });
-            // Code page: Claude Code sessions. Their processes start when a session is used.
+            // Code page: Claude, Codex and Gemini sessions. Their processes start when a session is used.
             let agent = Arc::new(agent::Agent::for_app(app.handle().clone(), state.data_dir())?);
             agent.watch();
             app.manage(agent);
@@ -293,7 +293,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while running Relay")
         .run(|app, event| {
-            // Claude processes don't outlive Relay.
+            // The agents' processes don't outlive Relay.
             if let tauri::RunEvent::Exit = event {
                 if let Some(agent) = app.try_state::<Arc<agent::Agent>>() {
                     agent.shutdown();

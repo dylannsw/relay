@@ -125,7 +125,8 @@ pub struct Session {
     /// You deleted it in Relay. Claude Code's file stays, so it's only left out of the list.
     #[serde(skip)]
     pub hidden: bool,
-    /// Not stored: "Claude app" or "Claude Code", for one started outside Relay.
+    /// Not stored: "Claude app", "Claude Code", "Codex app" or "Antigravity", for one started
+    /// outside Relay.
     pub origin: Option<String>,
     pub provider: Provider,
     /// Codex's own id for the thread, once it has one. A Codex thread found outside Relay keeps it
@@ -145,7 +146,7 @@ pub struct Session {
 pub struct Item {
     pub id: String,
     pub session_id: String,
-    /// Position in the conversation. 0 until stored; the store assigns it.
+    /// Position in the conversation: 0 until the item joins the session's list, which numbers it.
     #[serde(default)]
     pub seq: i64,
     pub created_at: i64,
@@ -160,7 +161,7 @@ pub enum ItemBody {
     #[serde(rename_all = "camelCase")]
     User {
         text: String,
-        /// Pictures attached to it (in the Claude app), as data URLs.
+        /// Pictures attached to it, as data URLs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         images: Option<Vec<String>>,
     },

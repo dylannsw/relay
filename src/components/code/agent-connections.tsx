@@ -16,7 +16,7 @@ const NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini (Antigrav
 /** What to run once to sign in, by agent. */
 const SIGN_IN = { claude: "claude", codex: "codex login", gemini: "agy" } as const;
 
-/** Reads both agents' connections; `reload` asks again (both agents' usage is read fresh each time). */
+/** Reads every agent's connection; `reload` asks again (their usage is read fresh each time). */
 export function useAgentConnections() {
   const [list, setList] = useState<AgentConnection[] | null>(null);
   const [error, setError] = useState<string | null>(null);

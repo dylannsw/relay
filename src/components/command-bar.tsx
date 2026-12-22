@@ -295,8 +295,8 @@ function OptionRow({ row, label, icon, rowRef, onStep, held, value, valueColor }
 
 /**
  * The command bar: a frosted panel over the dimmed window, styled and animated like the Zen
- * theme's floating URL bar (styles.css .cmdbar). Search mail,
- * open unread mail from the cards, run actions or jump anywhere. ">" shows commands only.
+ * theme's floating URL bar (styles.css .cmdbar). Search mail, run actions or jump anywhere.
+ * ">" shows commands only.
  */
 function CommandPanel(p: Props & { onRemoved: () => void }) {
   const { resolvedTheme, setTheme } = useTheme();
@@ -420,7 +420,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
   const tagged = split.text !== rawName;
   const taskStatus = tagged ? split.status : status;
   const taskName = split.text.trim();
-  /** The Status row's colour: the status's own, except Backlog, which stays the bar's white. */
+  /** The Status row's colour: the status's own, except Backlog, which keeps the bar's text colour. */
   const statusColor = taskStatus === "backlog" ? undefined : STATUS_META[taskStatus].color;
   const StatusGlyph = STATUS_META[taskStatus].icon;
 

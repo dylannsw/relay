@@ -1,9 +1,9 @@
 //! Browser tabs: bare WebView2 controllers placed over the Browser page's content area.
 //!
 //! Each tab is a WebView2 controller made straight from `webview2-com`, not a Tauri webview, so a
-//! page has no IPC channel to Relay's commands. Tabs share their own WebView2 environment with its
-//! own data folder (`<data dir>/browser`), apart from Relay's interface: cookies, logins and cache
-//! never mix with Relay's.
+//! page has no IPC channel to Relay's commands. Tabs run in the same WebView2 engine as Relay's
+//! interface but in a profile of their own (`PROFILE`), so cookies, logins and cache never mix with
+//! Relay's.
 //!
 //! WebView2 objects belong to the window's thread, so every tab lives in a thread-local on the
 //! main thread and commands hop there with `run_on_main_thread`.
@@ -491,7 +491,6 @@ mod imp {
     use super::{favicon, Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
     use crate::error::{msg, Result};
 
-    // Discarding loses history and may lose work. Only discard after explicit opt-in.
     const SLEEP_AFTER: Duration = Duration::from_secs(5 * 60);
 
     static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -634,6 +633,7 @@ mod imp {
         shortcuts: Vec<(&'static str, String)>,
         /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
         sleep_after: Option<Option<Duration>>,
+        /// As `sleep_after`, but never by default: unloading loses a tab's history and may lose work.
         unload_after: Option<Option<Duration>>,
         /// Settings > Browser: the tracking prevention level for every tab, once the interface has sent it.
         tracking: Option<COREWEBVIEW2_TRACKING_PREVENTION_LEVEL>,

@@ -814,7 +814,6 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
   const { open: sidebarOpen, setOpen: setSidebarOpen } = useSidebar();
   useEffect(() => {
     if (library && !sidebarOpen) setSidebarOpen(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [library]);
   return (
     <Sidebar variant="inset" className={className}>

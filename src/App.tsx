@@ -55,7 +55,6 @@ const Reader = memo(MailReader);
 
 const PAGE = 200;
 
-/** Shortcuts that work on every page, not just the message list. */
 /** Windows 11 rounds a window's corners by this much, except when it fills the screen. */
 const WINDOW_RADIUS = 8;
 const windowCorners = () => {
@@ -494,10 +493,8 @@ export default function App() {
     const live = groups.find((g) => g.key === group.key);
     if (!live) closeGroup();
     else if (narrow && !live.addresses.includes(narrow)) setNarrow(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups]);
 
-  /** Moves every message of the ticked groups (all of them, not just the ones on screen). */
   /** Moves every synced email of the ticked groups (or just `only`, from a right-click). */
   const moveGroups = async (to: Folder, only?: SenderGroup[]) => {
     const picked = only ?? groups.filter((g) => checkedGroups.has(g.key));

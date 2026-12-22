@@ -1,6 +1,6 @@
 // Calendars: the Google calendars Relay has cached, with the settings from Settings → Calendar
-// (which show, their colors, the default for new events). Events are read per range by the
-// Calendar page; this store only holds the calendar list and settings.
+// (which show, their colors, the default for new events). This store only holds the calendar list
+// and settings; the events are in events.ts.
 
 import { useEffect, useSyncExternalStore } from "react";
 import { api, errorText } from "@/api";

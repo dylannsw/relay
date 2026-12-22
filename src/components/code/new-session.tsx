@@ -28,7 +28,7 @@ import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 
 /**
  * What the mode and model menus show before the session exists: a stand-in that hasn't started,
- * so they offer every choice, Claude or Codex included. Model and effort picks are remembered per
+ * so they offer every choice, the agent included. Model and effort picks are remembered per
  * agent (model-pick.ts), which is where the new session starts from.
  */
 const standIn = (projectId: string, mode: AgentMode, plan: boolean, provider: AgentProvider): AgentSession => ({

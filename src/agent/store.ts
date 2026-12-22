@@ -261,7 +261,7 @@ export function openNewSession() {
   dropDraft(left);
 }
 
-/** Picks Claude or Codex for a session that hasn't started; new sessions start with it too. */
+/** Picks the agent for a session that hasn't started; new sessions start with it too. */
 export async function setProvider(id: string, provider: AgentProvider) {
   rememberProvider(provider);
   upsertSession(await api.agent.setProvider(id, provider));
@@ -319,7 +319,7 @@ export async function restoreSession(id: string) {
   selectSession(id);
 }
 
-/** Imports a chat from the Claude app or Codex, under its folder, and opens it. */
+/** Imports a chat from the Claude app, Codex or Antigravity, under its folder, and opens it. */
 export async function importSession(id: string) {
   const s = await api.agent.importSession(id);
   await refresh();

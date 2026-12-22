@@ -55,7 +55,6 @@ export function RoundVideo({ chatId, messageId, media, poster, onPlay }: { chatI
   // Fetch it once it comes near the screen, for the silent loop.
   useEffect(() => {
     if (inView && !url && !loading && !failed) load().catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inView]);
 
   // The silent loop runs only while it's on screen.
