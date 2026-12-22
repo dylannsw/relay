@@ -105,6 +105,7 @@ fn main() {
             bookmarks::spawn_watcher(app.handle().clone(), state);
             history::prune_on_start(app.handle());
             browser::spawn_sleeper(app.handle().clone());
+            browser::spawn_blank(app.handle().clone());
             browser::spawn_scroll_watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();

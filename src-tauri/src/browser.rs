@@ -341,7 +341,10 @@ pub async fn browser_layout(app: AppHandle, bounds: Option<Bounds>, sequence: Op
 /// `--force-color-profile=srgb` draws colours as they are, not converted for the screen's colour profile,
 /// as Firefox does and as web pages in tabs show: on a wide-gamut screen the window strip in a site's
 /// colour then matches the site.
-pub const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --force-color-profile=srgb";
+/// `SpareRendererForSitePerProcess` keeps one page process started and waiting, as Edge does and WebView2
+/// doesn't by itself: a page on another site needs a process of its own, and otherwise waits for it to start
+/// (about 35ms to first paint, for about 15 MB). Not documented for WebView2; one that ignores it is only slower.
+pub const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --enable-features=SpareRendererForSitePerProcess --force-color-profile=srgb";
 
 /// Relay's engine's scroll bars (tauri.conf.json's `scrollBarStyle`), which every window on it must
 /// match like WEBVIEW_ARGS: pages' bars float over the page, thin until pointed at, instead of taking
@@ -451,6 +454,14 @@ pub fn spawn_sleeper(app: AppHandle) {
     });
 }
 
+/// Gets the first blank tab ready (`imp::prepare_blank`) once Relay's own start is out of the way.
+pub fn spawn_blank(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let _ = imp::run(&app, imp::prepare_blank);
+    });
+}
+
 static FOLLOW_SCROLL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[tauri::command]
@@ -511,6 +522,27 @@ mod imp {
         asleep: bool,
         checking: bool,
         safe_at_sleep: bool,
+    }
+
+    /// A controller made before any tab needs it, so a new tab doesn't wait for one: hidden, on about:blank,
+    /// with no id and none of a tab's events until `create_tab` takes it. Let go once nobody has browsed for
+    /// `SLEEP_AFTER` (`release_blank`); the next page to load gets another ready.
+    struct Blank {
+        serial: u32,
+        host: HWND,
+        controller: ICoreWebView2Controller,
+        webview: ICoreWebView2,
+        background: COREWEBVIEW2_COLOR,
+    }
+
+    impl Blank {
+        fn close(self) {
+            // SAFETY: main thread, and no tab has this controller or its host.
+            unsafe {
+                let _ = self.controller.Close();
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.host.0 as _);
+            }
+        }
     }
 
     /// Short-lived candidate from the controller's own network response stream.
@@ -619,6 +651,11 @@ mod imp {
         /// Work waiting for the environment, which is made once, on the first tab.
         waiting: Option<Vec<Pending>>,
         tabs: HashMap<u32, Tab>,
+        /// The next new tab's controller, and whether one is being made.
+        blank: Option<Blank>,
+        making_blank: bool,
+        /// When a tab was last opened or brought to the front, or the page in front last loaded.
+        browsed: Option<Instant>,
         instances: HashMap<u32, Instance>,
         active: Option<u32>,
         focus: Option<u32>,
@@ -974,11 +1011,146 @@ mod imp {
         }
     }
 
+    /// The blank tab being made. However that ends, another can be tried after it.
+    struct MakingBlank(Option<HWND>);
+    impl Drop for MakingBlank {
+        fn drop(&mut self) {
+            with(|b| b.making_blank = false);
+            if let Some(host) = self.0.take() {
+                // SAFETY: main thread; nothing took the host.
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(host.0 as _) };
+            }
+        }
+    }
+
+    /// Makes the next new tab's controller, unless there is one.
+    pub fn prepare_blank(app: &AppHandle) -> Result<()> {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        if with(|b| {
+            b.browsed.get_or_insert_with(Instant::now);
+            b.blank.is_some() || std::mem::replace(&mut b.making_blank, true)
+        }) {
+            return Ok(());
+        }
+        let mut making = MakingBlank(None);
+        with_env(
+            app,
+            Box::new(move |app, env| {
+                let Ok(host) = main_hwnd(app).and_then(create_host) else { return };
+                making.0 = Some(host);
+                let background = with(|b| b.loading_background).unwrap_or(PAGE_WHITE);
+                let handle = app.clone();
+                let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
+                    let mut making = making;
+                    code?;
+                    let Some(controller) = controller else { return Err(E_POINTER.into()) };
+                    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let made = unsafe { controller.SetIsVisible(false).and_then(|_| controller.CoreWebView2()).and_then(|w| watch_blank(&handle, serial, &w).map(|_| w)) };
+                    match made {
+                        Ok(webview) => {
+                            making.0 = None;
+                            with(|b| b.blank = Some(Blank { serial, host, controller, webview, background }));
+                            Ok(())
+                        }
+                        Err(e) => {
+                            let _ = unsafe { controller.Close() };
+                            Err(e)
+                        }
+                    }
+                }));
+                if let Err(e) = unsafe { create_controller(env, host, Some(background), &handler) } {
+                    eprintln!("browser: couldn't get a blank tab ready: {e}");
+                }
+            }),
+        )
+    }
+
+    /// Closes the blank tab, for its memory, when nobody has browsed for a while.
+    fn release_blank() {
+        let idle = with(|b| {
+            let idle = b.browsed.is_none_or(|at| at.elapsed() >= SLEEP_AFTER);
+            b.blank.take_if(|_| idle)
+        });
+        if let Some(blank) = idle {
+            blank.close();
+        }
+    }
+
+    /// Lets go of the blank tab if its process goes. Once a tab has taken it, the tab's own handler answers.
+    unsafe fn watch_blank(app: &AppHandle, serial: u32, webview: &ICoreWebView2) -> windows::core::Result<()> {
+        let handle = app.clone();
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                let all = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                if all || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    let app = handle.clone();
+                    // Leave the COM event before closing the controller.
+                    tauri::async_runtime::spawn(async move {
+                        let _ = run(&app, move |_| {
+                            let gone = with(|b| {
+                                let blank = b.blank.take_if(|k| k.serial == serial)?;
+                                if all {
+                                    b.env = None;
+                                }
+                                Some(blank)
+                            });
+                            if let Some(blank) = gone {
+                                blank.close();
+                            }
+                            Ok(())
+                        });
+                    });
+                }
+                Ok(())
+            })),
+            &mut 0i64,
+        )
+    }
+
+    /// The blank tab, if one is ready, in the colour the new tab starts with.
+    fn take_blank(background: COREWEBVIEW2_COLOR) -> Option<Blank> {
+        let blank = with(|b| b.blank.take())?;
+        // SAFETY: main thread. Asking for the process fails if it has gone and word of that hasn't come yet.
+        let ready = unsafe {
+            blank.webview.BrowserProcessId(&mut 0).and_then(|_| {
+                if blank.background == background {
+                    return Ok(());
+                }
+                blank.controller.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(background)
+            })
+        };
+        if ready.is_err() {
+            blank.close();
+            return None;
+        }
+        Some(blank)
+    }
+
     fn create_tab(app: &AppHandle, id: u32, url: String, popup: Option<Popup>) -> Result<()> {
-        let generation = with(|b| b.start(id, url.clone()));
+        let generation = with(|b| {
+            b.browsed = Some(Instant::now());
+            b.start(id, url.clone())
+        });
         let mut creating = Creating { app: app.clone(), id, generation, host: None, accepted: false };
         if !cfg!(test) {
             crate::menu_layer::ensure(app);
+        }
+        // A pop-up with no address may never load a page: its opener writes into the blank one.
+        let loading_background = move |popup: bool, url: &str| with(|b| {
+            let background = b.loading_background.filter(|_| !popup || super::web_url(url).is_ok());
+            if let Some(i) = b.instances.get_mut(&id) { i.loading_background = background.is_some() }
+            background
+        });
+        if with(|b| b.blank.is_some()) {
+            let background = loading_background(popup.is_some(), &url);
+            if let Some(blank) = take_blank(background.unwrap_or(PAGE_WHITE)) {
+                creating.host = Some(blank.host);
+                // SAFETY: main thread.
+                return unsafe { settle(creating, blank.controller, url, popup) }.map_err(|e| msg(e.to_string()));
+            }
         }
         with_env(
             app,
@@ -988,67 +1160,70 @@ mod imp {
                 }
                 let Ok(hwnd) = main_hwnd(app).and_then(create_host) else { return };
                 creating.host = Some(hwnd);
-                // A pop-up with no address may never load a page: its opener writes into the blank one.
-                let background = with(|b| b.loading_background).filter(|_| popup.is_none() || super::web_url(&url).is_ok());
-                with(|b| if let Some(i) = b.instances.get_mut(&id) { i.loading_background = background.is_some() });
-                let handle = app.clone();
+                let background = loading_background(popup.is_some(), &url);
                 let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
-                    let mut guard = creating;
+                    let creating = creating;
                     code?;
                     let Some(controller) = controller else { return Err(E_POINTER.into()) };
-                    if !with(|b| b.current(id, generation)) {
-                        return unsafe { controller.Close() };
-                    }
-                    let setup = unsafe {
-                        controller.SetIsVisible(false).and_then(|_| controller.CoreWebView2()).and_then(|webview| {
-                            wire(&handle, id, generation, &controller, &webview)?;
-                            Ok(webview)
-                        })
-                    };
-                    let webview = match setup {
-                        Ok(w) => w,
-                        Err(e) => {
-                            let _ = unsafe { controller.Close() };
-                            return Err(e);
-                        }
-                    };
-                    let queued = with(|b| {
-                        let queued = b.instances.get_mut(&id).and_then(|i| i.queued.take());
-                        let tab = Tab {
-                            host: hwnd,
-                            shape: None,
-                            controller,
-                            webview: webview.clone(),
-                            visible: false,
-                            low_memory: false,
-                            hidden_since: Some(Instant::now()),
-                            asleep: false,
-                            checking: false,
-                            safe_at_sleep: false,
-                        };
-                        b.tabs.insert(id, tab);
-                        queued
-                    });
-                    guard.host = None;
-                    if let Some(popup) = popup {
-                        unsafe { popup.0.SetNewWindow(&webview)? };
-                        drop(popup);
-                        if let Some(url) = queued {
-                            unsafe { webview.Navigate(&HSTRING::from(url))? };
-                        }
-                    } else {
-                        unsafe { webview.Navigate(&HSTRING::from(queued.unwrap_or(url)))? };
-                    }
-                    guard.accepted = true;
-                    apply();
-                    report(&handle, id, &webview);
-                    Ok(())
+                    // SAFETY: WebView2 answers on the main thread.
+                    unsafe { settle(creating, controller, url, popup) }
                 }));
                 if let Err(e) = unsafe { create_controller(env, hwnd, background, &handler) } {
                     eprintln!("browser: couldn't open a tab: {e}");
                 }
             }),
         )
+    }
+
+    /// Makes `controller`, new or the blank tab's, the tab `creating` is for, and loads its page.
+    unsafe fn settle(mut creating: Creating, controller: ICoreWebView2Controller, url: String, popup: Option<Popup>) -> windows::core::Result<()> {
+        let (app, id, generation) = (creating.app.clone(), creating.id, creating.generation);
+        if !with(|b| b.current(id, generation)) {
+            return controller.Close();
+        }
+        let Some(host) = creating.host else { return Err(E_POINTER.into()) };
+        let setup = controller.SetIsVisible(false).and_then(|_| controller.CoreWebView2()).and_then(|webview| {
+            wire(&app, id, generation, &controller, &webview)?;
+            Ok(webview)
+        });
+        let webview = match setup {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = controller.Close();
+                return Err(e);
+            }
+        };
+        let queued = with(|b| {
+            let queued = b.instances.get_mut(&id).and_then(|i| i.queued.take());
+            let tab = Tab {
+                host,
+                shape: None,
+                controller,
+                webview: webview.clone(),
+                visible: false,
+                low_memory: false,
+                hidden_since: Some(Instant::now()),
+                asleep: false,
+                checking: false,
+                safe_at_sleep: false,
+            };
+            b.tabs.insert(id, tab);
+            queued
+        });
+        creating.host = None;
+        if let Some(popup) = popup {
+            popup.0.SetNewWindow(&webview)?;
+            drop(popup);
+            if let Some(url) = queued {
+                webview.Navigate(&HSTRING::from(url))?;
+            }
+        } else {
+            webview.Navigate(&HSTRING::from(queued.unwrap_or(url)))?;
+        }
+        creating.accepted = true;
+        apply();
+        report(&app, id, &webview);
+        Ok(())
     }
 
     /// Hooks up a new tab's events.
@@ -1241,6 +1416,17 @@ mod imp {
                     }
                 }
                 schedule_icon_recovery(&handle_favicon, id, generation);
+                // The page is in: get the next new tab's controller ready, if this one took it. A page out of
+                // sight that keeps reloading itself isn't browsing, so it doesn't bring one back.
+                let browsing = with(|b| {
+                    if b.active == Some(id) {
+                        b.browsed = Some(Instant::now());
+                    }
+                    b.browsed.is_some_and(|at| at.elapsed() < SLEEP_AFTER)
+                });
+                if browsing {
+                    let _ = run(&handle_favicon, prepare_blank);
+                }
                 Ok(on(w))
             })),
             &mut token,
@@ -2222,6 +2408,7 @@ mod imp {
                 return Err(msg("That tab is closed."));
             }
             b.active = Some(id);
+            b.browsed = Some(Instant::now());
             b.focus = focus.then_some(id);
             Ok(())
         })?;
@@ -2935,6 +3122,7 @@ mod imp {
 
     pub fn sleep_idle(app: &AppHandle) -> Result<()> {
         spare_memory();
+        release_blank();
         let jobs = with(|b| {
             // Release short-lived response references even on pages that go
             // quiet, without adding a separate polling timer.
@@ -3005,6 +3193,7 @@ mod imp {
                 .visible(false)
                 .focused(false)
                 .data_directory(dir.path().join("shell"))
+                .additional_browser_args(super::super::WEBVIEW_ARGS)
                 .build()
                 .unwrap();
             let handle = app.handle().clone();
@@ -3319,8 +3508,67 @@ mod imp {
             pump(&mut app, &|| behind() == Some((255, 255, 255, 255)));
             println!("A loading tab showed Relay's colour, then white behind its page");
             close(30).unwrap();
+            // A new tab takes the blank one made ahead of it, and its page starts sooner than one that has to
+            // wait for a controller; once its page is in, another is ready.
+            let blank = || with(|b| b.blank.as_ref().map(|k| k.host.0 as usize));
+            // (The tab before took it, and closed before its page was in.)
+            prepare_blank(&handle).unwrap();
+            let mut times = [Vec::new(), Vec::new()];
+            for round in 0..6 {
+                pump(&mut app, &|| blank().is_some());
+                let ahead = blank();
+                let with_blank = round % 2 == 0;
+                if !with_blank {
+                    with(|b| b.blank.take()).unwrap().close();
+                }
+                let start = Instant::now();
+                create_tab(&handle, 40, site.url.clone(), None).unwrap();
+                activate(&handle, 40, false).unwrap();
+                pump(&mut app, &|| with(|b| !b.instances[&40].navigation_uri.is_empty()));
+                times[usize::from(with_blank)].push(start.elapsed());
+                assert_eq!(with(|b| Some(b.tabs[&40].host.0 as usize) == ahead), with_blank);
+                pump(&mut app, &|| with(|b| b.tabs[&40].visible && b.instances[&40].navigation.is_none()));
+                pump(&mut app, &|| blank().is_some());
+                if round < 5 {
+                    close(40).unwrap();
+                }
+            }
+            println!("A new tab's page started after {:?} with a blank tab ready, {:?} without", times[1], times[0]);
+            // So does a link that opens a tab, which keeps its opener.
+            let ahead = blank();
+            devtools(40, "Runtime.evaluate", serde_json::json!({"expression": "void window.open(location.href + 'low')", "userGesture": true}), |_| {});
+            let opened = || with(|b| b.tabs.iter().find(|(&id, _)| id != 40 && id != 12).map(|(&id, t)| (id, t.host.0 as usize)));
+            pump(&mut app, &|| opened().is_some());
+            let (popup, host) = opened().unwrap();
+            assert_eq!(Some(host), ahead);
+            pump(&mut app, &|| with(|b| b.instances[&popup].url.ends_with("low") && b.instances[&popup].navigation.is_none()));
+            let opener = std::rc::Rc::new(std::cell::Cell::new(None));
+            let result = opener.clone();
+            devtools(popup, "Runtime.evaluate", serde_json::json!({"expression": "!!window.opener", "returnByValue": true}), move |v| {
+                result.set(v.and_then(|v| v.pointer("/result/value").and_then(|b| b.as_bool())));
+            });
+            pump(&mut app, &|| opener.get().is_some());
+            assert_eq!(opener.get(), Some(true));
+            close(popup).unwrap();
+            // Kept while someone is browsing, let go once nobody has for a while.
+            activate(&handle, 40, false).unwrap();
+            prepare_blank(&handle).unwrap();
+            pump(&mut app, &|| blank().is_some());
+            sleep_idle(&handle).unwrap();
+            assert!(blank().is_some());
+            with(|b| b.browsed = Some(Instant::now() - SLEEP_AFTER));
+            sleep_idle(&handle).unwrap();
+            assert!(blank().is_none());
+            navigate(&handle, 12, &format!("{}low", site.url)).unwrap();
+            pump(&mut app, &|| with(|b| b.instances[&12].url.ends_with("low") && b.instances[&12].navigation.is_none()));
+            assert!(with(|b| b.blank.is_none() && !b.making_blank), "a page out of sight doesn't bring it back");
+            navigate(&handle, 40, &format!("{}low", site.url)).unwrap();
+            pump(&mut app, &|| blank().is_some());
+            with(|b| b.blank.take()).unwrap().close();
+            println!("The blank tab served a link's new tab too, and was let go when idle");
+            close(40).unwrap();
             close(12).unwrap();
-            assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty()));
+            assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty() && b.blank.is_none() && !b.making_blank));
             with(|b| b.env = None);
             window.destroy().unwrap();
         }
@@ -3448,6 +3696,9 @@ mod imp {
         Ok(())
     }
     pub fn sleep_idle(_: &AppHandle) -> Result<()> {
+        Ok(())
+    }
+    pub fn prepare_blank(_: &AppHandle) -> Result<()> {
         Ok(())
     }
     pub fn watch_scroll(_: &AppHandle) -> Result<()> {

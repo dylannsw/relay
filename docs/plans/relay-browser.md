@@ -16,6 +16,7 @@
 ### Current behaviour
 
 - Opening a tab reserves its ID before creating a controller. The address label stays neutral during handoff. Only the selected live generation can take focus. Stale callbacks are ignored and failed tabs can retry.
+- One blank tab is kept ready (`Blank`, `prepare_blank`): a hidden controller on about:blank that the next new tab, or a link that opens one, takes instead of waiting for its own. Another is made once a page has loaded, and it is closed after five minutes without browsing (`release_blank`).
 - The address bar preserves host and port, identifies HTTP and handles IPs, queries and fragments. Prefix a deliberate search with `? ` for ambiguous internal links. Favicons reuse the exact browser-selected icon's observed raster response when eligible (up to 64px of detail for the 16px tab), with bounded worker reads and decoding, shared in-memory caching, and native/high-density frames for the sidebar and address pill. Cache hits require matching origin, icon URI, native PNG content and response freshness. Unsupported, oversized or unavailable originals use WebView2's PNG fallback. Relay never refetches a favicon URL from its interface or desktop HTTP client. Bookmark previews use bounded, checked downloads. Media requests omit the referrer across origins and only send an origin on same-origin requests.
 - The page menu uses one native deferral, one request ID and a rounded window region. Windows handles outside clicks. The optional image action stays in a fixed row and becomes available when the image lookup succeeds. The overlay has no click replay or general event emission.
 - New camera, microphone, clipboard-read, location and notification grants are one-time decisions on HTTPS sites. Downloads and selected user-initiated app handoffs require confirmation. Unknown schemes and invalid certificates are blocked. Close all browser tabs before resetting site settings or clearing browser data. The latter also clears saved toolbar colours.
@@ -41,6 +42,7 @@ The two opt-in tests create hidden windows with temporary profiles. The first us
 
 | Date | Done |
 | --- | --- |
+| 2026-12-23 | Pages on another site load sooner. The user felt Relay was slower than Zen. Measured on clean profiles at the same page size (installed Relay 3.1.0, Edge 159, Zen 1.27.1b): Speedometer 3.1 gave Relay 49.0, 50.6 and 50.75 and Zen 41.9, 43.2 and 41.7. Median first paint on repeat visits, going between sites, was 156-172ms in Relay, 112-124ms in Edge and 75ms in Zen; within one site (Wikipedia) it was 80, 128 and 153ms. The network took the same time in each. WebView2 keeps no page process waiting, as Edge does. `--enable-features=SpareRendererForSitePerProcess` (`WEBVIEW_ARGS` and tauri.conf.json) starts one ahead: 124-132ms, in two runs each way, for about 15 MB. Microsoft doesn't document it for WebView2. A new tab also takes a controller made ahead (see Current behaviour): first paint 25ms instead of 43 on example.com and 189 instead of 202 on Wikipedia, for about 17 MB while it is kept. `native_tab_lifecycle` covers it and passed 4 of 4 runs. The controller was measured in the native test, not in Relay's own window. **3.1.0 can't open beside a dev build with these arguments until the next release.** |
 | 2026-12-23 | A tab dragged in the sidebar over a live page flew home about 0.2s in, with the button still held (seen in the user's recording). The page goes beneath Relay for the card, and the focus handoff that follows blurs Relay's window, which the drag took as a cancel. Now only letting go or Esc ends it, as in Zen, and a lost pointer capture is taken back. Checked in headless Edge with the blur and the capture loss sent mid-drag (both cancelled it before). The user confirmed it over a live page. |
 | 2026-12-23 | New Tab (and Ctrl+T) over a web page keeps the page and its title bar behind the command bar, as in Zen; it used to switch to the empty new tab page first. Clicking a page's title, or Ctrl+L, opens the bar with the page's address selected, and Enter goes there in the same tab (this replaces the always-a-new-tab rule from df4ff27). Ctrl+K still opens the bar empty, and what it opens gets a new tab. |
 | 2026-12-22 | The first menu or command bar opened over a page after Relay sat idle no longer jumps straight to dimmed. The entrance waited two animation frames for the page picture and took it as shown, but a cold graphics process needs about 0.2s to draw it, so the 0.25s fade had mostly run before it was seen. It now waits for the browser to report the picture shown (Element Timing, `src/browser/on-screen.ts`; at most 0.6s). Measured in a fresh headless Edge with a stand-in picture: first frame after the start 212-227ms before, 1-6ms after (longest later gap 42-50ms); the first opening waits about 0.2s longer. Not checked in Relay after a real idle spell. |
@@ -143,7 +145,7 @@ untrusted (prompt injection).
 
 ## Stage 0 - Performance validation pending
 
-Record Speedometer 3.1, first-tab startup time, two heavy sites, resize smoothness and the ten-tab comparison described under Where to pick up. The isolated controller tests do not establish a speed or memory advantage.
+Speedometer 3.1 and page loads were measured on 23 December (see the progress log). Still to record: first-tab startup time, resize smoothness and the ten-tab comparison described under Where to pick up. The isolated controller tests do not establish a speed or memory advantage.
 
 ## Stage 1 - Implemented
 
@@ -213,4 +215,4 @@ engine with no extensions).
 - **Site colour.** Avoid clipped DevTools captures because they previously resized the viewport.
   Use the current sampling policy above. The menu and shell share launch arguments. Browser tabs
   and bookmark screenshots have separate data directories.
-- Not yet measured: speed (Speedometer, heavy sites), 10-tab memory.
+- Speed: measured 23 December (see the progress log). Not yet measured: 10-tab memory.
