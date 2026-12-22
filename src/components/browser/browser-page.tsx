@@ -9,16 +9,18 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { CARD_WIDTH, cardAnchor, cardLeft } from "@/browser/card-anchor";
+import { onScreen } from "@/browser/on-screen";
 import { activateRestored, command, coverPage, decide, layoutPage, pageStill, useBrowserSelect, usePageInFront } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
  * Relay's HTML, so while one of them is open the page goes beneath Relay, with a picture of it in its place
- * for them to dim and blur (tooltips don't count: they're small and brief). A page's own right-click menu isn't one of these: it shows in a window of its own
+ * for them to dim and blur, until their dimming has gone too: the command bar goes before it does (tooltips
+ * don't count: they're small and brief). A page's own right-click menu isn't one of these: it shows in a window of its own
  * above the live page (browser-menu.tsx, menu_layer.rs). A tab dragged in the sidebar is one: its card can be carried
  * out over the page (tab-drag.tsx).
  */
-const OVERLAY = "[role=dialog], [role=alertdialog], [data-tab-ghost], [data-radix-popper-content-wrapper]:not(:has([data-slot=tooltip-content]))";
+const OVERLAY = "[role=dialog], [role=alertdialog], [data-slot=dialog-overlay], [data-slot=alert-dialog-overlay], [data-tab-ghost], [data-radix-popper-content-wrapper]:not(:has([data-slot=tooltip-content]))";
 
 /** On <html> while an overlay just opened waits for the page's picture (styles.css holds its entrance). */
 const HELD = "data-page-held";
@@ -31,8 +33,8 @@ const nextPaint = () => new Promise<void>((done) => {
   setTimeout(done, 100);
 });
 
-/** How long to wait for the picture to decode: the overlay it holds must open regardless. */
-const DECODE_LIMIT = 200;
+/** How long to wait for the picture to be shown: the overlay it holds must open regardless. */
+const SHOWN_LIMIT = 600;
 
 /** Whether any of Relay's overlays is open. One that opens over a page on screen (`over`) is held as it does. */
 function useOverlay(over: boolean): boolean {
@@ -147,8 +149,7 @@ export function BrowserPage() {
         if (!live) return void (url && URL.revokeObjectURL(url));
         if (url) {
           flushSync(() => setStill({ tab: activeId, url }));
-          await Promise.race([picture.current?.decode().catch(() => {}), new Promise((done) => setTimeout(done, DECODE_LIMIT))]);
-          await nextPaint();
+          if (picture.current) await onScreen(picture.current, SHOWN_LIMIT);
           if (!live) return;
         }
       }
@@ -173,7 +174,7 @@ export function BrowserPage() {
       {still && still.tab === activeId && (
         // The command bar zooms the picture (styles.css, .page-still). Below 100% the copy behind it fills the edge it leaves.
         <div className="page-still pointer-events-none absolute inset-0 overflow-hidden bg-size-[100%_100%] select-none" style={{ backgroundImage: `url("${still.url}")` }}>
-          <img ref={picture} src={still.url} alt="" draggable={false} className="size-full" />
+          <img key={still.url} ref={picture} src={still.url} alt="" draggable={false} className="size-full" {...{ elementtiming: "page-still" }} />
         </div>
       )}
       {prompt && prompt.tab === activeId && inDialog === prompt.request && (

@@ -157,8 +157,6 @@ function glideHeight(inner: HTMLDivElement | null, last: { current: number }) {
   let anim: Animation | undefined;
   let first = true;
   const ro = new ResizeObserver(() => {
-    // While it fades out on closing it's no longer the bar's height (that was reset to -1 for the next open).
-    if (inner.closest('[data-state="closed"]')) return;
     const h = inner.offsetHeight;
     if (h === last.current && !first) return;
     // From the height shown before this change: mid-glide, wherever the glide is; otherwise the last size
@@ -433,8 +431,8 @@ export function CommandBar(p: Props) {
     setBusy(true);
     // Measured while the bar is still up: the glow starts from its middle.
     const origin = barBox();
-    // The bar closes at once and the glow goes out with it, under the fading bar; saving (read,
-    // write, reload the note) carries on behind them, and a failed save says so in its toast.
+    // The bar closes at once and the glow goes out from where it was; saving (read, write, reload
+    // the note) carries on behind it, and a failed save says so in its toast.
     p.onOpenChange(false);
     p.onTaskAdded(origin);
     try {
@@ -911,6 +909,7 @@ export function CommandBar(p: Props) {
           showCloseButton={false}
           // Styled in styles.css (.cmdbar), on the menus' frosted glass; follows the theme as the menus do.
           className="cmdbar menu-glass"
+          overlayClassName="cmdbar-scrim"
           onKeyDownCapture={(e) => {
             if (webUrl === null && p.browsing && mode === "search" && e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
