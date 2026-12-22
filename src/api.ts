@@ -516,8 +516,11 @@ export const api = {
     /** Chats in the Claude app, Codex and Antigravity that could be imported, newest first. */
     importable: () => call<AgentImportable[]>("agent_importable"),
     importSession: (sessionId: string) => call<AgentSession>("agent_import", { sessionId }),
-    /** The project's git changes against its last commit, new files included, as unified diff text. */
-    gitDiff: (cwd: string) => call<{ branch: string | null; diff: string }>("agent_git_diff", { cwd }),
+    /**
+     * The project's git changes against its last commit, new files included, as unified diff text.
+     * New folders with too many files to list (build output, usually) come apart, as a count.
+     */
+    gitDiff: (cwd: string) => call<{ branch: string | null; diff: string; folders: { path: string; files: number }[] }>("agent_git_diff", { cwd }),
     /** A file of the project's repository as it is on disk; `path` as git names it. */
     readFile: (cwd: string, path: string) => call<string>("agent_read_file", { cwd, path }),
     /** Opens `path` in File Explorer if it's a folder (true); false for a file, which the changes panel shows. */

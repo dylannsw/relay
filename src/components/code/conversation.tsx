@@ -668,7 +668,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   };
 
   return (
-    <div ref={page} data-chat-page className="flex h-full min-w-0">
+    <div ref={page} className="flex h-full min-w-0">
     <GlanceHost />
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {/* Just the session's title: its project already heads its group in the sidebar. */}
@@ -814,10 +814,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
  * The panel's own content keeps its width, so it isn't laid out again either.
  */
 function SlideAside({ label, width, children }: { label: string; width: number; children: ReactNode }) {
-  const sliding = (on: boolean) => {
-    const page = document.querySelector<HTMLElement>("[data-chat-page]");
-    if (page) page.toggleAttribute("data-sliding", on);
-  };
+  const sliding = (on: boolean) => void document.querySelector(".chat-items")?.toggleAttribute("data-sliding", on);
   return (
     <motion.aside
       aria-label={label}

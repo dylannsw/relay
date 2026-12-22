@@ -189,6 +189,7 @@ export function SessionRail({
   const files = git.files ?? [];
   const added = files.reduce((n, f) => n + f.added, 0);
   const removed = files.reduce((n, f) => n + f.removed, 0);
+  const unlisted = files.reduce((n, f) => n + (f.folder ?? 0), 0);
 
   // The folder's name, then its path cut in the middle so both ends show.
   const path = project?.path ?? "";
@@ -217,6 +218,7 @@ export function SessionRail({
           <div className="flex items-center gap-1">
             <Row icon={IconFileDiff} onClick={onOpenChanges}>
               <span className="text-success">+{added}</span> <span className="text-destructive">−{removed}</span>
+              {unlisted > 0 && <span className="text-muted-foreground"> · {unlisted.toLocaleString()} new files</span>}
             </Row>
             {/* Opening a PR isn't wired up. */}
             <Button variant="secondary" size="sm" disabled title="Not wired up yet" className="shrink-0">

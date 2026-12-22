@@ -522,11 +522,13 @@
 /* Folding sidebar groups: the rows dissolve ahead of the height, so the rows below glide up into
    empty space instead of the list being cut off at its bottom edge. Closing: gone in 120ms while
    the height takes 260ms. Opening: they settle in over the 220ms height reveal. Radix leaves an
-   inline animation-name: none on a group that starts open, which keeps the rows still at launch. */
-.sidebar-fold[data-state="closed"]:not([style*="animation-name: none"]) > * {
+   inline animation-name: none on a group that starts open, which keeps the rows still at launch.
+   The rows' list is named, not `> *`: a rule that reads `style` and ends in `*` makes the browser
+   restyle everything inside any element whose inline style changes, on every frame of an animation. */
+.sidebar-fold[data-state="closed"]:not([style*="animation-name: none"]) > [data-sidebar="menu-sub"] {
   animation: sidebar-fold-out 120ms var(--ease-out-soft) both;
 }
-.sidebar-fold[data-state="open"]:not([style*="animation-name: none"]) > * {
+.sidebar-fold[data-state="open"]:not([style*="animation-name: none"]) > [data-sidebar="menu-sub"] {
   animation: sidebar-fold-in 220ms var(--ease-out-soft) both;
 }
 @keyframes sidebar-fold-out {
@@ -1788,6 +1790,14 @@ html.menu-layer #root {
 .file-diff-flush .file-diff-body {
   padding: 0;
 }
+/* The changes panel's hunks out of view aren't styled or laid out, so a long file opens quicker. Each
+   holds its lines' height unwrapped until it's first drawn, then the height it had. By hunk, not by
+   row: skipped boxes each snap to whole pixels, which left hairlines between tinted rows at 165%
+   scaling. A hunk's edges are at the gap rows, where nothing shows. */
+.file-diff-flush .file-diff-block {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--rows) * var(--file-diff-text) * 1.7);
+}
 .dark .file-diff-row[data-type="add"] {
   background: color-mix(in oklab, var(--success) 15%, transparent);
 }
@@ -2004,11 +2014,12 @@ html.menu-layer #root {
    the rest then wraps once to the new width. Each skipped message holds the height it last had,
    which the browser records only while `contain-intrinsic-size: auto` is set, hence always on
    (it does nothing else): set with the skipping, nothing was recorded yet, every message out of
-   view took the 120px fallback and the conversation jumped. */
+   view took the 120px fallback and the conversation jumped. The switch sits on the list itself, so
+   turning it on and off restyles the messages and not the panel beside them. */
 .chat-items > * {
   contain-intrinsic-size: auto 120px;
 }
-[data-sliding] .chat-items > * {
+.chat-items[data-sliding] > * {
   content-visibility: auto;
 }
 /* The Code composer's window-wide zone for dragged files: the same frosted pane and dashed line, but

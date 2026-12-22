@@ -636,7 +636,7 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       patch(sid, { title: String(args.title) });
       return delay(undefined) as Promise<T>;
     case "agent_git_diff":
-      return delay({ branch: "main", diff: MOCK_DIFF }) as Promise<T>;
+      return delay({ branch: "main", diff: MOCK_DIFF, folders: [{ path: "src-tauri/debug", files: 4886 }] }) as Promise<T>;
     case "agent_read_file":
       return delay(MOCK_FILES[String(args.path)] ?? "") as Promise<T>;
     case "agent_rewind": {

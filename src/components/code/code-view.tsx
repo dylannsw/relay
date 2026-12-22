@@ -97,6 +97,16 @@ export function rowsFromPatch(hunks: AgentHunk[]): DiffRow[] {
   return rows;
 }
 
+/** Rows in runs: each gap by itself, and the lines between two gaps together (styles.css, .file-diff-block). */
+function runsOf(rows: DiffRow[]): DiffRow[][] {
+  const runs: DiffRow[][] = [];
+  rows.forEach((r, i) => {
+    if (i > 0 && r.type !== "gap" && rows[i - 1].type !== "gap") runs[runs.length - 1].push(r);
+    else runs.push([r]);
+  });
+  return runs;
+}
+
 /** Rows from the text before and after, when the file's line numbers aren't known (yet). */
 export function rowsFromStrings(before: string, after: string): DiffRow[] {
   const a = before.split("\n");
@@ -147,6 +157,7 @@ export function FileDiff({
     oldSide.forEach((r, i) => r.type === "del" && out.set(r, a[i]));
     return out;
   }, [a, b, oldSide, newSide]);
+  const runs = useMemo(() => runsOf(rows), [rows]);
   const numbered = rows.some((r) => r.old != null || r.cur != null);
   // Number columns as wide as the longest number: the reference's 2rem holds two digits.
   const digits = String(Math.max(0, ...rows.map((r) => Math.max(r.old ?? 0, r.cur ?? 0)))).length;
@@ -172,14 +183,15 @@ export function FileDiff({
       )}
       <div className="file-diff-body scroll-fade-x">
         <div className="file-diff-lines">
-          {rows.map((r, i) =>
-            r.type === "gap" && r.gap && onGap ? (
+          {runs.map((run, n) => {
+            const r = run[0];
+            return r.type === "gap" && r.gap && onGap ? (
               // A row-wide ghost Button, so its icon (18px) and the gap to its label are every other
               // button's. Its icon sits under the file header's chevron (both centred 20px in; no side borders,
               // which would push it 1px right).
               // One icon whatever its state, so opening and folding never change the row's height.
               <Button
-                key={i}
+                key={n}
                 type="button"
                 variant="ghost"
                 className="file-diff-gap w-full justify-start rounded-none border-x-0 pl-[11px] font-sans font-normal text-muted-foreground active:not-aria-[haspopup]:scale-100 data-icon-start:pl-[11px]"
@@ -192,19 +204,23 @@ export function FileDiff({
                 {r.count == null ? "Show more lines" : r.count === 1 ? "1 unmodified line" : `${r.count} unmodified lines`}
               </Button>
             ) : r.type === "gap" ? (
-              <div key={i} className="file-diff-row" data-type="gap" aria-hidden>
+              <div key={n} className="file-diff-row" data-type="gap" aria-hidden>
                 <span className="file-diff-ln">⋯</span>
               </div>
             ) : (
-              // data-line: the line's number in the file now, for a link to scroll to (diff-panel.tsx).
-              <div key={i} className="file-diff-row" data-type={r.type} data-line={r.cur}>
-                {numbered && <span className="file-diff-ln" data-side="old">{r.old ?? ""}</span>}
-                {numbered && <span className="file-diff-ln" data-side="new">{r.cur ?? ""}</span>}
-                <span className="file-diff-sign">{r.type === "add" ? "+" : r.type === "del" ? "-" : ""}</span>
-                <code>{code.get(r) ?? r.text}</code>
+              <div key={n} className="file-diff-block" style={{ "--rows": run.length } as CSSProperties}>
+                {run.map((r, i) => (
+                  // data-line: the line's number in the file now, for a link to scroll to (diff-panel.tsx).
+                  <div key={i} className="file-diff-row" data-type={r.type} data-line={r.cur}>
+                    {numbered && <span className="file-diff-ln" data-side="old">{r.old ?? ""}</span>}
+                    {numbered && <span className="file-diff-ln" data-side="new">{r.cur ?? ""}</span>}
+                    <span className="file-diff-sign">{r.type === "add" ? "+" : r.type === "del" ? "-" : ""}</span>
+                    <code>{code.get(r) ?? r.text}</code>
+                  </div>
+                ))}
               </div>
-            ),
-          )}
+            );
+          })}
         </div>
       </div>
     </div>

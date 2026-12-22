@@ -1,6 +1,7 @@
 //! A project's git changes for the Code page's diff panel: what the working tree changes against
 //! the last commit (`git diff HEAD`), new files included, as the Claude app's "main → working tree".
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -15,6 +16,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// New files past this size, or that aren't text, are listed without their lines.
 const MAX_FILE: u64 = 1024 * 1024;
 
+/// A new folder holding more files than this comes as one entry with its count, its files unread:
+/// build output that isn't ignored can be thousands, which took seconds to open in the panel.
+const MAX_FOLDER_FILES: usize = 200;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDiff {
@@ -22,6 +27,16 @@ pub struct GitDiff {
     pub branch: Option<String>,
     /// Unified diff text, new (untracked) files written into it as added files.
     pub diff: String,
+    /// New folders with too many files to list; none of theirs are in `diff`.
+    pub folders: Vec<NewFolder>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewFolder {
+    /// Relative to the repository's top, as git names it, without the last slash.
+    pub path: String,
+    pub files: usize,
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
@@ -68,6 +83,22 @@ fn added_file(root: &Path, rel: &str) -> String {
     out
 }
 
+/// The new files to list, and the new folders too big for that. Both arguments are `git ls-files -z`
+/// output: every new file, and the same with each wholly new folder as one `folder/`.
+fn fold_new_folders<'a>(files: &'a str, collapsed: &'a str) -> (Vec<&'a str>, Vec<NewFolder>) {
+    let folders: HashSet<&str> = collapsed.split('\0').filter(|p| p.ends_with('/')).collect();
+    let folder_of = |f: &'a str| f.match_indices('/').map(|(i, _)| &f[..=i]).find(|d| folders.contains(d));
+    let files: Vec<&str> = files.split('\0').filter(|p| !p.is_empty()).collect();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for d in files.iter().filter_map(|f| folder_of(f)) {
+        *counts.entry(d).or_default() += 1;
+    }
+    counts.retain(|_, n| *n > MAX_FOLDER_FILES);
+    let listed = files.into_iter().filter(|f| !folder_of(f).is_some_and(|d| counts.contains_key(d))).collect();
+    let folded = counts.into_iter().map(|(d, files)| NewFolder { path: d.trim_end_matches('/').to_string(), files }).collect();
+    (listed, folded)
+}
+
 #[tauri::command]
 pub async fn agent_git_diff(cwd: String) -> Result<GitDiff> {
     let root = PathBuf::from(&cwd);
@@ -83,10 +114,17 @@ pub async fn agent_git_diff(cwd: String) -> Result<GitDiff> {
     // Paths from git are relative to the repository's top, which may sit above the project folder.
     let top = git(&root, &["rev-parse", "--show-toplevel"]).await.map(|t| PathBuf::from(t.trim())).unwrap_or(root.clone());
     let untracked = git(&root, &["ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/"]).await.unwrap_or_default();
-    for rel in untracked.split('\0').filter(|p| !p.is_empty()) {
+    // Asked for only when there are enough new files for a folder to be too big.
+    let collapsed = if untracked.matches('\0').count() > MAX_FOLDER_FILES {
+        git(&root, &["ls-files", "--others", "--exclude-standard", "--directory", "--full-name", "-z", ":/"]).await.unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let (files, folders) = fold_new_folders(&untracked, &collapsed);
+    for rel in files {
         diff.push_str(&added_file(&top, rel));
     }
-    Ok(GitDiff { branch, diff })
+    Ok(GitDiff { branch, diff, folders })
 }
 
 /// A file of the repository as it is on disk, for the lines a diff leaves out. `path` is relative to
@@ -213,6 +251,37 @@ mod tests {
     fn run(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success();
         assert!(ok, "git {args:?}");
+    }
+
+    /// A new folder too big to list is one entry with its count and none of its files in the diff;
+    /// small new folders and loose new files still come file by file, and ignored files not at all.
+    #[test]
+    fn big_new_folders_come_as_one_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        run(dir, &["init", "-q"]);
+        std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir_all(dir.join("app/src")).unwrap();
+        std::fs::write(dir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
+        run(dir, &["add", "-A"]);
+        run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        for (folder, n) in [("app/debug/deps", MAX_FOLDER_FILES), ("app/debug/build", 1), ("app/target", 300), ("app/small", 3), ("exact", MAX_FOLDER_FILES)] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            for i in 0..n {
+                std::fs::write(dir.join(folder).join(format!("f{i}.txt")), "x\n").unwrap();
+            }
+        }
+        std::fs::write(dir.join("app/src/new.rs"), "// new\n").unwrap();
+
+        // From a folder inside the repository too: paths stay relative to its top.
+        for cwd in [dir.to_path_buf(), dir.join("app")] {
+            let d = tauri::async_runtime::block_on(agent_git_diff(cwd.to_string_lossy().into_owned())).unwrap();
+            assert_eq!(d.folders, [NewFolder { path: "app/debug".into(), files: MAX_FOLDER_FILES + 1 }]);
+            let listed: Vec<&str> = d.diff.lines().filter(|l| l.starts_with("diff --git")).collect();
+            assert_eq!(listed.len(), 3 + MAX_FOLDER_FILES + 1);
+            assert!(!d.diff.contains("app/debug/") && !d.diff.contains("app/target/"));
+            assert!(d.diff.contains("b/app/small/f2.txt") && d.diff.contains("b/app/src/new.rs"));
+        }
     }
 
     /// A turn's changes come from the files: edits made any way count, new files count, ignored

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { IconArrowRight, IconChevronDown, IconChevronRight, IconArrowAutofitHeight, IconListDetails, IconRefresh, IconX } from "@tabler/icons-react";
+import { IconArrowRight, IconChevronDown, IconChevronRight, IconArrowAutofitHeight, IconFolder, IconListDetails, IconRefresh, IconX } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import type { AgentHunk } from "@/agent/types";
@@ -20,6 +20,8 @@ export type GitFile = {
   removed: number;
   /** Not a change: a file a reply linked to that has none, shown whole at the top of the panel. */
   viewed?: boolean;
+  /** Not a file: a new folder with too many to list, and how many it holds. */
+  folder?: number;
 };
 
 /** Files from `git diff` text. */
@@ -59,10 +61,12 @@ export function parseGitDiff(text: string): GitFile[] {
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 const dirName = (p: string) => p.split(/[\\/]/).slice(0, -1).join("/");
+/** What a linked file shown whole has in place of its counts: a folder too big to list may hold it. */
+const viewedNote = (f: GitFile) => (f.status === "added" ? "New file" : "No changes");
 
 /**
  * A file's header in the diff panels, as in the Claude app: a chevron, the file's name and folder,
- * its counts. It stays at the top while its lines scroll under it.
+ * its counts. It stays at the top while its lines scroll under it. A folder's has nothing to open.
  */
 export function FileSection({
   path,
@@ -71,12 +75,14 @@ export function FileSection({
   onToggle,
   note,
   isNew = false,
+  folder = false,
   children,
   sectionRef,
 }: {
   path: string;
   /** A file new since the last commit: its name in green, as the Claude app marks one. */
   isNew?: boolean;
+  folder?: boolean;
   stat: { added: number; removed: number } | null;
   open: boolean;
   onToggle: () => void;
@@ -90,12 +96,13 @@ export function FileSection({
       <button
         type="button"
         onClick={onToggle}
-        aria-expanded={open}
+        disabled={folder}
+        aria-expanded={folder ? undefined : open}
         title={path}
-        className="sticky top-0 z-10 flex h-10 w-full items-center gap-2 border-b bg-background px-3 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="sticky top-0 z-10 flex h-10 w-full items-center gap-2 border-b bg-background px-3 text-left text-sm outline-none enabled:hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
-        <Chevron className="size-4 shrink-0 text-muted-foreground" />
-        <FileIcon path={path} />
+        <Chevron className={cn("size-4 shrink-0 text-muted-foreground", folder && "invisible")} />
+        {folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={path} />}
         {/* The folder gives way first, then the name. */}
         <span className={cn("min-w-0 truncate", isNew && "text-success")}>{baseName(path)}</span>
         {dirName(path) && <span className="min-w-0 shrink-[100] truncate text-muted-foreground">{dirName(path)}</span>}
@@ -153,7 +160,7 @@ function gitRows(f: GitFile, text: string[] | null, opened: ReadonlySet<string>)
 const BIG = 500;
 
 /** About how tall a file is drawn, header included, for deciding which fill the first screen. */
-const estimate = (f: GitFile, open: boolean) => 40 + (open ? (f.hunks.reduce((n, h) => n + h.lines.length, 0) + f.hunks.length + 1) * ROW_H : 0);
+const estimate = (f: GitFile, open: boolean) => 40 + (open && !f.folder ? (f.hunks.reduce((n, h) => n + h.lines.length, 0) + f.hunks.length + 1) * ROW_H : 0);
 
 /** A diff row's height (styles.css: 14px text, 1.7 line height), for the space a file not yet drawn holds. */
 const ROW_H = 14 * 1.7;
@@ -237,15 +244,17 @@ const GitFileSection = memo(function GitFileSection({
     }
     setOpened((o) => new Set(o).add(r.gap!));
   };
-  const note = file.viewed ? (
-    <span className="text-muted-foreground">{failed ?? "No changes"}</span>
+  const note = file.folder ? (
+    <span className="text-muted-foreground">{file.folder.toLocaleString()} new files</span>
+  ) : file.viewed ? (
+    <span className="text-muted-foreground">{failed ?? viewedNote(file)}</span>
   ) : file.binary ? (
     <span className="text-muted-foreground">Binary</span>
   ) : file.status === "deleted" && !file.hunks.length ? (
     <span className="text-muted-foreground">Deleted</span>
   ) : undefined;
   return (
-    <FileSection path={file.path} stat={{ added: file.added, removed: file.removed }} open={open} onToggle={() => onToggle(file.path)} note={note} isNew={file.status === "added"} sectionRef={sectionRef}>
+    <FileSection path={file.path} stat={{ added: file.added, removed: file.removed }} open={open} onToggle={() => onToggle(file.path)} note={note} isNew={file.status === "added"} folder={!!file.folder} sectionRef={sectionRef}>
       {rows.length > 0 &&
         (seen ? (
           <FileDiff file={file.path} rows={rows} language={langOf(file.path)} flat header={false} wrap className="file-diff-flush" onGap={(r) => void onGap(r)} />
@@ -264,7 +273,11 @@ export function useGitDiff(cwd: string | undefined, refreshKey: unknown) {
     api.agent
       .gitDiff(cwd)
       // Unchanged, it keeps the files it has, so nothing already drawn is drawn again.
-      .then((d) => setState((s) => (s && !s.error && s.raw === d.diff && s.branch === d.branch ? s : { branch: d.branch, files: parseGitDiff(d.diff), error: null, raw: d.diff })))
+      .then((d) => {
+        const raw = JSON.stringify(d.folders) + d.diff;
+        const folders = () => d.folders.map((f): GitFile => ({ path: f.path, status: "added", binary: false, hunks: [], added: 0, removed: 0, folder: f.files }));
+        setState((s) => (s && !s.error && s.raw === raw && s.branch === d.branch ? s : { branch: d.branch, files: [...parseGitDiff(d.diff), ...folders()], error: null, raw }));
+      })
       .catch((e) => setState({ branch: null, files: [], error: errorText(e), raw: "" }));
   }, [cwd]);
   useEffect(load, [load, refreshKey]);
@@ -272,13 +285,19 @@ export function useGitDiff(cwd: string | undefined, refreshKey: unknown) {
 }
 
 /**
+ * A place in the panel: a file, and how far down it. `row` is the line there and how far into that:
+ * lines not drawn yet hold an estimated height, so the distance down the file alone can be off.
+ */
+type Place = { path: string; offset: number; row?: { line: number; offset: number } };
+
+/** The changes panel as you left it, per project folder. */
+const KEPT = new Map<string, { closed: ReadonlySet<string>; known: ReadonlySet<string>; top?: Place }>();
+
+/**
  * The project's changes against its last commit, as the Claude app's diff view: "main → working
  * tree" over every changed file, each a section that folds, and beside them a list of the files
  * that jumps to one.
  */
-/** The changes panel as you left it, per project folder. */
-const KEPT = new Map<string, { closed: ReadonlySet<string>; known: ReadonlySet<string>; top?: { path: string; offset: number } }>();
-
 export function GitDiffPanel({
   cwd,
   diff,
@@ -296,15 +315,17 @@ export function GitDiffPanel({
   const target = useMemo(() => {
     if (!focus || !diff.files) return null;
     const full = "/" + focus.path.replace(/\\/g, "/").toLowerCase();
-    return diff.files.filter((f) => full.endsWith("/" + f.path.toLowerCase())).sort((x, y) => y.path.length - x.path.length)[0]?.path ?? null;
+    return diff.files.filter((f) => !f.folder && full.endsWith("/" + f.path.toLowerCase())).sort((x, y) => y.path.length - x.path.length)[0]?.path ?? null;
   }, [focus, diff.files]);
-  // A linked file with no changes: shown whole above them, by its path in the project.
+  // A linked file with no changes, or in a new folder too big to list: shown whole above them, by its
+  // path in the project.
   const viewed = useMemo((): GitFile | null => {
     if (!focus || !diff.files || target) return null;
     const path = focus.path.replace(/\\/g, "/");
     const root = cwd.replace(/\\/g, "/").replace(/\/$/, "") + "/";
     const rel = path.toLowerCase().startsWith(root.toLowerCase()) ? path.slice(root.length) : path;
-    return { path: rel, status: "modified", binary: false, hunks: [], added: 0, removed: 0, viewed: true };
+    const isNew = diff.files.some((f) => f.folder && ("/" + path.toLowerCase()).includes("/" + f.path.toLowerCase() + "/"));
+    return { path: rel, status: isNew ? "added" : "modified", binary: false, hunks: [], added: 0, removed: 0, viewed: true };
   }, [focus, diff.files, target, cwd]);
   const files = useMemo(() => (viewed ? [viewed, ...(diff.files ?? [])] : (diff.files ?? [])), [viewed, diff.files]);
   // As you left it: folded files and where you'd scrolled (per project, while Relay runs), and the
@@ -315,7 +336,8 @@ export function GitDiffPanel({
   );
   const [list, setList] = useState(() => localStorage.getItem("gitPanelList") !== "hidden");
   useEffect(() => localStorage.setItem("gitPanelList", list ? "shown" : "hidden"), [list]);
-  const allClosed = files.length > 0 && files.every((f) => closed.has(f.path));
+  const canFold = files.some((f) => !f.folder);
+  const allClosed = canFold && files.every((f) => f.folder || closed.has(f.path));
   const [active, setActive] = useState<string | null>(null);
   const sections = useRef(new Map<string, HTMLElement>());
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -346,7 +368,7 @@ export function GitDiffPanel({
   // Once the file is open, its header to the top, and kept there while files above it draw (their
   // real height differs from the estimate they held), until you scroll yourself or a second passes.
   // With a line: that line to the middle of the view instead, once it's drawn.
-  const [jumpTo, setJumpTo] = useState<{ path: string; offset: number; line?: number } | null>(null);
+  const [jumpTo, setJumpTo] = useState<(Place & { line?: number }) | null>(null);
   const filesBox = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = jumpTo && sections.current.get(jumpTo.path);
@@ -355,6 +377,11 @@ export function GitDiffPanel({
     const pin = () => {
       const row = jumpTo.line ? el.querySelector(`.file-diff-row[data-line="${jumpTo.line}"]`) : null;
       if (row) return row.scrollIntoView({ block: "center" });
+      const was = jumpTo.row && el.querySelector(`.file-diff-row[data-line="${jumpTo.row.line}"]`);
+      if (was) {
+        scroller.scrollTop += was.getBoundingClientRect().top - scroller.getBoundingClientRect().top + jumpTo.row!.offset;
+        return;
+      }
       el.scrollIntoView({ block: "start" });
       scroller.scrollTop += jumpTo.offset;
     };
@@ -393,12 +420,21 @@ export function GitDiffPanel({
     setJumpTo(kept.top);
   });
   // The file at the top of the view, and how far down it you are.
-  const topOf = (scroller: HTMLElement | null, files: GitFile[]) => {
+  const topOf = (scroller: HTMLElement | null, files: GitFile[]): Place | undefined => {
     if (!scroller) return undefined;
     const y = scroller.getBoundingClientRect().top;
     for (const f of files) {
-      const r = sections.current.get(f.path)?.getBoundingClientRect();
-      if (r && r.bottom > y) return { path: f.path, offset: Math.max(0, Math.round(y - r.top)) };
+      const section = sections.current.get(f.path);
+      const r = section?.getBoundingClientRect();
+      if (!section || !r || r.bottom <= y) continue;
+      const place: Place = { path: f.path, offset: Math.max(0, Math.round(y - r.top)) };
+      // Above the file's first line, the distance is all there is to keep. The hunk first, then the line
+      // in it: measuring a line in a hunk out of view would lay that hunk out.
+      const below = (el: Element) => el.getBoundingClientRect().bottom > y;
+      const hunk = place.offset > 0 ? [...section.querySelectorAll(".file-diff-block")].find(below) : undefined;
+      const row = hunk && [...hunk.querySelectorAll<HTMLElement>(".file-diff-row[data-line]")].find(below);
+      if (row) place.row = { line: Number(row.dataset.line), offset: Math.round(y - row.getBoundingClientRect().top) };
+      return place;
     }
   };
   // Every file unfolded from where you are (kept at the top, the screenful there drawn first), or
@@ -455,7 +491,7 @@ export function GitDiffPanel({
           variant="ghost"
           size="icon-sm"
           title={allClosed ? "Expand all" : "Collapse all"}
-          disabled={!files.length}
+          disabled={!canFold}
           onClick={foldAll}
         >
           <IconArrowAutofitHeight />
@@ -509,11 +545,11 @@ export function GitDiffPanel({
                       active === f.path && "bg-muted",
                     )}
                   >
-                    <FileIcon path={f.path} />
+                    {f.folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={f.path} />}
                     <span className={cn("min-w-0 truncate", f.status === "added" && "text-success")}>{baseName(f.path)}</span>
                     {dirName(f.path) && <span className="min-w-0 shrink-[100] truncate text-xs text-muted-foreground">{dirName(f.path)}</span>}
                     <span className="ml-auto shrink-0 pl-1 text-xs tabular-nums">
-                      {f.viewed ? <span className="text-muted-foreground">No changes</span> : <DiffStat added={f.added} removed={f.removed} />}
+                      {f.folder ? <span className="text-muted-foreground">{f.folder.toLocaleString()} files</span> : f.viewed ? <span className="text-muted-foreground">{viewedNote(f)}</span> : <DiffStat added={f.added} removed={f.removed} />}
                     </span>
                   </button>
                 ))}
