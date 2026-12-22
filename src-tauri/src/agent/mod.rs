@@ -1337,6 +1337,39 @@ impl Agent {
         Ok(self.view(self.db(|c| store::session(c, session_id))?))
     }
 
+    /// Archives a session, or with `forever` deletes it and Claude Code's saved conversation.
+    fn delete(&self, session_id: &str, forever: bool) -> Result<()> {
+        self.stop_session_process(session_id);
+        self.extras.lock().unwrap().remove(session_id);
+        // Only a session Relay has goes further: the file of one it doesn't is another app's.
+        let session = self.db(|c| store::session(c, session_id))?;
+        // A chat imported from another app is theirs, not Relay's: it can't be archived, and
+        // deleting it only drops it from Relay (it can be imported again). Their saved
+        // conversation and Codex thread are never touched.
+        if session.is_imported() {
+            if !forever {
+                return Err(msg("An imported chat can't be archived. Delete it to take it out of Relay."));
+            }
+            return self.db(|c| store::delete_session(c, session_id));
+        }
+        if forever {
+            if let Some((_, path)) = self.find_transcript(session_id) {
+                // Its subagents' conversations sit in a folder of the same name beside it.
+                let _ = std::fs::remove_dir_all(path.with_extension(""));
+                std::fs::remove_file(&path)?;
+            }
+        }
+        self.db(|c| {
+            let mut s = store::session(c, session_id)?;
+            // Deleted for good, or never run: the row goes, so it isn't in Archived.
+            if forever || !s.started {
+                return store::delete_session(c, session_id);
+            }
+            s.hidden = true;
+            store::save_session(c, &s)
+        })
+    }
+
     /// Archives (or with `archived` false, unarchives) an imported Codex chat in Codex too. Only
     /// one Codex started: Relay's own Codex sessions have a thread id of their own.
     fn codex_archive(&self, session_id: &str, archived: bool) -> Option<Result<()>> {
@@ -1548,11 +1581,8 @@ impl Agent {
     }
 
     /// Saves another app's chat as a Relay session, for `import`. Only its settings are kept: its
-    /// history stays where that app has it. Does nothing for a session Relay already has.
+    /// history stays where that app has it.
     fn adopt(&self, session_id: &str) -> Result<()> {
-        if self.db(|c| store::session(c, session_id)).is_ok() {
-            return Ok(());
-        }
         let gemini_thread = self.gemini.lock().unwrap().threads.iter().find(|t| t.id == session_id).cloned();
         if let Some(t) = gemini_thread {
             let project = self.db(store::projects)?.into_iter().find(|p| folder_key(&p.path) == folder_key(&t.cwd)).ok_or(crate::error::Error::NotFound)?;
@@ -1658,7 +1688,6 @@ impl Agent {
 
     /// Sends `text` to Claude, showing `shown` in the conversation.
     fn send_as(self: &Arc<Self>, session_id: &str, text: &str, images: &[String], shown: ItemBody, model: Option<String>, effort: Option<String>) -> Result<()> {
-        self.adopt(session_id)?;
         let live = self.ensure_live(session_id, model, effort)?;
         if live.running.load(Ordering::SeqCst) {
             return Err(msg("Claude is still working. Stop it first, or wait for it to finish."));
@@ -1854,7 +1883,6 @@ impl Agent {
     /// rewound. Returns whether the files were put back.
     pub async fn rewind(self: &Arc<Self>, session_id: &str, item_id: &str, conversation: bool, code: bool) -> Result<bool> {
         let uuid = item_id.strip_prefix("t:").ok_or_else(|| msg("That message can't be rewound to."))?;
-        self.adopt(session_id)?;
         let session = self.view(self.db(|c| store::session(c, session_id))?);
         if session.provider != Provider::Claude {
             return Err(msg("Only Claude sessions can be rewound."));
@@ -2286,7 +2314,6 @@ pub fn agent_answer(agent: Ag<'_>, session_id: String, request_id: String, answe
 
 #[tauri::command(async)]
 pub fn agent_set_mode(agent: Ag<'_>, session_id: String, mode: Mode, plan: bool) -> Result<Session> {
-    agent.adopt(&session_id)?;
     let s = agent.db(|c| {
         let mut s = store::session(c, &session_id)?;
         s.mode = mode;
@@ -2326,7 +2353,6 @@ pub fn agent_set_bypass_allowed(on: bool) -> Result<bool> {
 
 #[tauri::command(async)]
 pub fn agent_rename_session(agent: Ag<'_>, session_id: String, title: String) -> Result<()> {
-    agent.adopt(&session_id)?;
     agent.db(|c| {
         let mut s = store::session(c, &session_id)?;
         s.title = title.trim().to_string();
@@ -2349,38 +2375,7 @@ pub async fn agent_rewind(agent: Ag<'_>, session_id: String, item_id: String, co
 /// Claude app still has it. With `forever`, that saved conversation is deleted too.
 #[tauri::command]
 pub fn agent_delete_session(agent: Ag<'_>, session_id: String, forever: Option<bool>) -> Result<()> {
-    agent.stop_session_process(&session_id);
-    agent.extras.lock().unwrap().remove(&session_id);
-    // A chat imported from the Claude app, the CLI or Codex is theirs, not Relay's: it can't be
-    // archived, and deleting it only drops it from Relay (it can be imported again). Their saved
-    // conversation and Codex thread are never touched.
-    if let Ok(s) = agent.db(|c| store::session(c, &session_id)) {
-        if s.is_imported() {
-            if !forever.unwrap_or(false) {
-                return Err(msg("An imported chat can't be archived. Delete it to take it out of Relay."));
-            }
-            return agent.db(|c| store::delete_session(c, &session_id));
-        }
-    }
-    agent.adopt(&session_id)?;
-    if forever.unwrap_or(false) {
-        if let Some((_, path)) = agent.find_transcript(&session_id) {
-            // Its subagents' conversations sit in a folder of the same name beside it.
-            let _ = std::fs::remove_dir_all(path.with_extension(""));
-            std::fs::remove_file(&path)?;
-        }
-    }
-    agent.db(|c| {
-        let mut s = store::session(c, &session_id)?;
-        // Deleted for good, or never run: the row goes, so it isn't in Archived. A chat imported
-        // from the Claude app or Codex is still theirs, and shows in Import Chat again.
-        if forever.unwrap_or(false) || !s.started {
-            return store::delete_session(c, &session_id);
-        }
-        s.hidden = true;
-        store::save_session(c, &s)
-    })?;
-    Ok(())
+    agent.delete(&session_id, forever.unwrap_or(false))
 }
 
 /// Sessions you archived in Relay, most recent first, in folders still on the list and with a
@@ -2605,6 +2600,19 @@ mod tests {
         assert!(!agent.all_sessions().unwrap().iter().any(|s| s.id == id));
         // Its last session deleted, the project is still listed.
         assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
+
+        // An imported chat is the other app's: it can't be archived, and deleting it only takes it
+        // out of Relay. Told to again once it's gone, Relay leaves the other app's file alone.
+        assert!(agent.delete(id, false).is_err());
+        agent.delete(id, true).unwrap();
+        assert!(agent.db(|c| store::session(c, id)).is_err());
+        assert!(path.is_file());
+        assert!(agent.delete(id, true).is_err());
+        assert!(path.is_file(), "the Claude app's conversation is still there");
+        // Nor does sending in a chat that's gone from Relay bring it back.
+        assert!(agent.send(id, "Still there?", None, None).is_err());
+        assert!(agent.db(|c| store::session(c, id)).is_err());
+        assert!(agent.importable().unwrap().iter().any(|i| i.id == id), "it can be imported again");
         std::env::remove_var("CLAUDE_CONFIG_DIR");
     }
 

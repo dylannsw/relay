@@ -110,7 +110,7 @@ function WindowControls() {
           data-strip-ink=""
           className={cn(ZEN_TILE, tint)}
         >
-          <Icon className="size-4.5" stroke={2.25} />
+          <Icon className="size-4.5" />
         </Button>
       ))}
     </div>
