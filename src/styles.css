@@ -145,6 +145,8 @@
     --radius-bubble: var(--bubble-radius);
     /* A stacked bubble's corners where it touches the one above or below it (sender's side only). */
     --radius-bubble-tight: var(--bubble-radius-tight);
+    /* 10px: rows and controls (the command bar's rows). */
+    --radius-control: 0.625rem;
     --radius-tray: 1.125rem;
     --radius-tray-inner: 0.875rem;
     /* shadow-lift: the short, firm shadow under something picked out of the page (a selected event). */
@@ -958,14 +960,14 @@ html[data-page-held] :is([role="dialog"], [role="alertdialog"], [data-slot="dial
 html[data-page-held] .cb-list {
   animation-play-state: paused;
 }
-/* The page's picture zooms behind the command bar, by as much and as fast as in the user's Zen theme (its
-   `zia-urlbar-zoom` setting, 0.993). It starts with the bar's entrance, once the page is beneath Relay, and eases back
+/* The page's picture zooms behind the command bar, by as much as in the user's Zen theme (its
+   `zia-urlbar-zoom` setting, 0.993) but quicker. It starts with the bar's entrance, once the page is beneath Relay, and eases back
    to 100% with the dimming (.cmdbar-scrim); the live page takes its place once both are done. */
 .page-still {
   --page-zoom: 0.993;
 }
 .page-still > img {
-  transition: scale 0.25s ease-out;
+  transition: scale 0.14s ease-out;
 }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-page-held]):has(> body > .cmdbar[data-state="open"]) .page-still > img {
@@ -1184,26 +1186,37 @@ html.menu-layer #root {
 .cmdbar {
   --cb-text: var(--foreground);
   --cb-text-muted: var(--muted-foreground);
+  /* a step darker than the muted text in either theme: stronger on the light glass, dimmer on the dark */
+  --cb-placeholder: color-mix(in srgb, var(--cb-text) 74%, transparent);
   /* Translucent, not Relay's solid accent / muted: over the frosted panel a solid fill blocks the frost.
      10% / 9% white give the same lift. */
   --cb-row-selected: color-mix(in srgb, var(--foreground) 10%, transparent);
+  /* The row under the pointer, fainter than the selected one and without its ring. */
+  --cb-row-hover: color-mix(in srgb, var(--foreground) 4%, transparent);
   --cb-row-ring: var(--border);
   --cb-tile: color-mix(in srgb, var(--foreground) 9%, transparent);
   --cb-tile-selected: color-mix(in srgb, var(--foreground) 10%, transparent);
   --cb-key-ring: var(--border);
   --cb-key-pressed-ring: color-mix(in srgb, var(--foreground) 25%, transparent);
-  --cb-footer-line: var(--border);
   --cb-radius: 36px;
   --cb-squircle: superellipse(2.3);
 }
-/* The panel: centred in the window at its full height. A shorter list keeps that top edge, so the search field
+.dark .cmdbar {
+  --cb-placeholder: color-mix(in srgb, var(--cb-text) 32%, transparent);
+}
+/* The panel: at its full height, it sits --cb-drop below the window's centre (less in a short window, to keep
+   12px under it). A shorter list keeps that top edge, so the search field
    never moves as you type; only the bottom edge does. */
 .cmdbar {
   display: block;
   /* the search row (72px), the footer (48px) and the rim */
   --cb-chrome: 121px;
   --cb-list-max-height: max(0px, min(25rem, 52svh, calc(100svh - var(--cb-chrome) - 24px)));
-  --cb-top: max(12px, calc((100svh - var(--cb-chrome) - var(--cb-list-max-height)) / 2));
+  /* the list as the bar opens, until something is typed; the body then glides to its full height */
+  --cb-list-rest-height: min(20rem, var(--cb-list-max-height));
+  --cb-drop: 8svh;
+  --cb-spare: calc(100svh - var(--cb-chrome) - var(--cb-list-max-height));
+  --cb-top: max(12px, min(var(--cb-spare) / 2 + var(--cb-drop), var(--cb-spare) - 12px));
   top: var(--cb-top);
   translate: -50% 0;
   transform-origin: top center;
@@ -1219,30 +1232,30 @@ html.menu-layer #root {
   letter-spacing: 0.3px;
 }
 
-/* Opening and closing as the user's Zen does, measured in Zen itself (2026-12-22). Opening: it rises 45px while
-   growing from 97% about its middle (0.5s ease-out quint) and its rows fade in. Transform only on the panel: opacity
+/* Opening and closing in the shape of the user's Zen, but quicker (Zen: 45px over 0.5s, dimming 0.25s). Opening: it
+   grows from 97% about its middle, without the rise (0.25s ease-out quint) and its rows fade in. Transform only on the panel: opacity
    there would fade the blurred backdrop too. Closing: the bar goes at once and only what's behind it eases back.
    (The theme also has a 0.18s fade for the closing list, but Zen takes the bar down before it can play.) */
 .cmdbar[data-state="open"] {
-  animation: cb-rise 0.5s var(--ease-out-soft) backwards;
+  animation: cb-grow 0.25s var(--ease-out-soft) backwards;
 }
 .cmdbar[data-state="open"] .cb-list:not(.cb-swap) {
-  animation: cb-rows-in 0.2s ease backwards;
+  animation: cb-rows-in 0.12s ease backwards;
 }
 .cmdbar[data-state="closed"] {
   animation: none;
 }
-/* The dimming behind it, both ways: the page's 0.25s ease-out in Zen. */
+/* The dimming behind it, both ways; the page's zoom (.page-still) keeps the same time. */
 .cmdbar-scrim[data-state] {
-  animation-duration: 0.25s;
+  animation-duration: 0.14s;
   animation-timing-function: ease-out;
 }
 .cmdbar-scrim[data-state="closed"] {
   /* (Radix sets it inline) */
   pointer-events: none !important;
 }
-@keyframes cb-rise {
-  from { transform: translateY(45px) scale(0.97); transform-origin: center; }
+@keyframes cb-grow {
+  from { transform: scale(0.97); transform-origin: center; }
   to { transform: none; transform-origin: center; }
 }
 @keyframes cb-rows-in {
@@ -1275,11 +1288,11 @@ html.menu-layer #root {
   color: transparent;
   background-image: linear-gradient(
     100deg,
-    color-mix(in srgb, var(--cb-text) 54%, transparent) 0%,
-    color-mix(in srgb, var(--cb-text) 54%, transparent) 40%,
+    var(--cb-placeholder) 0%,
+    var(--cb-placeholder) 40%,
     rgb(255 255 255 / 95%) 50%,
-    color-mix(in srgb, var(--cb-text) 54%, transparent) 60%,
-    color-mix(in srgb, var(--cb-text) 54%, transparent) 100%
+    var(--cb-placeholder) 60%,
+    var(--cb-placeholder) 100%
   );
   background-size: 250% 100%;
   background-position: 100% 0;
@@ -1291,11 +1304,20 @@ html.menu-layer #root {
   100% { background-position: 0% 0; }
 }
 
-/* Rows: the selected one takes a 14% white fill and a hairline ring; both fade. */
+/* Rows: the selected one takes a fill and a hairline ring, the one under the pointer a fainter fill; both
+   show at once, as in Raycast.
+   4px apart, so a hovered row never touches the selected one. */
+.cmdbar [cmdk-group-items] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .cmdbar :is([data-slot="command-item"], [data-task-row]) {
   color: var(--cb-text);
   background-clip: padding-box;
-  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.cmdbar [data-slot="command-item"]:hover {
+  background-color: var(--cb-row-hover);
 }
 .cmdbar :is([data-slot="command-item"][data-selected="true"], [data-task-row]:focus) {
   background-color: var(--cb-row-selected);
@@ -1321,7 +1343,6 @@ html.menu-layer #root {
   corner-shape: var(--cb-squircle);
   background-color: var(--cb-tile);
   color: var(--cb-text);
-  transition: background-color 0.15s ease;
 }
 /* (the glyph takes the tile's text colour, unless it has its own, like a status icon) */
 .cb-tile > svg {
@@ -1332,10 +1353,10 @@ html.menu-layer #root {
   background-color: var(--cb-tile-selected);
 }
 
-/* Row corners 12px (the dialog's own item rule is an !important utility, so this is one too). */
+/* Row corners (the dialog's own item rule is an !important utility, so this is one too). */
 @layer utilities {
   .cmdbar.cmdbar [data-slot="command-item"] {
-    border-radius: 12px !important;
+    border-radius: var(--radius-control) !important;
   }
 }
 
@@ -1386,11 +1407,15 @@ html.menu-layer #root {
 }
 
 /* Key hints: no fill of their own, a hairline across the top; keys are ringed 24px squircles that sink while held. */
+/* The menus' engraved divider (.menu-divider), under the field and above the footer; one of its two lines is an
+   inset shadow, so it adds no height. */
 .cb-input-row {
-  border-bottom: 1px solid var(--cb-footer-line);
+  border-bottom: 1px solid var(--menu-groove-light);
+  box-shadow: inset 0 -1px 0 var(--menu-groove);
 }
 .cb-footer {
-  border-top: 1px solid var(--cb-footer-line);
+  border-top: 1px solid var(--menu-groove);
+  box-shadow: inset 0 1px 0 var(--menu-groove-light);
   color: var(--cb-text-muted);
 }
 .cb-key {

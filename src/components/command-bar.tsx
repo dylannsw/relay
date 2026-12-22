@@ -137,8 +137,8 @@ const Ico = ({ icon: I }: { icon: TablerIcon }) => <I />;
 const Tile = ({ children }: { children: ReactNode }) => <span className="cb-tile">{children}</span>;
 
 const ROW = "h-11 gap-3 px-3 text-title";
-/** The bar's text field: 20px, centred, over its own drawn placeholder. */
-const INPUT = "absolute inset-0 size-full bg-transparent text-center text-[20px] outline-none placeholder:text-transparent";
+/** The bar's text field: 18px, centred, over its own drawn placeholder. */
+const INPUT = "absolute inset-0 size-full bg-transparent text-center text-[18px] outline-none placeholder:text-transparent";
 
 // Once open, the body glides between heights as rows come and go: ease-out expo, so most of the change
 // lands in the first ~100ms and the rest settles softly (Zen's 180ms ease-out cubic crept).
@@ -277,7 +277,7 @@ function OptionRow({ row, label, icon, rowRef, onStep, held, value, valueColor }
       tabIndex={-1}
       data-task-row={row}
       // Right padding puts the last chip's edge in line with the footer's last hint.
-      className="flex h-11 items-center gap-3 rounded-[12px] pr-[7px] pl-3 text-title outline-none"
+      className="flex h-11 items-center gap-3 rounded-control pr-[7px] pl-3 text-title outline-none"
     >
       <Tile>{icon}</Tile>
       <span>{label}</span>
@@ -302,6 +302,8 @@ export function CommandBar(p: Props) {
   const { resolvedTheme, setTheme } = useTheme();
   const { toggleSidebar } = useSidebar();
   const [query, setQuery] = useState("");
+  /** The text the bar opened with: the list stays short until it changes. */
+  const [openedWith, setOpenedWith] = useState("");
   const [results, setResults] = useState<MessageSummary[]>([]);
   /** Pages from browsing history matching what's typed. */
   const [visited, setVisited] = useState<HistorySuggestion[]>([]);
@@ -367,6 +369,7 @@ export function CommandBar(p: Props) {
       ? { tab: page.id, url: /^https?:/.test(page.url) ? page.url : "" } : null;
     const start = editing.current ? editing.current.url : p.browsing ? keptTyped() : p.search;
     setQuery(mode === "search" ? start : "");
+    setOpenedWith(mode === "search" ? start : "");
     setFill(null);
     setVisited([]);
     if (p.browsing) requestAnimationFrame(() => inputRef.current?.select());
@@ -712,7 +715,7 @@ export function CommandBar(p: Props) {
       <span className="relative h-full min-w-0 flex-1">
         {input}
         {!query && (
-          <span aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden text-[20px] whitespace-pre">
+          <span aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden text-[18px] whitespace-pre">
             <span className="cb-placeholder">{placeholder}</span>
           </span>
         )}
@@ -753,7 +756,7 @@ export function CommandBar(p: Props) {
     </CommandItem>
   );
 
-  const placeholder = p.browsing ? "Search or enter address…" : "Search mail, chats or type a command…";
+  const placeholder = "Search or enter command";
 
   /**
    * The web row opens a new tab, or goes there in the tab whose address is being edited. Browser views put it first; other views put it after mail search.
@@ -783,14 +786,14 @@ export function CommandBar(p: Props) {
   /** Pages visited before, from history (Zen's address bar lists them above everything else). */
   const historyGroup = idle && topLoaded && visited.length === 0 ? (
     // Nothing visited yet: say what will fill this spot (not a row; it can't be chosen).
-    <CommandGroup heading="Most visited">
+    <CommandGroup heading="Suggestions">
       <div className="cb-muted flex h-11 items-center gap-3 px-3 text-sm">
         <Tile><IconWorld /></Tile>
         <span>Sites you visit will show up here.</span>
       </div>
     </CommandGroup>
   ) : !commandsOnly && visited.length > 0 && (
-    <CommandGroup value="history" heading={lookup ? undefined : "Most visited"}>
+    <CommandGroup value="history" heading={lookup ? undefined : "Suggestions"}>
       {visited.map((h, i) => (
         <CommandItem key={h.url} value={`hist-${i}`} onSelect={run(() => openWeb(h.url))} className={ROW}>
           <span className="flex size-6 shrink-0 items-center justify-center">
@@ -1007,6 +1010,8 @@ export function CommandBar(p: Props) {
             onKeyDown={onKeyDown}
             value={highlighted}
             onValueChange={setHighlighted}
+            // As Raycast: the pointer only hovers a row (fainter, styles.css); the keys move the selection.
+            disablePointerSelection
             className="rounded-none! bg-transparent p-0"
           >
             {field(
@@ -1030,7 +1035,7 @@ export function CommandBar(p: Props) {
             <CommandList
               ref={scrollFades}
               className={cn("cb-list px-1 pt-1 pb-3.5", swaps > 0 && "cb-swap")}
-              style={{ maxHeight: "var(--cb-list-max-height)", scrollPaddingBlock: "8px 24px" }}
+              style={{ maxHeight: query === openedWith ? "var(--cb-list-rest-height)" : "var(--cb-list-max-height)", scrollPaddingBlock: "8px 24px" }}
             >
               <CommandEmpty className="cb-muted py-10">Nothing matches “{q}”.</CommandEmpty>
 
