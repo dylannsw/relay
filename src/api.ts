@@ -336,6 +336,8 @@ export const api = {
       invoke<void>("browser_set_sleep", { sleepMinutes, unloadMinutes }),
     onKey: (cb: (action: BrowserKey) => void) => listen<BrowserKey>("browser-key", (e) => cb(e.payload)),
     watchScroll: (enabled: boolean) => invoke<void>("browser_watch_scroll", { enabled }),
+    /** The front tab's HTML is in, though the rest of its page may still be loading. */
+    onReady: (cb: (id: number, url: string) => void) => listen<[number, string]>("browser-ready", (e) => cb(...e.payload)),
     /** A visible page has moved. */
     onScrolled: (cb: (id: number) => void) => listen<number>("browser-scrolled", (e) => cb(e.payload)),
   },

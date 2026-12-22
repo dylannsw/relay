@@ -1,13 +1,13 @@
 // The window strip in the colour of the page in front, as the user's Zen theme does it (my-arc
 // zia-urlbar.uc.js, "site colour"): the most common colour along the page's top 24px, read on load and
-// while scrolling when enabled.
+// while scrolling when enabled. A site with no remembered colour is also read as soon as its HTML is in.
 // Colours are remembered per site, so a site opens in its colour before it has been read.
 // The ink (icons and text) reads on that colour: dark in the site's hue on light sites, white on strong
 // mid colours, grey on dark ones. Relay's own pages keep the theme's strip.
 
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { api, isTauri } from "@/api";
-import { onTabRemoved, pageInFront, useBrowserSelect } from "@/browser/store";
+import { browserState, onTabRemoved, pageInFront, useBrowserSelect } from "@/browser/store";
 
 export type Rgb = [number, number, number];
 
@@ -31,6 +31,8 @@ export function useTintMode() {
 /** The least time between two readings while scrolling, and the most it grows to while they agree. */
 const SAMPLE_MS = 500;
 const SAMPLE_STEADY_MS = 2000;
+/** How long a page gets to draw once its HTML is in, before a new site's early reading. */
+const FIRST_DRAW_MS = 50;
 
 const LIGHT_THRESHOLD = 150;
 const INK_MAX = 90;
@@ -154,6 +156,9 @@ const known = (id: number, host: string) => {
   return last && last.host === host ? last.rgb : ((host && siteColors().get(host)) || null);
 };
 
+/** A new site's early reading while it's under way. Only one reading can run at a time, so the one after loading waits for it. */
+let early: Promise<void> | null = null;
+
 /**
  * The colour of the page in front while the Browser page shows one, or null (Relay's own pages, the
  * new tab page), and whether to snap to it. Reads it on switching tabs, after loading, and optionally on scroll.
@@ -183,6 +188,31 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     };
   }, [id]);
 
+  // A site never seen is read as soon as its HTML is in, rather than once every picture and script is. It may
+  // still be blank or a splash screen, so the site's colour is only remembered from the reading after loading.
+  useEffect(() => {
+    if (!isTauri || id === undefined || tint === "off") return;
+    let stopped = false;
+    const read = async (host: string) => {
+      const wanted = () => !stopped && !document.hidden && hostOf(pageInFront(browserState())?.url) === host;
+      await new Promise(resolve => setTimeout(resolve, FIRST_DRAW_MS));
+      if (!wanted()) return;
+      const result = await api.browser.topColor(id).catch(() => null);
+      if (!result || !wanted()) return;
+      seen.set(id, { host, rgb: result.rgb });
+      setState({ key: `${id} ${host}`, id, color: result.rgb });
+    };
+    const off = api.browser.onReady((tab, url) => {
+      const host = hostOf(url);
+      if (tab !== id || stopped || early || !host || known(id, host)) return;
+      early = read(host).finally(() => { early = null; });
+    });
+    return () => {
+      stopped = true;
+      void off.then(unlisten => unlisten());
+    };
+  }, [id, tint]);
+
   // One settled load sample. During scrolling rate-limit to 2 Hz, slowing while the
   // colour stays the same (each reading is a picture of the whole page), then sample
   // after the final movement. No idle screenshots or open-ended retry loop.
@@ -196,6 +226,8 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     const sample = async (scroll: boolean) => {
       if (stopped || document.hidden || busy) return;
       busy = true;
+      await early;
+      if (stopped) return;
       last = performance.now();
       const result = await api.browser.topColor(id).catch(() => null);
       busy = false;

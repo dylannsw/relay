@@ -1181,9 +1181,14 @@ mod imp {
             &mut token,
         )?;
         if let Ok(w2) = webview.cast::<ICoreWebView2_2>() {
+            let handle_ready = app.clone();
             w2.add_DOMContentLoaded(
-                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                &DOMContentLoadedEventHandler::create(Box::new(move |w, _| {
                     page_arrived(id, generation);
+                    // The window strip can take a new site's colour now, before the rest of the page loads.
+                    if let Some(w) = w.filter(|_| with(|b| b.current(id, generation) && b.active == Some(id))) {
+                        let _ = handle_ready.emit_to("main", "browser-ready", (id, read(|s| w.Source(s))));
+                    }
                     Ok(())
                 })),
                 &mut token,
