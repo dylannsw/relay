@@ -47,6 +47,10 @@ pub const TRANSCRIPT_EVENT: &str = "agent-transcript";
 /// A guess at your next message, after a turn (Claude's prompt suggestion, or Codex's sample).
 pub const SUGGESTION_EVENT: &str = "agent-suggestion";
 
+/// How long the Codex and Gemini readers stay up after they were last needed (closed by the watcher's
+/// next look, so up to `WATCH_FALLBACK` later).
+const HELPER_IDLE: Duration = Duration::from_secs(120);
+
 /// How often the watcher looks at the saved conversations even when no change was reported.
 const WATCH_FALLBACK: Duration = Duration::from_secs(30);
 
@@ -131,23 +135,27 @@ pub struct Agent {
 }
 
 /// What Relay knows of Codex outside the sessions it runs: your threads, listed again only when
-/// Codex's index changes, by a long-lived app-server kept for reading.
+/// Codex's index changes, by an app-server for reading: started when needed, closed when idle.
 #[derive(Default)]
 struct CodexState {
     /// Off in tests, which mustn't start the real Codex.
     enabled: bool,
     reader: Option<codex::Reader>,
+    /// When you last needed the reader: it closes once that's `HELPER_IDLE` ago.
+    used: Option<Instant>,
     stamp: Option<Vec<(u64, SystemTime)>>,
     threads: Vec<codex::Thread>,
 }
 
 /// What Relay knows of Gemini outside the sessions it runs, as for Codex: your conversations,
-/// listed again only when one changes, by a long-lived `agy acp` kept for reading.
+/// listed again only when one changes, by an `agy acp` for reading: started when needed, closed when idle.
 #[derive(Default)]
 struct GeminiState {
     /// Off in tests, which mustn't start the real Antigravity.
     enabled: bool,
     reader: Option<gemini::Reader>,
+    /// When you last needed the reader: it closes once that's `HELPER_IDLE` ago.
+    used: Option<Instant>,
     stamp: Option<Vec<(u64, SystemTime)>>,
     threads: Vec<gemini::Thread>,
 }
@@ -341,6 +349,7 @@ impl Agent {
     }
 
     fn check_files(&self) {
+        self.close_idle_readers(HELPER_IDLE);
         let Ok(projects) = self.db(store::projects) else { return };
         let mut now: HashMap<PathBuf, (SystemTime, u64)> = HashMap::new();
         for project in &projects {
@@ -376,10 +385,13 @@ impl Agent {
             *seen = Some(now);
             changed
         };
-        let mut threads = self.codex_refresh();
-        // Only while Antigravity is already up for something else: this must not start it.
+        // Only while each is already up for something else: this must not start them, nor keep them up.
+        let mut threads = vec![];
+        if self.codex_running() {
+            threads.extend(self.codex_refresh(false));
+        }
         if self.gemini_running() {
-            threads.extend(self.gemini_refresh());
+            threads.extend(self.gemini_refresh(false));
         }
         if changed.is_empty() && threads.is_empty() {
             return;
@@ -458,9 +470,15 @@ impl Agent {
         c
     }
 
-    /// Runs `f` with the Codex reader, starting it (again) if needed. None when Codex isn't
+    /// Runs `f` with the Codex reader, starting it (again) if needed, and keeps it up for
+    /// `HELPER_IDLE` after. None when Codex isn't
     /// installed, or in tests.
     fn codex_read<T>(&self, f: impl FnOnce(&mut codex::Reader) -> Result<T>) -> Option<Result<T>> {
+        self.codex_run(true, f)
+    }
+
+    /// As `codex_read`; a background check (`in_use` false) doesn't keep the reader up longer.
+    fn codex_run<T>(&self, in_use: bool, f: impl FnOnce(&mut codex::Reader) -> Result<T>) -> Option<Result<T>> {
         let mut st = self.codex.lock().unwrap();
         if !st.enabled {
             return None;
@@ -471,13 +489,18 @@ impl Agent {
                 Ok(r) => st.reader = Some(r),
                 Err(e) => return Some(Err(e)),
             }
+            st.used = Some(Instant::now());
         }
-        Some(f(st.reader.as_mut().unwrap()))
+        let out = f(st.reader.as_mut().unwrap());
+        if in_use {
+            st.used = Some(Instant::now());
+        }
+        Some(out)
     }
 
     /// Lists your Codex threads again if Codex's index changed. Returns the threads that are new or
     /// changed since the last list (none the first time).
-    fn codex_refresh(&self) -> Vec<String> {
+    fn codex_refresh(&self, in_use: bool) -> Vec<String> {
         let stamp = codex::index_stamp();
         {
             let st = self.codex.lock().unwrap();
@@ -485,7 +508,7 @@ impl Agent {
                 return vec![];
             }
         }
-        let Some(listed) = self.codex_read(|r| r.threads()) else { return vec![] };
+        let Some(listed) = self.codex_run(in_use, |r| r.threads()) else { return vec![] };
         let threads = match listed {
             Ok(t) => t,
             Err(e) => {
@@ -508,7 +531,7 @@ impl Agent {
 
     /// Your Codex threads in project folders (the Codex app's own scratch folders left out).
     fn codex_threads(&self) -> Vec<codex::Thread> {
-        self.codex_refresh();
+        self.codex_refresh(true);
         self.codex.lock().unwrap().threads.iter().filter(|t| !codex::scratch_folder(&t.cwd)).cloned().collect()
     }
 
@@ -533,9 +556,15 @@ impl Agent {
         c
     }
 
-    /// Runs `f` with the Gemini reader, starting it (again) if needed. None when Antigravity CLI
+    /// Runs `f` with the Gemini reader, starting it (again) if needed, and keeps it up for
+    /// `HELPER_IDLE` after. None when Antigravity CLI
     /// isn't installed, or in tests.
     fn gemini_read<T>(&self, f: impl FnOnce(&mut gemini::Reader) -> Result<T>) -> Option<Result<T>> {
+        self.gemini_run(true, f)
+    }
+
+    /// As `gemini_read`; a background check (`in_use` false) doesn't keep the reader up longer.
+    fn gemini_run<T>(&self, in_use: bool, f: impl FnOnce(&mut gemini::Reader) -> Result<T>) -> Option<Result<T>> {
         let mut st = self.gemini.lock().unwrap();
         if !st.enabled {
             return None;
@@ -546,13 +575,18 @@ impl Agent {
                 Ok(r) => st.reader = Some(r),
                 Err(e) => return Some(Err(e)),
             }
+            st.used = Some(Instant::now());
         }
-        Some(f(st.reader.as_mut().unwrap()))
+        let out = f(st.reader.as_mut().unwrap());
+        if in_use {
+            st.used = Some(Instant::now());
+        }
+        Some(out)
     }
 
     /// Lists your Gemini conversations again if one was added or used. Returns the ones that are
     /// new or changed since the last list (none the first time).
-    fn gemini_refresh(&self) -> Vec<String> {
+    fn gemini_refresh(&self, in_use: bool) -> Vec<String> {
         let stamp = gemini::index_stamp();
         {
             let st = self.gemini.lock().unwrap();
@@ -560,7 +594,7 @@ impl Agent {
                 return vec![];
             }
         }
-        let threads = match self.gemini_read(|r| r.threads()) {
+        let threads = match self.gemini_run(in_use, |r| r.threads()) {
             Some(Ok(t)) => t,
             Some(Err(e)) => {
                 eprintln!("[agent] couldn't list Gemini conversations: {e}");
@@ -581,6 +615,26 @@ impl Agent {
         changed
     }
 
+    /// Whether the Codex reader is up (as `gemini_running`).
+    fn codex_running(&self) -> bool {
+        self.codex.lock().unwrap().reader.as_mut().is_some_and(|r| r.alive())
+    }
+
+    /// Ends the Codex and Gemini readers that haven't been needed for `idle`. The next read starts one again.
+    fn close_idle_readers(&self, idle: Duration) {
+        let due = |used: Option<Instant>| used.is_none_or(|t| t.elapsed() >= idle);
+        let codex = {
+            let mut st = self.codex.lock().unwrap();
+            if due(st.used) { st.reader.take() } else { None }
+        };
+        let gemini = {
+            let mut st = self.gemini.lock().unwrap();
+            if due(st.used) { st.reader.take() } else { None }
+        };
+        // Ended here, once nothing is locked.
+        drop((codex, gemini));
+    }
+
     /// Whether the Gemini reader is up. Background checks refresh only then, so Antigravity starts
     /// when you use Gemini (open a Gemini session, or the import list), not when Relay opens.
     fn gemini_running(&self) -> bool {
@@ -588,7 +642,7 @@ impl Agent {
     }
 
     fn gemini_threads(&self) -> Vec<gemini::Thread> {
-        self.gemini_refresh();
+        self.gemini_refresh(true);
         self.gemini.lock().unwrap().threads.clone()
     }
 
@@ -1186,7 +1240,8 @@ impl Agent {
             .map(|s| self.view(s))
             .collect();
         // A Codex session shows its thread's latest: title, model and effort.
-        let threads = self.codex_threads();
+        // Without one, listing sessions mustn't start Codex.
+        let threads = if out.iter().any(|s| s.provider == Provider::Codex) { self.codex_threads() } else { vec![] };
         let by_thread: HashMap<&str, &codex::Thread> = threads.iter().map(|t| (t.id.as_str(), t)).collect();
         for s in out.iter_mut().filter(|s| s.provider == Provider::Codex) {
             if let Some(t) = s.thread_id.as_deref().and_then(|id| by_thread.get(id)) {
@@ -1420,7 +1475,7 @@ impl Agent {
                 let Some(id) = s.thread_id.or_else(|| s.started.then(|| s.id.clone())) else { return Some(None) };
                 // One just started may not be listed yet: list again, then fall back to its folder.
                 let thread = find(&id).or_else(|| {
-                    self.gemini_refresh();
+                    self.gemini_refresh(true);
                     find(&id)
                 });
                 let thread = thread.or_else(|| {
@@ -2563,6 +2618,64 @@ mod tests {
 
     /// The session manager against the real `claude` CLI (Haiku): a reply is stored, the session
     /// resumes after its process ends, and an approval goes through.
+    /// The real Codex and Antigravity readers: neither starts with the session list or the background
+    /// check, both start when read, close whole (Antigravity's worker too) once idle, and start again.
+    /// Lists chats only: sends nothing. `cargo test live_readers_close -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_readers_close_when_idle() {
+        let data = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(Box::new(|_, _| {}), data.path()).unwrap();
+        agent.desktop_dirs = vec![];
+        agent.codex.lock().unwrap().enabled = true;
+        agent.gemini.lock().unwrap().enabled = true;
+        // Past the one-time prune, which does list Codex's threads.
+        agent.discover_projects().unwrap();
+        agent.close_idle_readers(Duration::ZERO);
+        agent.all_sessions().unwrap();
+        agent.check_files();
+        assert!(!agent.codex_running() && !agent.gemini_running(), "nothing needs them yet");
+        // Processes of these CLIs that this test started, directly or through one it started.
+        let ours = || {
+            let script = format!("$a=Get-CimInstance Win32_Process; $i=@({}); do{{$n=$i.Count; $i+=@($a|?{{$i -contains $_.ParentProcessId -and $i -notcontains $_.ProcessId}}|%{{$_.ProcessId}})}}while($i.Count -gt $n); ($a|?{{$i -contains $_.ProcessId -and $_.Name -in 'agy.exe','codex.exe'}}|%{{$_.ProcessId}}) -join ','", std::process::id());
+            let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().split(',').filter_map(|p| p.parse::<u32>().ok()).collect::<Vec<_>>()
+        };
+        for round in 1..=3 {
+            let t = Instant::now();
+            agent.codex_read(|r| r.threads()).unwrap().unwrap();
+            let codex = t.elapsed();
+            let t = Instant::now();
+            agent.codex_read(|r| r.threads()).unwrap().unwrap();
+            let codex_warm = t.elapsed();
+            let t = Instant::now();
+            agent.gemini_read(|r| r.threads()).unwrap().unwrap();
+            let gemini = t.elapsed();
+            let t = Instant::now();
+            agent.gemini_read(|r| r.threads()).unwrap().unwrap();
+            println!("round {round}: Codex {codex:?} starting, {codex_warm:?} up; Gemini {gemini:?} starting, {:?} up", t.elapsed());
+            let pids = ours();
+            assert!(pids.len() >= 2, "both up: {pids:?}");
+            agent.close_idle_readers(HELPER_IDLE);
+            assert!(agent.codex_running() && agent.gemini_running(), "just used");
+            // A background check doesn't count as use.
+            let used = (agent.codex.lock().unwrap().used, agent.gemini.lock().unwrap().used);
+            agent.codex.lock().unwrap().stamp = None;
+            agent.gemini.lock().unwrap().stamp = None;
+            agent.check_files();
+            assert_eq!(used, (agent.codex.lock().unwrap().used, agent.gemini.lock().unwrap().used));
+            agent.close_idle_readers(Duration::ZERO);
+            agent.check_files();
+            assert!(!agent.codex_running() && !agent.gemini_running());
+            std::thread::sleep(Duration::from_millis(500));
+            let out = std::process::Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output().unwrap();
+            let list = String::from_utf8_lossy(&out.stdout).to_string();
+            let left: Vec<_> = pids.iter().filter(|p| list.lines().any(|l| (l.starts_with("\"agy.exe") || l.starts_with("\"codex.exe")) && l.contains(&format!("\"{p}\"")))).collect();
+            assert!(left.is_empty(), "still running: {left:?} of {pids:?}");
+            println!("  closed all {} processes", pids.len());
+        }
+    }
+
     /// One real Codex thread through the manager: a reply, a resume after the process ends, an
     /// approval, then its history read back from Codex and the thread listed in its project. It
     /// leaves one thread (in a deleted temp folder) in your Codex history: archive it there.

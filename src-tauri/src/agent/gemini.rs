@@ -869,6 +869,8 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
+        // With its worker process, which would outlive it.
+        super::kill_tree(self.child.id());
         let _ = self.child.kill();
     }
 }
