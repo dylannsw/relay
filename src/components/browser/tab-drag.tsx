@@ -112,6 +112,10 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
 
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      // Let go where Relay couldn't see it.
+      if (!(ev.buttons & 1)) return finish(false);
+      // Taken when the page went beneath Relay: the drag is still on.
+      if (started && !host.hasPointerCapture(pointerId)) host.setPointerCapture(pointerId);
       pointer = { x: ev.clientX, y: ev.clientY };
       if (!started) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < THRESHOLD) return;
@@ -137,9 +141,7 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", onKey, true);
-      host.removeEventListener("lostpointercapture", cancel);
       stop.current = null;
       if (!started) return;
       lift?.stop();
@@ -181,12 +183,12 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
       ev.stopPropagation();
       finish(false);
     };
+    // Only letting go or Esc ends a drag, as in Zen. Losing the focus or the pointer's capture doesn't: both can
+    // happen as it starts, when a live page goes beneath Relay for the card and hands Relay the keyboard.
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
-    window.addEventListener("blur", cancel);
     window.addEventListener("keydown", onKey, true);
-    host.addEventListener("lostpointercapture", cancel);
     stop.current = cancel;
   };
 
