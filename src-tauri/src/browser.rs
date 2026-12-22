@@ -287,8 +287,8 @@ pub async fn browser_unload(app: AppHandle, ids: Vec<u32>) -> Result<Vec<u32>> {
 }
 
 #[tauri::command]
-pub async fn browser_unload_shortcut(app: AppHandle, binding: String) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::set_unload_shortcut(binding)).await
+pub async fn browser_shortcuts(app: AppHandle, bindings: std::collections::HashMap<String, String>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::set_shortcuts(bindings)).await
 }
 
 
@@ -360,6 +360,13 @@ pub struct TopColor {
 #[tauri::command]
 pub async fn browser_top_color(app: AppHandle, id: u32) -> Result<Option<TopColor>> {
     imp::top_color(&app, id).await
+}
+
+/// A picture (JPEG) of tab `id`'s page as it is on screen, for Relay to show in its place while something of
+/// Relay's covers it. Empty when the page isn't showing, or takes too long to answer to wait for.
+#[tauri::command]
+pub async fn browser_still(app: AppHandle, id: u32) -> Result<tauri::ipc::Response> {
+    Ok(tauri::ipc::Response::new(imp::still(&app, id).await?))
 }
 
 /// The most common colour along the top `rows` of an image, bucketed to 5 bits a channel and averaged
@@ -611,7 +618,8 @@ mod imp {
         covered: bool,
         /// Unloaded tabs: their page is gone and only the address is kept, to load again on showing.
         unloaded: HashMap<u32, String>,
-        unload_shortcut: String,
+        /// The rebindable shortcuts that work with a page in focus (`REBINDABLE`), as the interface last sent them.
+        shortcuts: Vec<(&'static str, String)>,
         /// Settings > Browser; `None` before Relay's interface sends them (then the defaults).
         sleep_after: Option<Option<Duration>>,
         unload_after: Option<Option<Duration>>,
@@ -1312,7 +1320,8 @@ mod imp {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
                 args.KeyEventKind(&mut kind)?;
-                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                // Windows calls a key held with Alt alone a system key.
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
                     return Ok(());
                 }
                 let mut key = 0u32;
@@ -1653,14 +1662,20 @@ mod imp {
         Ok(())
     }
 
+    /// Relay's shortcuts that work with a page in focus and can be rebound in Settings (shortcuts.ts's
+    /// `PAGE_SHORTCUTS`). The browser's own keys in `shortcut` are fixed.
+    const REBINDABLE: [&str; 5] = ["unloadOtherTabs", "commandBar", "addTask", "history", "downloads"];
+
     /// The Relay action for a key pressed in a page, if it's one of Relay's.
     fn shortcut(key: u32) -> Option<&'static str> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F5, VK_F6, VK_MENU, VK_SHIFT, VK_TAB};
         // SAFETY: reads the keyboard state of this thread's current message.
         let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
         let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
-        let binding = with(|b| b.unload_shortcut.clone());
-        if shortcut_matches(&binding, key, ctrl, shift, alt) { return Some("unloadOtherTabs"); }
+        let bound = with(|b| b.shortcuts.iter().find(|(_, binding)| shortcut_matches(binding, key, ctrl, shift, alt)).map(|(id, _)| *id));
+        if bound.is_some() {
+            return bound;
+        }
         if alt {
             return None;
         }
@@ -1681,33 +1696,46 @@ mod imp {
             (k, false) if k == b'W' as u32 => "close",
             (k, false) if k == VK_TAB as u32 => "nextTab",
             (k, true) if k == VK_TAB as u32 => "prevTab",
-            (k, false) if k == b'K' as u32 => "commandBar",
-            (k, true) if k == b'K' as u32 => "addTask",
             (k, false) if k == b'D' as u32 => "bookmark",
-            (k, false) if k == b'H' as u32 => "history",
-            (k, false) if k == b'J' as u32 => "downloads",
             _ => return None,
         })
     }
 
+    /// Whether a key press is `binding`, written as the interface writes it (shortcuts.ts's `eventToKey`).
     fn shortcut_matches(binding: &str, key: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
-        if binding.is_empty() { return false; }
-        let mut parts: Vec<&str> = binding.split('+').collect();
-        let Some(name) = parts.pop() else { return false };
-        if parts.contains(&"ctrl") != ctrl || parts.contains(&"shift") != shift || parts.contains(&"alt") != alt { return false; }
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
+        // The key after the last "+", which may itself be "+".
+        let (mods, name) = match binding.strip_suffix("++") {
+            Some(mods) => (mods, "+"),
+            None => binding.rsplit_once('+').unwrap_or(("", binding)),
+        };
+        let function_key = name.len() > 1 && name.starts_with('F');
+        // A key on its own belongs to the page: it types, moves or deletes there.
+        if !ctrl && !alt && !function_key { return false; }
+        let held = |name: &str| mods.split('+').any(|m| m == name);
+        if held("ctrl") != ctrl || held("alt") != alt { return false; }
+        // A symbol's binding is the character typed, so Shift is part of the character and not written.
+        let mut units = name.encode_utf16();
+        if let (Some(unit), None, false) = (units.next(), units.next(), name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)) {
+            // SAFETY: reads the current keyboard layout.
+            let scan = unsafe { VkKeyScanW(unit) };
+            return scan != -1 && (scan & 0xff) as u32 == key && (scan & 0x100 != 0) == shift;
+        }
+        if held("shift") != shift { return false; }
         let vk = match name {
             "Space" => 0x20, "Enter" => 0x0d, "Backspace" => 0x08, "Delete" => 0x2e,
             "ArrowLeft" => 0x25, "ArrowUp" => 0x26, "ArrowRight" => 0x27, "ArrowDown" => 0x28,
             "Home" => 0x24, "End" => 0x23, "PageUp" => 0x21, "PageDown" => 0x22,
-            s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => s.as_bytes()[0].to_ascii_uppercase() as u32,
+            s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() => s.as_bytes()[0].to_ascii_uppercase() as u32,
             s if s.starts_with('F') => match s[1..].parse::<u32>() { Ok(n @ 1..=24) => 0x6f + n, _ => return false },
             _ => return false,
         };
         vk == key
     }
 
-    pub fn set_unload_shortcut(binding: String) -> Result<()> {
-        with(|b| b.unload_shortcut = binding);
+    pub fn set_shortcuts(mut bindings: HashMap<String, String>) -> Result<()> {
+        let shortcuts = REBINDABLE.iter().filter_map(|id| Some((*id, bindings.remove(*id)?))).collect();
+        with(|b| b.shortcuts = shortcuts);
         Ok(())
     }
 
@@ -2441,7 +2469,7 @@ mod imp {
     // Limit the entire app to one screenshot/decode, even during rapid tab changes.
     static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-    async fn capture(app: &AppHandle, id: u32) -> Result<Option<(String, u32)>> {
+    async fn capture(app: &AppHandle, id: u32, limit: Duration) -> Result<Option<(String, u32)>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         run(app, move |app| {
             let visible = with(|b| b.active == Some(id) && !b.covered && b.tabs.get(&id).is_some_and(|t| t.visible));
@@ -2465,7 +2493,7 @@ mod imp {
             });
             Ok(())
         })?;
-        let Ok(Ok((Some(json), rows))) = tokio::time::timeout(Duration::from_secs(3), rx).await else { return Ok(None) };
+        let Ok(Ok((Some(json), rows))) = tokio::time::timeout(limit, rx).await else { return Ok(None) };
         Ok(Some((json, rows)))
     }
 
@@ -2477,12 +2505,25 @@ mod imp {
     pub async fn top_color(app: &AppHandle, id: u32) -> Result<Option<super::TopColor>> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let Ok(permit) = READING.try_acquire() else { return Ok(None) };
-        let Some((json, rows)) = capture(app, id).await? else { return Ok(None) };
+        let Some((json, rows)) = capture(app, id, Duration::from_secs(3)).await? else { return Ok(None) };
         tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
             let shot = serde_json::from_str::<Shot>(&json).ok()?;
             let picture = STANDARD.decode(shot.data).ok()?;
             super::common_color(&picture, rows)
+        })
+        .await
+        .map_err(|e| msg(e.to_string()))
+    }
+
+    /// How long a menu or the command bar waits for the page's picture before opening without it.
+    const STILL_LIMIT: Duration = Duration::from_millis(300);
+
+    pub async fn still(app: &AppHandle, id: u32) -> Result<Vec<u8>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let Some((json, _)) = capture(app, id, STILL_LIMIT).await? else { return Ok(Vec::new()) };
+        tauri::async_runtime::spawn_blocking(move || {
+            serde_json::from_str::<Shot>(&json).ok().and_then(|shot| STANDARD.decode(shot.data).ok()).unwrap_or_default()
         })
         .await
         .map_err(|e| msg(e.to_string()))
@@ -3124,7 +3165,7 @@ mod imp {
         }
 
         #[test]
-        fn unload_shortcut_matches_only_its_own_chord() {
+        fn shortcut_matches_only_its_own_chord() {
             let x = 'X' as u32;
             assert!(shortcut_matches("ctrl+shift+x", x, true, true, false));
             assert!(!shortcut_matches("ctrl+shift+x", x, true, false, false));
@@ -3133,6 +3174,19 @@ mod imp {
             assert!(!shortcut_matches("", x, true, true, false), "unbound");
             assert!(shortcut_matches("alt+F4", 0x73, false, false, true));
             assert!(!shortcut_matches("ctrl+F25", 0x88, true, false, false));
+            assert!(shortcut_matches("ctrl+alt+d", 'D' as u32, true, false, true));
+            assert!(!shortcut_matches("ctrl+alt+d", 'D' as u32, false, false, true));
+            assert!(shortcut_matches("F8", 0x77, false, false, false));
+            assert!(!shortcut_matches("Delete", 0x2e, false, false, false), "a key on its own is the page's");
+            assert!(!shortcut_matches("k", 'K' as u32, false, false, false), "a key on its own is the page's");
+        }
+
+        #[test]
+        fn rebound_shortcuts_replace_the_defaults() {
+            let bindings = [("commandBar", "ctrl+alt+d"), ("history", ""), ("compose", "ctrl+n")];
+            set_shortcuts(bindings.map(|(id, key)| (id.to_string(), key.to_string())).into()).unwrap();
+            let kept = with(|b| std::mem::take(&mut b.shortcuts));
+            assert_eq!(kept, [("commandBar", "ctrl+alt+d".to_string()), ("history", String::new())]);
         }
 
         #[test]
@@ -3197,7 +3251,7 @@ mod imp {
     pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> {
         Ok(())
     }
-    pub fn set_unload_shortcut(_: String) -> Result<()> { Ok(()) }
+    pub fn set_shortcuts(_: std::collections::HashMap<String, String>) -> Result<()> { Ok(()) }
     pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> {
         Ok(())
     }
@@ -3227,5 +3281,8 @@ mod imp {
     }
     pub async fn top_color(_: &AppHandle, _: u32) -> Result<Option<super::TopColor>> {
         Ok(None)
+    }
+    pub async fn still(_: &AppHandle, _: u32) -> Result<Vec<u8>> {
+        Ok(Vec::new())
     }
 }

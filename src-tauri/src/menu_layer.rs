@@ -107,11 +107,12 @@ fn valid_surface(surface: &str) -> bool {
     (1..=32).contains(&surface.len()) && surface.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
 }
 
-/// The layer's page is listening.
+/// The layer's page is listening. Relay's window hears it as `relay-layer-ready`, and sends what should be up.
 #[tauri::command]
-pub async fn browser_layer_ready() -> Result<()> {
+pub async fn browser_layer_ready(app: tauri::AppHandle) -> Result<()> {
+    use tauri::Emitter;
     imp::set_ready();
-    Ok(())
+    app.emit_to("main", "relay-layer-ready", ()).map_err(|e| crate::error::msg(e.to_string()))
 }
 
 /// Shows something in the layer, from Relay's window: `surface` names it and `data` is what it shows. With
@@ -183,6 +184,18 @@ pub async fn browser_hover_card_event(app: tauri::AppHandle, id: u32, action: St
     use tauri::Emitter;
     if !matches!(action.as_str(), "enter" | "leave" | "pin") { return Err(crate::error::msg("Invalid hover card action")); }
     app.emit_to("main", "relay-tab-hover-event", serde_json::json!({ "id": id, "action": action, "keep": keep }))
+        .map_err(|e| crate::error::msg(e.to_string()))
+}
+
+/// What's done to a toast in the layer goes back to Relay's window, which has the toasts (page-toasts.ts): its
+/// action pressed, swiped away, or the pointer over them (which holds their timers; no toast is named then).
+#[tauri::command]
+pub async fn browser_toast_event(app: tauri::AppHandle, id: String, action: String) -> Result<()> {
+    use tauri::Emitter;
+    if id.len() > 64 || !matches!(action.as_str(), "action" | "dismiss" | "enter" | "leave") {
+        return Err(crate::error::msg("Invalid toast action"));
+    }
+    app.emit_to("main", "relay-toast-event", serde_json::json!({ "id": id, "action": action }))
         .map_err(|e| crate::error::msg(e.to_string()))
 }
 

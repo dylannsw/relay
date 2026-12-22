@@ -304,16 +304,15 @@ export const api = {
     onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
     onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
-    /** The page in front as it is on screen (null when it isn't showing): release it when done. */
+    /** A picture (JPEG) of the page in front as it is on screen; empty when it isn't showing or takes too long. */
+    still: (id: number) => invoke<ArrayBuffer>("browser_still", { id }),
     /** Something of Relay's is over the page (it goes beneath Relay, still rendered), or no longer is. */
     cover: (covered: boolean) => invoke<void>("browser_cover", { covered }),
     /** A tab was unloaded after a long time out of sight. */
     onUnloaded: (cb: (id: number) => void) => listen<number>("browser-unloaded", (e) => cb(e.payload)),
     unload: (ids: number[]) => invoke<number[]>("browser_unload", { ids }),
-    setUnloadShortcut: (binding: string) => invoke<void>("browser_unload_shortcut", { binding }),
-    /** A browser message shown above the page, in the layer; false when no page is showing (show it as usual). */
-    toast: (message: string, kind: "message" | "error") =>
-      invoke<boolean>("browser_layer_show", { surface: "toast", data: { message: message.slice(0, 300), kind }, overPage: true }),
+    /** The keys of the shortcuts that work with a page in focus (shortcuts.ts). */
+    setShortcuts: (bindings: Record<string, string>) => invoke<void>("browser_shortcuts", { bindings }),
     /** A download's icon flying above the page, in the layer (CSS pixels); false when no page is showing (fly it as usual). */
     fly: (start: { x: number; y: number }, end: { x: number; y: number }) =>
       invoke<boolean>("browser_layer_show", { surface: "fly", data: { start, end }, overPage: true }),

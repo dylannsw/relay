@@ -9,7 +9,7 @@
 | Stage 2 | Crash recovery, one-time permissions, download approval, certificate blocking, tab restore, tab menu and Library implemented | Page-focused shortcuts and History filters |
 | Stage 3 | Deferred | Evaluate extensions and private tabs later |
 
-19 December: the production frontend build passed with a chunk-size warning. The automated run passed 132 Rust unit tests, six security checks and eight browser script tests. The browser runtime smoke test passed. `native_tab_lifecycle` passed 10 of 12 runs; both failures timed out waiting in its favicon fallback or vector icon checks (committed in df4ff27), never in the tab sections. Nine unrelated tests remained ignored.
+19 December: the production frontend build passed with a chunk-size warning. The automated run passed 132 Rust unit tests, six security checks and eight browser script tests. The browser runtime smoke test passed. `native_tab_lifecycle` passed 10 of 12 runs; both failures timed out waiting in its favicon fallback or vector icon checks (committed in df4ff27), never in the tab sections. (Fixed 22 December: the test site dropped connections whose request had not arrived yet, so the icon never loaded. It then passed 16 of 16 runs.) Nine unrelated tests remained ignored.
 
 19 December favicon follow-up: a loopback fixture confirmed WebView2 returns a 16×16 PNG from a 64×64 source. Relay preserves the original frame when available, reuses matching cacheable frames across tabs and rejects stale callbacks. Existing WebView2 disk-cache hits now recover original pixels through a bounded, isolated renderer request, including SVG rasterization; the application UI never fetches the remote icon. The interface explicitly selects the native frame only when it matches physical display density, otherwise the better frame. The user confirmed that favicons now look clear and work correctly.
 
@@ -41,6 +41,7 @@ The two opt-in tests create hidden windows with temporary profiles. The first us
 
 | Date | Done |
 | --- | --- |
+| 2026-12-22 | The page zooms behind the command bar, as in the user's Zen theme: 0.993 (their saved `zia-urlbar-zoom`; the theme's default is 1.075) over 0.25s ease-out, and back in the bar's 0.18s exit. Only the page's picture is scaled (`.page-still`, styles.css), so the page never reflows; other dialogs and menus don't zoom it. Measured in the browser preview with a stand-in picture; not checked over a live page. |
 | 2026-12-21 | The layer has one route for everything it shows. The user found every menu or card over a page took several sessions to look and move right; the cause was that each surface (page and tab menus, hover card, toasts, permission card, site card, download flight) had its own Rust commands, frame tracking, entrance and exit handshake and capability entries, about a dozen commands that drifted apart. Now Relay's window sends a surface's name and data (`browser_layer_show`), and the layer's page reports every `data-layer` element's box, reach, frost motion and modality in one command (`browser_layer_frames`, src/browser/layer.ts); a modal thing hears `layer-away` on focus loss and `leave()` plays any exit; `browser_layer_closed` tells Relay's window a surface went. Rust keeps one frost sprite per surface, so one thing changing no longer restarts another's entrance or exit. The frost's corner now comes from the element that draws it (it was read from the resting wrapper, which has none, so frost under menus and cards had square corners). Menus keep their native protocol (`browser_menu_choose`, `browser_menu_shown`; a cancelled menu is dropped by `browser-menu-cancel`). Gone: `browser_menu_reveal`, `_frost`, `_dismiss`, `browser_popover_frame`, `browser_hover_card_show`, `_frame`, `browser_toast_frames`, `browser_prompt_show`, `browser_site_settings_show`, `browser_toast`, `browser_fly`. Checked: Rust builds clean; TypeScript passes; the security checks for the layer's capability and the ACL pass (two other security checks and the browser script fail the same way at the previous commit). The user checked over a live page in the dev build: page menu and submenu, sidebar tab menu, tab hover card, site card and a toast all look and animate right. |
 | 2026-12-19 | Tab hover cards and toasts over a page now match Relay's too. The user saw the hover card over Wikipedia with rough corners, no rim or shadow, and a thick grey border, against a correct card over Home. Same two causes as the menus: a `.menu-layer [data-tab-hover-card]` override swapped the rim and shadow for an inset border, and the layer's region was the card's exact rounded box. Now every frame the layer gets may carry its own `reach` (`src/browser/layer-frame.ts`: `frameOf`, `SHADOW_REACH`, shared by menus, hover cards and toasts); the card's reach on the left stops at the sidebar's edge (`Card.edge`), so the layer never takes a click meant for a tab row. Checked on the real screen in an isolated test build, Dark theme: the card over Home and over Wikipedia have the same anti-aliased squircle corner, light rim and dark outline, and the shadow shows on the page; the sidebar tab menu and the "No tabs to unload" toast also show Relay's rim, corners and shadow over the page. The card is greyer over a white page because its glass shows the page, as in Relay's window. Hover and clicks were sent through DevTools, not a real mouse (computer use wasn't available). |
 | 2026-12-19 | Menus over a page now look like Relay's own. The user saw different edges and shadow. Two causes: (1) `[data-page-menu]` swapped Relay's rim and `--menu-shadow` for a flat inset border, doubling the rim in another colour, because (2) the layer's window region was each menu's rounded box (`CreateRoundRectRgn`), which has no anti-aliasing, gives circular rather than squircle corners, and clipped any shadow. Now the region is each menu's box grown by its shadow's reach (`Shadow` on `browser_menu_reveal`/`browser_menu_frost`: 34/22/34/46 CSS px, from `0 12px 32px`), so the webview draws Relay's own anti-aliased squircle, rim and shadow; the native frost stays cut to the box. A click on the shadow closes the menu, as beside native menus. Checked in an isolated test build: the layer menu's computed border, shadow, radius, corner shape and tint are identical to a Relay menu's; only the blur behind differs (Windows' live blur of the page, against `blur(12px) saturate(1.8)` in Relay's window), which can't be matched from CSS. Hover cards and toasts still use the exact rounded region (their shadow would cover tab rows). Also: manual unload now protects only typed text (text inputs and text areas on screen) and playing media; Wikipedia was skipped for its appearance radios, which it sets itself. Wikipedia and YouTube then unloaded ("Unloaded 2 tabs"). Unloaded tabs are darker again (icon 25%, label 32%). Not checked on screen: the menu over a live page with a real mouse. |
@@ -119,8 +120,8 @@ that a web page can never reach them.
    - The main webview holds the application command permissions. The local menu layer can listen for events and invoke menu commands only.
    - Source and configuration tests guard these boundaries. Runtime isolation still needs release validation.
 
-2. **Separate data.** Tabs use their own WebView2 user data folder (cookies, logins, cache), apart
-   from Relay's interface. Account tokens stay on the Rust side and never reach any webview.
+2. **Separate data.** Tabs share Relay's WebView2 engine but use their own named profile (cookies,
+   logins, cache), apart from Relay's interface. Account tokens stay on the Rust side and never reach any webview.
 3. **The engine (Microsoft's job).** Chromium sandbox and site isolation; Evergreen updates;
    SmartScreen for phishing pages and downloads. Keep SmartScreen on.
 4. **The browser frame (our job), with strict defaults:**
@@ -196,12 +197,16 @@ engine with no extensions).
   `data-layer` is shown, `data-layer-motion` gives it a menu's entrance and exit in step with its
   frost, `data-layer="modal"` gives it the keyboard; Relay's window sends what to show with
   `api.browser.layer.show`. A new surface needs no Rust. The main command bar and dialogs lower
-  the live tab behind the opaque Relay interface. No still is shown.
+  the live tab behind the opaque Relay interface, with a picture of the page in its place
+  (`browser_still`) for them to dim and blur; their entrance waits for it (browser-page.tsx). Relay's
+  window keeps all toasts and their timers; the layer draws them while a page is on screen
+  (`src/browser/page-toasts.ts`).
 - **Menu coordinates.** Use the event location and controller rasterization scale. Verify the
   anchor at different display scales and browser zoom levels before release.
-- **Shortcuts with page focus: work.** Ctrl+T/L/W/Tab/K/Shift+K and F6 come back through
-  `AcceleratorKeyPressed`; ones that type move focus to Relay's webview, and Ctrl+K/Shift+K are
-  replayed on `document.body` (not `window`: App's handler reads the target element).
+- **Shortcuts with page focus: work.** Ctrl+T/L/W/Tab and F6 come back through
+  `AcceleratorKeyPressed`, and so do the rebindable ones (command bar, Add Task, History, Downloads,
+  unload other tabs) on the keys set in Settings, which the interface sends to Rust. Ones that type
+  move focus to Relay's webview, and the rebindable ones are replayed on `document.body` (not `window`: App's handler reads the target element).
 - **Site colour.** Avoid clipped DevTools captures because they previously resized the viewport.
   Use the current sampling policy above. The menu and shell share launch arguments. Browser tabs
   and bookmark screenshots have separate data directories.

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { IconWorld } from "@tabler/icons-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { api, isTauri } from "@/api";
@@ -8,25 +9,51 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { CARD_WIDTH, cardAnchor, cardLeft } from "@/browser/card-anchor";
-import { activateRestored, command, coverPage, decide, layoutPage, useBrowserSelect, usePageInFront } from "@/browser/store";
+import { activateRestored, command, coverPage, decide, layoutPage, pageStill, useBrowserSelect, usePageInFront } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
- * Relay's HTML, so while one of them is open the page goes beneath Relay (tooltips don't count: they're
- * small and brief). A page's own right-click menu isn't one of these: it shows in a window of its own
+ * Relay's HTML, so while one of them is open the page goes beneath Relay, with a picture of it in its place
+ * for them to dim and blur (tooltips don't count: they're small and brief). A page's own right-click menu isn't one of these: it shows in a window of its own
  * above the live page (browser-menu.tsx, menu_layer.rs).
  */
 const OVERLAY = "[role=dialog], [role=alertdialog], [data-radix-popper-content-wrapper]:not(:has([data-slot=tooltip-content]))";
 
-/** Whether any of Relay's overlays is open. */
-function useOverlay(): boolean {
+/** On <html> while an overlay just opened waits for the page's picture (styles.css holds its entrance). */
+const HELD = "data-page-held";
+const held = () => document.documentElement.hasAttribute(HELD);
+const hold = (on: boolean) => void document.documentElement.toggleAttribute(HELD, on);
+
+/** Resolves once what's been drawn is on screen: the frame after next has begun (or soon, if none are being drawn). */
+const nextPaint = () => new Promise<void>((done) => {
+  requestAnimationFrame(() => requestAnimationFrame(() => done()));
+  setTimeout(done, 100);
+});
+
+/** How long to wait for the picture to decode: the overlay it holds must open regardless. */
+const DECODE_LIMIT = 200;
+
+/** Whether any of Relay's overlays is open. One that opens over a page on screen (`over`) is held as it does. */
+function useOverlay(over: boolean): boolean {
   const [overlay, setOverlay] = useState(false);
+  const page = useRef(over);
+  page.current = over;
   useEffect(() => {
-    const check = () => setOverlay(!!document.querySelector(OVERLAY));
-    const observer = new MutationObserver(check);
+    let open = !!document.querySelector(OVERLAY);
+    setOverlay(open);
+    // (Runs before the overlay is first painted.)
+    const observer = new MutationObserver(() => {
+      const now = !!document.querySelector(OVERLAY);
+      if (now === open) return;
+      open = now;
+      hold(open && page.current);
+      setOverlay(open);
+    });
     observer.observe(document.body, { childList: true });
-    check();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      hold(false);
+    };
   }, []);
   return overlay;
 }
@@ -37,7 +64,8 @@ export function BrowserPage() {
   const activeId = active?.id;
   useEffect(() => { if (activeId) activateRestored(); }, [activeId]);
   const prompt = useBrowserSelect(s => s.prompt);
-  const overlay = useOverlay();
+  const showing = !!active && !active.failed;
+  const overlay = useOverlay(isTauri && showing);
   const tint = useTintMode();
   useEffect(() => {
     if (!isTauri) return;
@@ -72,7 +100,6 @@ export function BrowserPage() {
 
   // Places the page over the area, in physical pixels, and follows it as the window resizes. Nothing slides the
   // area (the Library opens inside the sidebar), so the page only ever moves when the layout really changes.
-  const showing = !!active && !active.failed;
   useLayoutEffect(() => {
     if (!isTauri) return;
     const el = area.current;
@@ -106,16 +133,48 @@ export function BrowserPage() {
   }, [showing, activeId]);
 
   // Covered, the page goes beneath Relay's webview, still rendered (not hidden: a hidden WebView2 shows
-  // a blank frame when shown again).
+  // a blank frame when shown again). Its picture must be on screen before it goes under, and it must be back on
+  // top before the picture goes, so that every frame shows one or the other.
+  const [still, setStill] = useState<{ tab: number; url: string } | null>(null);
+  const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
-    if (isTauri && activeId) void coverPage(overlay);
+    if (!isTauri || !activeId) return hold(false);
+    let live = true;
+    void (async () => {
+      if (overlay && held()) {
+        const url = await pageStill(activeId);
+        if (!live) return void (url && URL.revokeObjectURL(url));
+        if (url) {
+          flushSync(() => setStill({ tab: activeId, url }));
+          await Promise.race([picture.current?.decode().catch(() => {}), new Promise((done) => setTimeout(done, DECODE_LIMIT))]);
+          await nextPaint();
+          if (!live) return;
+        }
+      }
+      await coverPage(overlay);
+      if (!live) return;
+      hold(false);
+      if (overlay) return;
+      await nextPaint();
+      if (live) setStill(null);
+    })();
+    return () => {
+      live = false;
+    };
   }, [overlay, activeId]);
+  useEffect(() => () => void (still && URL.revokeObjectURL(still.url)), [still]);
 
   // Leaving the page hides the tab; it keeps running behind.
   useEffect(() => () => void (isTauri && layoutPage(null)), []);
 
   return (
     <div ref={area} className="relative min-h-0 flex-1 bg-background">
+      {still && still.tab === activeId && (
+        // The command bar zooms the picture (styles.css, .page-still). Below 100% the copy behind it fills the edge it leaves.
+        <div className="page-still pointer-events-none absolute inset-0 overflow-hidden bg-size-[100%_100%] select-none" style={{ backgroundImage: `url("${still.url}")` }}>
+          <img ref={picture} src={still.url} alt="" draggable={false} className="size-full" />
+        </div>
+      )}
       {prompt && prompt.tab === activeId && inDialog === prompt.request && (
         <AlertDialog key={prompt.request} open onOpenChange={open => { if (!open) decide(prompt.request, false, false); }}>
           <AlertDialogContent>

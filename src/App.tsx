@@ -7,6 +7,7 @@ import { addressList, dedupeAddresses, prefixSubject } from "@/format";
 import { folderLabel } from "@/folders";
 import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } from "@/shortcuts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { PageToasts } from "@/browser/page-toasts";
 import { toggleLibrary } from "@/library/store";
 import { startDownloads } from "@/downloads/store";
 import { WindowStrip } from "@/components/title-bar";
@@ -934,6 +935,7 @@ export default function App() {
       className="h-svh min-h-0 flex-col overflow-hidden bg-sidebar"
       style={{ "--window-strip-height": "3rem" } as React.CSSProperties}
     >
+      <PageToasts browsing={view.kind === "browser"} />
       <div className="flex min-h-0 flex-1">
         <AppSidebar
           accounts={accounts}

@@ -35,7 +35,7 @@ fn only_relays_interface_webview_gets_capabilities() {
         let webviews = &cap["webviews"];
         if webviews == &serde_json::json!(["page-menu"]) {
             // The layer, Relay's own page over a tab: only the commands its surfaces need.
-            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-layer-ready", "allow-browser-layer-frames", "allow-browser-layer-closed", "allow-browser-menu-shown", "allow-browser-menu-choose", "allow-browser-hover-card-event", "allow-browser-decide", "allow-browser-site-info", "allow-browser-site-certificate", "allow-browser-set-site-permission", "allow-browser-reset-site-permissions", "allow-browser-clear-site-cookies", "allow-browser-set-tracking-prevention"];
+            let allowed = ["core:event:allow-listen", "core:event:allow-unlisten", "allow-browser-layer-ready", "allow-browser-layer-frames", "allow-browser-layer-closed", "allow-browser-menu-shown", "allow-browser-menu-choose", "allow-browser-hover-card-event", "allow-browser-toast-event", "allow-browser-decide", "allow-browser-site-info", "allow-browser-site-certificate", "allow-browser-set-site-permission", "allow-browser-reset-site-permissions", "allow-browser-clear-site-cookies", "allow-browser-set-tracking-prevention"];
             for permission in cap["permissions"].as_array().unwrap() {
                 assert!(allowed.iter().any(|a| permission == a), "{name}: the layer gets only its surfaces' commands, not {permission}");
             }
@@ -84,8 +84,12 @@ fn tabs_have_no_route_to_relay() {
     for api in ["AddHostObjectToScript", "WebMessageReceived", "PostWebMessage", "SetVirtualHostNameToFolderMapping", "AddScriptToExecuteOnDocumentCreated"] {
         assert!(!browser.contains(api), "browser.rs must not use {api}: pages would get a route to Relay");
     }
-    // Tabs keep their own cookies, logins and cache (Security 2).
-    assert!(browser.contains("data_dir().join(\"browser\")"), "tabs need their own WebView2 data folder");
+    // Tabs keep their own cookies, logins and cache (Security 2): they share Relay's engine, but every
+    // controller is made in the tabs' named profile, and that is checked before the profile is used.
+    assert!(browser.contains("const PROFILE: &str = \"browser\";"), "tabs need their own WebView2 profile");
+    assert!(browser.contains("options.SetProfileName(&HSTRING::from(PROFILE))?;"), "tabs must be made in their own profile");
+    assert!(!browser.contains(".CreateCoreWebView2Controller("), "a controller made without options lands in Relay's own profile");
+    assert!(browser.contains("take_pwstr(name) != PROFILE"), "the tabs' profile must be checked before use");
     // Only Relay's interface may ask for frames.
     assert!(read("src/frames.rs").contains("webview_label() != \"main\""));
 }
@@ -126,5 +130,6 @@ fn no_privileged_renderer_disables_smartscreen_or_fetches_remote_tab_icons() {
         assert!(!code.contains("reqwest::") && !code.contains("chrome://favicon") && !code.contains("google.com/s2/favicons"));
     }
     let capture = read("src/bookmarks/capture/screenshot.rs");
-    assert!(capture.contains(".data_directory(") && capture.contains(".incognito(true)"));
+    // Shares Relay's engine, so InPrivate is what keeps the page out of Relay's profile and the tabs'.
+    assert!(capture.contains(".incognito(true)"));
 }

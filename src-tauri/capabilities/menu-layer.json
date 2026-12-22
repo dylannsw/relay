@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "menu-layer",
-  "description": "The layer (page-menu: menu.html, Relay's own page over a browser tab, where menus, cards and toasts show over the page): only the commands its surfaces need (what it shows, a menu's answer, the hover card's events, the permission and site cards' actions), and events (it hears what to show from Rust). No remote URLs.",
+  "description": "The layer (page-menu: menu.html, Relay's own page over a browser tab, where menus, cards and toasts show over the page): only the commands its surfaces need (what it shows, a menu's answer, the hover card's and toasts' events, the permission and site cards' actions), and events (it hears what to show from Rust). No remote URLs.",
   "webviews": [
     "page-menu"
   ],
@@ -14,6 +14,7 @@
     "allow-browser-menu-shown",
     "allow-browser-menu-choose",
     "allow-browser-hover-card-event",
+    "allow-browser-toast-event",
     "allow-browser-decide",
     "allow-browser-site-info",
     "allow-browser-site-certificate",

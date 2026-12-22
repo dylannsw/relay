@@ -86,13 +86,18 @@ export const FIXED_SHORTCUTS: { label: string; key: string }[] = [
   { label: "Calendar: show 4 to 7 days", key: "4" },
 ];
 
+/** The shortcuts that also work while a web page has focus, where Rust sees the keys (browser.rs's REBINDABLE). */
+const PAGE_SHORTCUTS: ShortcutId[] = ["unloadOtherTabs", "commandBar", "addTask", "history", "downloads"];
+
 const DEFS = new Map(SHORTCUTS.map((d) => [d.id, d]));
 /** Keys a shortcut can't use: they already mean something everywhere. */
 const RESERVED = new Set(["Escape", "Tab", "shift+Tab", "ctrl+Tab", "ctrl+shift+Tab", "alt+d", "ctrl+Enter"]);
 
 // ----- store -----
 
-let overrides: Record<string, string> = {};
+// In development, a hot reload runs this module again without App loading the config again: the hot data
+// carries the bindings over, or they would fall back to the defaults.
+let overrides: Record<string, string> = import.meta.hot?.data.overrides ?? {};
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => {
@@ -100,11 +105,16 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
+function setOverrides(next: Record<string, string>) {
+  overrides = next;
+  if (import.meta.hot) import.meta.hot.data.overrides = next;
+  syncPageShortcuts();
+  emit();
+}
+
 /** Called once at startup with the saved overrides. */
 export function loadShortcuts(saved: Record<string, string> | undefined) {
-  overrides = Object.fromEntries(Object.entries(saved ?? {}).filter(([id]) => DEFS.has(id as ShortcutId)));
-  syncBrowserShortcut();
-  emit();
+  setOverrides(Object.fromEntries(Object.entries(saved ?? {}).filter(([id]) => DEFS.has(id as ShortcutId))));
 }
 
 export const getOverrides = () => overrides;
@@ -124,13 +134,11 @@ export function useShortcutBindings() {
 async function persist(next: Record<string, string>) {
   const cfg = await api.getConfig();
   await api.saveConfig({ ...cfg, shortcuts: next });
-  overrides = next;
-  syncBrowserShortcut();
-  emit();
+  setOverrides(next);
 }
 
-function syncBrowserShortcut() {
-  if ("__TAURI_INTERNALS__" in window) void api.browser.setUnloadShortcut(bindingOf("unloadOtherTabs")).catch(() => {});
+function syncPageShortcuts() {
+  if ("__TAURI_INTERNALS__" in window) void api.browser.setShortcuts(Object.fromEntries(PAGE_SHORTCUTS.map((id) => [id, bindingOf(id)]))).catch(() => {});
 }
 
 /** Binds `key` ("" to unassign) to an action; going back to the default drops the override. */
@@ -181,6 +189,18 @@ export function eventToKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" 
   if (e.shiftKey && (!isChar || /^[a-z]$/.test(key))) mods.push("shift");
   if (key === "Esc") key = "Escape";
   return [...mods, key].join("+");
+}
+
+/** The key press a binding stands for: `eventToKey` the other way round. */
+export function keyToEvent(key: string): Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey"> {
+  const mods = key.split("+");
+  const last = mods.pop() || "+";
+  return {
+    key: last === "Space" ? " " : last,
+    ctrlKey: mods.includes("ctrl"),
+    altKey: mods.includes("alt"),
+    shiftKey: mods.includes("shift"),
+  };
 }
 
 /** The action a key press triggers in this context, if any. */

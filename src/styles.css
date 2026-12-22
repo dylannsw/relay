@@ -942,6 +942,34 @@
 .menu-layer :is([data-layer], [data-sonner-toast]) {
   backdrop-filter: none !important;
 }
+/* Toasts handed between Relay's window and the layer (src/browser/page-toasts.ts) are already in place: they don't
+   slide in or out. While the layer has them, Relay's own are out of sight, still keeping time. */
+[data-layer-toasts][data-instant] [data-sonner-toast] {
+  transition: none !important;
+}
+html[data-toasts-in-layer] [data-sonner-toaster] {
+  visibility: hidden;
+}
+/* A menu, dialog or the command bar opening over a page waits at the start of its entrance until the page's picture
+   is in place and the page is beneath Relay (browser-page.tsx); drawn before, its entrance would be lost under it. */
+html[data-page-held] :is([role="dialog"], [role="alertdialog"], [data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-radix-popper-content-wrapper] > *):not([data-state="closed"]) {
+  animation-play-state: paused !important;
+}
+/* The page's picture zooms behind the command bar, by as much and as fast as in the user's Zen theme (its
+   `zia-urlbar-zoom` setting, 0.993). It starts with the bar's entrance, once the page is beneath Relay, and is back at
+   100% by the time the bar has gone (cb-out, 0.18s) and the live page takes its place. */
+.page-still {
+  --page-zoom: 0.993;
+}
+.page-still > img {
+  transition: scale 0.18s ease-out;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-page-held]):has(> body > .cmdbar[data-state="open"]) .page-still > img {
+    scale: var(--page-zoom);
+    transition-duration: 0.25s;
+  }
+}
 /* Things that come and go as a menu does (`data-layer-motion`): the entrance (each one's own classes) waits, held
    at its start, until the layer has the frost (`data-covered`), whose own entrance the compositor plays from then
    too; the exit is this one, for every way it goes, begun as the frost's is (`data-closing`). */

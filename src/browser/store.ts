@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
+import { bindingOf, keyToEvent } from "@/shortcuts";
 import { toUrl } from "./address";
 import { sendTracking } from "./tracking";
 import { SESSION_KEY, decodeSession, encodeSession, validSessionUrl } from "./session";
@@ -56,16 +57,7 @@ const blank = (id: number, url = ""): BrowserTabInfo =>
   ({ id, url, title: "", favicon: null, loading: true, canGoBack: false, canGoForward: false });
 
 
-/**
- * The browser's own messages. While a page is on screen it covers Relay's toasts, so they show in the
- * menu layer above it (layer-toasts.tsx); otherwise as usual.
- */
-function notify(message: string, kind: "message" | "error" = "message") {
-  const show = () => void (kind === "error" ? toast.error(message) : toast(message));
-  if (!started) return show();
-  void api.browser.toast(message, kind).then((shown) => { if (!shown) show(); }, show);
-}
-const fail = (error: unknown) => notify(errorText(error), "error");
+const fail = (error: unknown) => void toast.error(errorText(error));
 
 // Selection, visibility and focus are barriers. Consecutive positions can be in flight
 // together, but a hide or a tab switch must still wait for them and precede the next batch.
@@ -150,6 +142,16 @@ export function newTab() {
 /** Covering and uncovering, in the order asked (each waits for the one before). */
 export const coverPage = (covered: boolean) => ordered(() => api.browser.cover(covered));
 
+/** A picture of tab `id`'s page as it is on screen (an object URL, to be revoked), or null; in order with covering. */
+export async function pageStill(id: number): Promise<string | null> {
+  let url: string | null = null;
+  await ordered(async () => {
+    const picture = await api.browser.still(id).catch(() => null);
+    if (picture?.byteLength) url = URL.createObjectURL(new Blob([picture], { type: "image/jpeg" }));
+  });
+  return url;
+}
+
 /** Brings the Browser page to the front, from wherever Relay is. */
 export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
 
@@ -225,12 +227,12 @@ let unloading = false;
 export async function unloadTabs(ids: number[]) {
   if (unloading) return;
   const targets = ids.filter(id => state.tabs.some(t => t.id === id && !t.unloaded));
-  if (!targets.length) return notify("No tabs to unload");
+  if (!targets.length) return void toast("No tabs to unload");
   unloading = true;
   try {
     const done = await api.browser.unload(targets);
     const skipped = targets.length - done.length;
-    notify(done.length ? `Unloaded ${done.length} ${done.length === 1 ? "tab" : "tabs"}${skipped ? ` · ${skipped} skipped` : ""}` : `No tabs unloaded · ${skipped} skipped`);
+    toast(done.length ? `Unloaded ${done.length} ${done.length === 1 ? "tab" : "tabs"}${skipped ? ` · ${skipped} skipped` : ""}` : `No tabs unloaded · ${skipped} skipped`);
   } catch (error) { fail(error); }
   finally { unloading = false; }
 }
@@ -294,9 +296,9 @@ export function duplicateTab(id: number) {
 }
 
 /** Relay's own shortcuts pressed in a page: replayed as the keys Relay listens for. */
-function replay(key: string, shift: boolean) {
+function replay(key: string) {
   // On the page body, not window: handlers look at the target element.
-  document.body.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey: shift, bubbles: true, cancelable: true }));
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { ...keyToEvent(key), bubbles: true, cancelable: true }));
 }
 
 function onKey(action: BrowserKey) {
@@ -305,14 +307,14 @@ function onKey(action: BrowserKey) {
     case "address": return focusAddress();
     case "close": return state.drafting ? undefined : state.activeId !== null && closeTab(state.activeId);
     // Through Relay's own Ctrl+Tab, so a page with focus cycles the whole sidebar the same way.
-    case "nextTab": return replay("Tab", false);
-    case "prevTab": return replay("Tab", true);
-    case "commandBar": return replay("k", false);
-    case "addTask": return replay("K", true);
+    case "nextTab": return replay("ctrl+Tab");
+    case "prevTab": return replay("ctrl+shift+Tab");
+    case "commandBar":
+    case "addTask":
+    case "history":
+    case "downloads": return replay(bindingOf(action));
     case "bookmark": return void import("./bookmark").then((m) => m.bookmarkPage());
     case "unloadOtherTabs": return unloadOtherTabs();
-    case "history": return replay("h", false);
-    case "downloads": return replay("j", false);
     case "reload": return command("reload");
   }
 }
@@ -391,7 +393,7 @@ function start() {
     if (state.prompt?.request === payload) set({ prompt: undefined });
   }),
   listen<[number, string]>("browser-certificate-error", ({payload: [tab, origin]}) => {
-    if (pageInFront(state)?.id === tab) notify("Blocked an invalid certificate from " + origin, "error");
+    if (pageInFront(state)?.id === tab) toast.error("Blocked an invalid certificate from " + origin);
   }),
   api.browser.onTab((info) => {
     const was = state.tabs.find((t) => t.id === info.id);

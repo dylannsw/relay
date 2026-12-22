@@ -1,8 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { toUrl, pageLabel } from "../src/browser/address.ts";
-import { faviconSources } from "../src/browser/favicon.ts";
-import { encodeSession, decodeSession } from "../src/browser/session.ts";
+import { registerHooks } from "node:module";
+
+// The app's source leaves ".ts" off its relative imports, as Vite and TypeScript allow; Node needs it.
+registerHooks({ resolve(specifier, context, nextResolve) {
+  const parent = context.parentURL ?? "";
+  if (specifier === "@/shortcuts") return nextResolve(new URL("../src/shortcuts.ts", import.meta.url).href, context);
+  const bare = /^\.{1,2}\//.test(specifier) && !/\.[a-z]+$/i.test(specifier);
+  return nextResolve(bare && parent.includes("/src/") && !parent.includes("/node_modules/") ? `${specifier}.ts` : specifier, context);
+} });
+const { toUrl, pageLabel } = await import("../src/browser/address.ts");
+const { faviconSources } = await import("../src/browser/favicon.ts");
+const { encodeSession, decodeSession } = await import("../src/browser/session.ts");
+
+test("a shortcut's binding replays as the key press it came from", async () => {
+  const hooks = registerHooks({ resolve: (specifier, context, nextResolve) => specifier === "@/api"
+    ? { url: "data:text/javascript,export const api = {};", shortCircuit: true } : nextResolve(specifier, context) });
+  try {
+    const { eventToKey, keyToEvent } = await import("../src/shortcuts.ts");
+    for (const key of ["ctrl+k", "ctrl+shift+k", "ctrl+alt+d", "alt+F4", "ctrl+Space", "ctrl+,", "ctrl++", "ctrl+shift+Tab"]) {
+      assert.equal(eventToKey(keyToEvent(key)), key);
+    }
+  } finally {
+    hooks.deregister();
+  }
+});
 
 test("sessions preserve duplicates, selection, queries and fragments", () => {
   const tabs = [
@@ -63,7 +85,6 @@ test("web documents use their own origin and invalid schemes stay local", () => 
 
 test("command bar opens new tabs without navigating the active tab", async () => {
   // Exercise the real store with a fake native API. Keep the test independent of WebView2.
-  const { registerHooks } = await import("node:module");
   const calls = [];
   let nextId = 0;
   const mockedApi = { browser: {
@@ -78,10 +99,8 @@ test("command bar opens new tabs without navigating the active tab", async () =>
   globalThis.__relayTestBrowserApi = mockedApi;
   const storeUrl = new URL("../src/browser/store.ts", import.meta.url).href;
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
-    if (context.parentURL === storeUrl) {
+    if (context.parentURL === storeUrl || context.parentURL?.endsWith("/src/shortcuts.ts")) {
       if (specifier === "@/api") return { url: apiModule, shortCircuit: true };
-      if (specifier === "./address") return nextResolve("./address.ts", context);
-      if (specifier === "./session") return nextResolve("./session.ts", context);
     }
     return nextResolve(specifier, context);
   } });
@@ -107,7 +126,6 @@ test("command bar opens new tabs without navigating the active tab", async () =>
 });
 
 test("restore, tab menu rows and final close go through the real store", async () => {
-  const { registerHooks } = await import("node:module");
   const calls = [];
   let nextId = 0;
   const noop = async () => () => {};
@@ -118,7 +136,7 @@ test("restore, tab menu rows and final close go through the real store", async (
     command: async (id, action) => { calls.push(["command", id, action]); },
     unload: async ids => { calls.push(["unload", ids]); return ids; },
     layout: async () => {}, setSleep: async () => {},
-    onTab: noop, onUnloaded: noop, onOpened: noop, onClosed: noop, onKey: noop,
+    onTab: noop, onZoom: noop, onUnloaded: noop, onOpened: noop, onClosed: noop, onKey: noop,
   }, getConfig: async () => ({}) };
   const storage = new Map([["relay.browser.session.v1", JSON.stringify({ version: 1, activeIndex: 2, tabs: [
     { url: "javascript:alert(1)", title: "dropped" },
@@ -137,12 +155,10 @@ test("restore, tab menu rows and final close go through the real store", async (
   const sonnerModule = "data:text/javascript," + encodeURIComponent("export const toast = Object.assign(m => globalThis.__relayTestToasts.push(m), { error: m => globalThis.__relayTestToasts.push(m) });");
   const storeUrl = new URL("../src/browser/store.ts", import.meta.url).href;
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.startsWith(storeUrl)) {
+    if (context.parentURL?.startsWith(storeUrl) || context.parentURL?.endsWith("/src/shortcuts.ts")) {
       if (specifier === "@/api") return { url: apiModule, shortCircuit: true };
       if (specifier === "@tauri-apps/api/event") return { url: eventModule, shortCircuit: true };
       if (specifier === "sonner") return { url: sonnerModule, shortCircuit: true };
-      if (specifier === "./address") return nextResolve("./address.ts", context);
-      if (specifier === "./session") return nextResolve("./session.ts", context);
     }
     return nextResolve(specifier, context);
   } });
