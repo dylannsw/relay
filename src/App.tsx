@@ -647,7 +647,7 @@ export default function App() {
     setCommandOpen(true);
   };
 
-  // The browser asks for the bar (Ctrl+T, Ctrl+L, New Tab): a new tab shows the Browser page first.
+  // The browser asks for the bar (Ctrl+T, Ctrl+L, New Tab): a new tab brings the Browser view to the front.
   const barSeq = useBrowserSelect((s) => s.barSeq);
   const lastBarSeq = useRef(barSeq);
   useEffect(() => {
@@ -735,7 +735,7 @@ export default function App() {
       const key = e.key.toLowerCase();
       if (key === "t") {
         e.preventDefault();
-        newTab();
+        newTab(view.kind === "browser");
         return;
       }
       if (view.kind === "browser" && key === "l") {

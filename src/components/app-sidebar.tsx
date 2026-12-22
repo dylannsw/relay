@@ -655,7 +655,7 @@ function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
     <SidebarMenu ref={setHost}>
       <SidebarMenuItem>
         <SidebarMenuButton isActive={browsing && drafting} {...stop({ kind: "browser" })}
-          onClick={() => { newTab(); onView({ kind: "browser" }); }}>
+          onClick={() => { newTab(browsing); onView({ kind: "browser" }); }}>
           <IconPlus />
           <span>New Tab</span>
         </SidebarMenuButton>

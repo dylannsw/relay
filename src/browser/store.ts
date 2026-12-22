@@ -20,16 +20,16 @@ export interface BrowserState {
   drafting: boolean;
   /**
    * Bumped to ask for the bar at the top (the command bar, which is also the address bar), and what
-   * invoked it: `new-tab` brings the Browser view to the front, `address` opens it in place.
-   * All web submissions open a new tab regardless of the request.
+   * invoked it: `new-tab` brings the Browser view to the front and opens a tab, `address` edits the
+   * address of the page in front. Null once it closes, and when it opens as the command bar (Ctrl+K).
    */
   barSeq: number;
-  barRequest: "address" | "new-tab";
+  barRequest: "address" | "new-tab" | null;
   /** Bumped to bring the Browser page to the front (a link from Relay opened a tab). */
   showSeq: number;
 }
 
-let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barRequest: "address", showSeq: 0 };
+let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barRequest: null, showSeq: 0 };
 const listeners = new Set<() => void>();
 let started = false;
 let hydrated = false;
@@ -124,16 +124,25 @@ export function openTab(url: string) {
   });
 }
 
-/** The command bar always opens a new tab. Never navigate the existing document from here. */
-export function go(input: string) {
+/** Goes to what was typed in the bar: in `tab` when its address was being edited, otherwise in a new tab. */
+export function go(input: string, tab?: number) {
   if (!input.trim()) return;
   const url = toUrl(input);
   if (!url) return toast.error("Enter a valid web address or start a search with ? and a space.");
-  return void openTab(url);
+  if (tab === undefined || !state.tabs.some(t => t.id === tab)) return void openTab(url);
+  const request = selection;
+  void ordered(async () => {
+    await api.browser.navigate(tab, url);
+    await selectController(tab, true, request);
+  });
 }
 
-/** Ctrl+T or New Tab: the new tab page, with the bar open for an address. */
-export function newTab() {
+/**
+ * Ctrl+T or New Tab: the bar, open for an address. Over a web page (`browsing`, one is on screen) the page
+ * stays in front behind the bar, as in Zen; from anywhere else the new tab page shows.
+ */
+export function newTab(browsing = true) {
+  if (browsing && pageInFront(state)) return set({ barRequest: "new-tab", barSeq: state.barSeq + 1 });
   pendingRestore = null;
   selection++;
   set({ drafting: true, barRequest: "new-tab", barSeq: state.barSeq + 1 });
@@ -155,7 +164,7 @@ export async function pageStill(id: number): Promise<string | null> {
 /** Brings the Browser page to the front, from wherever Relay is. */
 export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
 
-/** Ctrl+L: opens the command bar without changing the current page. */
+/** Ctrl+L, or a click on the page's title: the bar with the page's address selected, to edit or replace. */
 export function focusAddress() {
   set({ barRequest: "address", barSeq: state.barSeq + 1 });
 }
@@ -163,7 +172,7 @@ export function focusAddress() {
 /** The bar closed: a new tab page left without an address goes back to the tab you were on. */
 export function barClosed(opened: boolean) {
   const back = !opened && state.drafting && state.activeId !== null && state.tabs.some((t) => t.id === state.activeId);
-  set({ barRequest: "address", ...(back && { drafting: false }) });
+  set({ barRequest: null, ...(back && { drafting: false }) });
   if (back) activate(state.activeId!, true);
 }
 

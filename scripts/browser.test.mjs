@@ -83,7 +83,7 @@ test("web documents use their own origin and invalid schemes stay local", () => 
   assert.equal(toUrl("demo.local:9000/path"), "https://demo.local:9000/path");
 });
 
-test("command bar opens new tabs without navigating the active tab", async () => {
+test("command bar opens new tabs, or navigates the tab whose address is edited", async () => {
   // Exercise the real store with a fake native API. Keep the test independent of WebView2.
   const calls = [];
   let nextId = 0;
@@ -105,7 +105,7 @@ test("command bar opens new tabs without navigating the active tab", async () =>
     return nextResolve(specifier, context);
   } });
   try {
-    const { openTab, go, focusAddress, browserState, layoutPage } = await import(storeUrl);
+    const { openTab, go, newTab, barClosed, focusAddress, pageInFront, browserState, layoutPage } = await import(storeUrl);
     await openTab("https://example.org/");
     focusAddress();
     go("example.com");
@@ -117,6 +117,26 @@ test("command bar opens new tabs without navigating the active tab", async () =>
     ]);
     assert.equal(browserState().activeId, 3);
     assert.equal(calls.filter(([action]) => action === "navigate").length, 0);
+
+    // Editing a page's address goes there in its own tab.
+    focusAddress();
+    assert.equal(browserState().barRequest, "address");
+    go("example.net", 3);
+    await layoutPage(null);
+    assert.deepEqual(calls.filter(([action]) => action === "navigate"), [["navigate", 3, "https://example.net/"]]);
+    assert.equal(browserState().tabs.length, 3);
+    barClosed(true);
+    assert.equal(browserState().barRequest, null);
+
+    // New Tab over a page keeps it in front; from a Relay page the new tab page shows until the bar closes.
+    newTab(true);
+    assert.equal(pageInFront(browserState())?.id, 3);
+    barClosed(false);
+    newTab(false);
+    assert.equal(pageInFront(browserState()), undefined);
+    barClosed(false);
+    assert.equal(pageInFront(browserState())?.id, 3);
+    await layoutPage(null);
   } finally {
     hooks.deregister();
     delete globalThis.__relayTestBrowserApi;

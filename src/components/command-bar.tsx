@@ -59,7 +59,7 @@ import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
 import { pageLabel, toUrl } from "@/browser/address";
 import { useTitleOnly } from "@/browser/bar";
-import { barClosed, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront, zoomPage } from "@/browser/store";
+import { barClosed, browserState, focusAddress, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront, zoomPage } from "@/browser/store";
 import { toggleLibrary } from "@/library/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
@@ -322,6 +322,8 @@ export function CommandBar(p: Props) {
   /** A web row was chosen: closing doesn't keep the text or go back from the new tab page. */
   const wentWeb = useRef(false);
   const wasOpen = useRef(false);
+  /** The tab whose address is being edited (it goes where Enter says), and that address. Set as the bar opens. */
+  const editing = useRef<{ tab: number; url: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
   const t = useTasks();
@@ -352,15 +354,18 @@ export function CommandBar(p: Props) {
       if (wasOpen.current) {
         wasOpen.current = false;
         // Typed for the web and not used: kept a few seconds, in case the bar opens again.
-        if (p.browsing && mode === "search" && !wentWeb.current) keepTyped(query);
+        if (p.browsing && mode === "search" && !wentWeb.current && query !== editing.current?.url) keepTyped(query);
         barClosed(wentWeb.current);
       }
       return;
     }
     wasOpen.current = true;
     wentWeb.current = false;
-    // Browser searches begin fresh (or restore a recently cancelled query), never with the current URL.
-    const start = p.browsing ? keptTyped() : p.search;
+    // Opened from a page's title or Ctrl+L, the bar starts with the page's address, selected below. A new tab
+    // starts fresh (or with a recently cancelled query).
+    editing.current = page && !page.failed && browserState().barRequest === "address"
+      ? { tab: page.id, url: /^https?:/.test(page.url) ? page.url : "" } : null;
+    const start = editing.current ? editing.current.url : p.browsing ? keptTyped() : p.search;
     setQuery(mode === "search" ? start : "");
     setFill(null);
     setVisited([]);
@@ -751,12 +756,12 @@ export function CommandBar(p: Props) {
   const placeholder = p.browsing ? "Search or enter address…" : "Search mail, chats or type a command…";
 
   /**
-   * The web row always opens a new tab. Browser views put it first; other views put it after mail search.
+   * The web row opens a new tab, or goes there in the tab whose address is being edited. Browser views put it first; other views put it after mail search.
    */
   const openWeb = (input: string) => {
     wentWeb.current = true;
     keepTyped("");
-    go(input);
+    go(input, editing.current?.tab);
     if (!p.browsing) p.onNavigate({ kind: "browser" });
   };
   const webUrl = q && !commandsOnly ? toUrl(q) : "";
@@ -829,7 +834,7 @@ export function CommandBar(p: Props) {
       <div data-address-bar="" className="group/bar relative w-full">
         <button
           type="button"
-          onClick={() => p.onOpenChange(true)}
+          onClick={() => (page ? focusAddress() : p.onOpenChange(true))}
           data-strip-pill=""
           className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none focus-visible:border-field-focus"
         >
