@@ -15,9 +15,10 @@ import { activateRestored, command, coverPage, decide, layoutPage, pageStill, us
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
  * Relay's HTML, so while one of them is open the page goes beneath Relay, with a picture of it in its place
  * for them to dim and blur (tooltips don't count: they're small and brief). A page's own right-click menu isn't one of these: it shows in a window of its own
- * above the live page (browser-menu.tsx, menu_layer.rs).
+ * above the live page (browser-menu.tsx, menu_layer.rs). A tab dragged in the sidebar is one: its card can be carried
+ * out over the page (tab-drag.tsx).
  */
-const OVERLAY = "[role=dialog], [role=alertdialog], [data-radix-popper-content-wrapper]:not(:has([data-slot=tooltip-content]))";
+const OVERLAY = "[role=dialog], [role=alertdialog], [data-tab-ghost], [data-radix-popper-content-wrapper]:not(:has([data-slot=tooltip-content]))";
 
 /** On <html> while an overlay just opened waits for the page's picture (styles.css holds its entrance). */
 const HELD = "data-page-held";

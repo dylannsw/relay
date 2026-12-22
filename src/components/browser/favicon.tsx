@@ -32,6 +32,6 @@ export function BrowserFavicon({ page }: { page?: Pick<BrowserTabInfo, "favicon"
   const dpr = useSyncExternalStore(subscribeDensity, density, () => 1);
   const sources = faviconSources(page, dpr);
   return sources
-    ? <img {...sources} alt="" className="size-4 shrink-0 rounded-[2px] object-contain" />
+    ? <img {...sources} alt="" draggable={false} className="size-4 shrink-0 rounded-[2px] object-contain" />
     : <IconWorld className="size-4 shrink-0" />;
 }

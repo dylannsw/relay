@@ -164,7 +164,7 @@ test("restore, tab menu rows and final close go through the real store", async (
   } });
   try {
     const store = await import(storeUrl + "?restore");
-    const { browserState, layoutPage, activateRestored, tabMenuRows, runTabMenu, closeTab, openTab } = store;
+    const { browserState, layoutPage, activateRestored, tabMenuRows, runTabMenu, closeTab, moveTab, openTab } = store;
     // A link opened while Relay starts: the restore is queued first, and the newer choice wins.
     await openTab("https://c.example/");
     await layoutPage(null);
@@ -199,6 +199,19 @@ test("restore, tab menu rows and final close go through the real store", async (
     assert.equal(dup[1].url, "https://a.example/");
     assert.equal(browserState().activeId, dup[1].id);
     assert.equal(JSON.parse(storage.get("relay.browser.session.v1")).activeIndex, 1);
+
+    // A dragged tab goes before another or last; the saved order and the tab in front follow it.
+    const ids = () => browserState().tabs.map(t => t.id);
+    const [t1, t2, t3, t4, t5] = ids();
+    moveTab(t2, t5);
+    assert.deepEqual(ids(), [t1, t3, t4, t2, t5]);
+    assert.equal(browserState().activeId, t2);
+    assert.equal(JSON.parse(storage.get("relay.browser.session.v1")).activeIndex, 3);
+    moveTab(t1, null);
+    assert.deepEqual(ids(), [t3, t4, t2, t5, t1]);
+    const settled = browserState().tabs;
+    for (const [id, before] of [[t4, t4], [t4, t2], [t1, null], [999, t3], [t4, 999]]) moveTab(id, before);
+    assert.equal(browserState().tabs, settled); // nowhere new to go: nothing redrawn
 
     // Closing every tab forgets the session.
     for (const t of [...browserState().tabs]) closeTab(t.id);

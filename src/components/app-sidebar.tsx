@@ -64,9 +64,10 @@ import { unreadChats, useTelegram } from "@/telegram/store";
 import { startAgent, useAgent, waitingSessions } from "@/agent/store";
 import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { AnimatePresence, LayoutGroup, motion, useIsPresent } from "motion/react";
-import { glide } from "@/lib/motion";
-import { activate as activateTab, closeTab, newTab, openTabMenu, runTabMenu, tabMenuRows, useBrowser } from "@/browser/store";
+import { AnimatePresence, LayoutGroup, motion, useIsPresent, useReducedMotion } from "motion/react";
+import { glide, tabClose, tabSlide } from "@/lib/motion";
+import { activate as activateTab, closeTab, newTab, openTabMenu, reorderTabs, runTabMenu, tabMenuRows, useBrowser } from "@/browser/store";
+import { TabDragCard, useTabDrag } from "@/components/browser/tab-drag";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { isTauri, type BrowserTabInfo } from "@/api";
 import { TabHoverCards, tabTitle } from "@/components/browser/tab-hover-card";
@@ -578,6 +579,15 @@ function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
  */
 const MotionTabRow = motion.create(SidebarMenuItem);
 
+/**
+ * A closed tab fades while the rows below rise into its place, in one move as in Zen (animateItemClose in
+ * its ZenVerticalTabsManager). The margin takes back the row (h-9) and the list's gap
+ * (gap-1), so nothing is left to shift when the row goes. With reduced motion it only fades.
+ */
+const TAB_EXIT = { opacity: 0, scale: 0.95, marginBottom: "-2.5rem", transition: tabClose };
+const TAB_EXIT_REDUCED = { opacity: 0, transition: tabClose };
+const TAB_TRANSITION = { duration: 0.18, ease: [0.22, 1, 0.36, 1] as const, layout: tabSlide };
+
 /** Set while Relay draws a tab's menu itself, because the menu layer couldn't (see onTabMenu). */
 let drawTabMenu = false;
 
@@ -597,12 +607,10 @@ function onTabMenu(e: React.MouseEvent<HTMLElement>, id: number) {
   });
 }
 
-function BrowserTabRow({ tab: t, active, onOpen, onMenu }: { tab: BrowserTabInfo; active: boolean; onOpen: () => void; onMenu: (open: boolean) => void }) {
-  const present = useIsPresent();
+/** What a tab's row holds, and the card it lifts off as while it's dragged. */
+function TabRowContents({ tab: t, active, onOpen }: { tab: BrowserTabInfo; active: boolean; onOpen?: () => void }) {
   return (
-    <ContextMenu onOpenChange={onMenu}><ContextMenuTrigger asChild onContextMenu={(e) => onTabMenu(e, t.id)}><MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
-      layout="position" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }}
-      exit={{ opacity: 0, scale: 0.85 }} transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}>
+    <>
       <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} aria-label={tabTitle(t)}
         onClick={onOpen} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } }}
         className={cn("browser-tab-button text-meta", t.unloaded && "browser-tab-unloaded")}>
@@ -612,6 +620,19 @@ function BrowserTabRow({ tab: t, active, onOpen, onMenu }: { tab: BrowserTabInfo
       <SidebarMenuAction aria-label={`Close ${tabTitle(t)}`} className="browser-tab-close rounded-sm" onClick={() => closeTab(t.id)}>
         <IconX />
       </SidebarMenuAction>
+    </>
+  );
+}
+
+/** `held`: it's being dragged as a card, so its row is an empty gap. */
+function BrowserTabRow({ tab: t, active, held, onOpen, onMenu }: { tab: BrowserTabInfo; active: boolean; held: boolean; onOpen: () => void; onMenu: (open: boolean) => void }) {
+  const present = useIsPresent();
+  const reduce = useReducedMotion();
+  return (
+    <ContextMenu onOpenChange={onMenu}><ContextMenuTrigger asChild onContextMenu={(e) => onTabMenu(e, t.id)}><MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
+      layout="position" initial={{ opacity: 0, scale: 0.85, marginBottom: "0rem" }} animate={{ opacity: 1, scale: 1, marginBottom: "0rem" }}
+      exit={reduce ? TAB_EXIT_REDUCED : TAB_EXIT} transition={TAB_TRANSITION} data-tab-held={held || undefined}>
+      <TabRowContents tab={t} active={active} onOpen={onOpen} />
     </MotionTabRow></ContextMenuTrigger>
     <ContextMenuContent>
       {tabMenuRows(t.id).map((r, i) => r.separator ? <ContextMenuSeparator key={`s${i}`} />
@@ -625,7 +646,12 @@ function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
   const browsing = view.kind === "browser";
   const [host, setHost] = useState<HTMLUListElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const { drag, card, onPointerDown } = useTabDrag(list);
+  const front = browsing && !drafting ? activeId : null;
+  const held = drag && tabs.find((t) => t.id === drag.id);
   return (
+    <div ref={list} className="relative" onPointerDown={onPointerDown}>
     <SidebarMenu ref={setHost}>
       <SidebarMenuItem>
         <SidebarMenuButton isActive={browsing && drafting} {...stop({ kind: "browser" })}
@@ -635,11 +661,13 @@ function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
         </SidebarMenuButton>
       </SidebarMenuItem>
       <AnimatePresence initial={false}>
-        {tabs.map(t => <BrowserTabRow key={t.id} tab={t} onMenu={setMenuOpen} active={browsing && !drafting && t.id === activeId}
+        {(drag ? reorderTabs(tabs, drag.id, drag.before) : tabs).map(t => <BrowserTabRow key={t.id} tab={t} onMenu={setMenuOpen} active={t.id === front} held={drag?.id === t.id}
           onOpen={() => { activateTab(t.id, true); onView({ kind: "browser" }); }} />)}
       </AnimatePresence>
-      <TabHoverCards host={host} enabled={view.kind !== "code" && !menuOpen} activeId={browsing && !drafting ? activeId : null} />
+      <TabHoverCards host={host} enabled={view.kind !== "code" && !menuOpen && !drag} activeId={front} />
     </SidebarMenu>
+    {held && <TabDragCard drag={drag} card={card}><TabRowContents tab={held} active={held.id === front} /></TabDragCard>}
+    </div>
   );
 }
 

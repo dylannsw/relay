@@ -204,6 +204,23 @@ export function closeTab(id: number) {
   if (next) activate(next.id);
 }
 
+/** `tabs` with one put before another, or last with null; the same array if that changes nothing. */
+export function reorderTabs(tabs: BrowserTabInfo[], id: number, before: number | null): BrowserTabInfo[] {
+  const tab = tabs.find((t) => t.id === id);
+  if (!tab || id === before) return tabs;
+  const next = tabs.filter((t) => t !== tab);
+  const at = before === null ? next.length : next.findIndex((t) => t.id === before);
+  if (at < 0) return tabs;
+  next.splice(at, 0, tab);
+  return next.some((t, i) => t !== tabs[i]) ? next : tabs;
+}
+
+/** Moves a tab in the sidebar (see reorderTabs). The order is saved with the session. */
+export function moveTab(id: number, before: number | null) {
+  const tabs = reorderTabs(state.tabs, id, before);
+  if (tabs !== state.tabs) set({ tabs });
+}
+
 export function command(action: "back" | "forward" | "reload" | "stop") {
   if (state.activeId !== null && !state.drafting) {
     const id = state.activeId;

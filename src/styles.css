@@ -2078,39 +2078,51 @@ html.menu-layer #root {
 
 /* Browser tabs respond individually; Relay's other sidebar rows still share their sliding pill.
    Like Zen, tabs grow subtly on hover using scale independently of Motion's layout transform. */
-[data-browser-tab] {
+[data-browser-tab], [data-tab-ghost] {
   --tab-hover-scale: 1.03;
   --tab-close-inset: 4px;
   --tab-close-size: 28px;
   --tab-selected-fill: color-mix(in srgb, var(--sidebar-accent) 94%, white);
-  transition: scale 100ms ease-out;
 }
+[data-browser-tab] { transition: scale 100ms ease-out; }
 @media (hover: hover) {
   [data-browser-tab]:hover:not([data-tab-exiting]) { scale: var(--tab-hover-scale); z-index: 2; }
-  [data-browser-tab]:has(.browser-tab-button:active):not([data-tab-exiting]) { scale: 0.98; }
+  :root:not([data-dragging-card]) [data-browser-tab]:has(.browser-tab-button:active):not([data-tab-exiting]) { scale: 0.98; }
 }
 [data-browser-tab][data-tab-exiting] { pointer-events: none; }
-[data-browser-tab] .browser-tab-button {
+/* A tab lifted off the sidebar to be moved (tab-drag.tsx): a solid card with the row's hovered look and the
+   shadow of the user's Zen theme, which goes as it's put down. Its own row is the empty gap meanwhile. */
+[data-tab-held] { opacity: 0 !important; }
+[data-tab-ghost] {
+  transition: box-shadow 200ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+[data-tab-ghost="held"] {
+  box-shadow: 0 14px 30px -6px rgb(0 0 0 / 55%), 0 3px 8px rgb(0 0 0 / 30%);
+  @starting-style { box-shadow: 0 14px 30px -6px transparent, 0 3px 8px transparent; }
+}
+:is([data-browser-tab], [data-tab-ghost]) .browser-tab-button {
   padding-right: 8px;
   transition: padding-right 150ms var(--ease-out-soft), color 150ms var(--ease-out-soft), background-color 150ms var(--ease-out-soft);
 }
-[data-browser-tab] .browser-tab-button > svg { width: 16px; height: 16px; }
+:is([data-browser-tab], [data-tab-ghost]) .browser-tab-button > svg { width: 16px; height: 16px; }
 .hover-pill-host [data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-button,
-[data-browser-tab] .browser-tab-button[data-active="true"] {
+[data-tab-ghost]:not([data-fades]) .browser-tab-button,
+:is([data-browser-tab], [data-tab-ghost]) .browser-tab-button[data-active="true"] {
   background-color: var(--sidebar-accent);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sidebar-foreground) 10%, transparent);
   color: var(--sidebar-accent-foreground);
 }
 /* Selection stays distinct from hover, including while the selected tab is hovered. */
-.hover-pill-host [data-browser-tab] .browser-tab-button[data-active="true"] {
+.hover-pill-host [data-browser-tab] .browser-tab-button[data-active="true"],
+[data-tab-ghost] .browser-tab-button.browser-tab-button[data-active="true"] {
   background-color: var(--tab-selected-fill);
 }
-[data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
+:is([data-browser-tab]:is(:hover, :has(:focus-visible)), [data-tab-ghost]:not([data-fades])) .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
 /* Unloaded: a grey, faded icon and a dimmer label, clearly apart from loaded tabs. */
 .browser-tab-unloaded > :is(img, svg, span) { transition: opacity 200ms var(--ease-out-soft), filter 200ms var(--ease-out-soft); }
 .browser-tab-unloaded > :is(img, svg) { opacity: .25; filter: grayscale(1); }
 .browser-tab-unloaded > span { opacity: .32; }
-[data-browser-tab] .browser-tab-close {
+:is([data-browser-tab], [data-tab-ghost]) .browser-tab-close {
   opacity: 0;
   pointer-events: none;
   width: var(--tab-close-size);
@@ -2122,12 +2134,13 @@ html.menu-layer #root {
   transition: opacity 250ms var(--ease-out-soft), background-color 150ms var(--ease-out-soft);
 }
 [data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-close { opacity: .4; pointer-events: auto; }
-[data-browser-tab] .browser-tab-close > svg { width: 16px; height: 16px; transition: scale 100ms var(--ease-out-soft); }
+[data-tab-ghost]:not([data-fades]) .browser-tab-close { opacity: .4; }
+:is([data-browser-tab], [data-tab-ghost]) .browser-tab-close > svg { width: 16px; height: 16px; transition: scale 100ms var(--ease-out-soft); }
 [data-browser-tab] .browser-tab-close:is(:hover, :focus-visible) { opacity: 1; background-color: color-mix(in srgb, var(--sidebar-foreground) 10%, transparent); }
 [data-browser-tab] .browser-tab-close:is(:hover, :focus-visible) > svg { scale: 1.12; }
 @media (prefers-reduced-motion: reduce) {
-  [data-browser-tab] { --tab-hover-scale: 1; transition: none; }
-  [data-browser-tab]:has(.browser-tab-button:active):not([data-tab-exiting]) { scale: none; }
+  [data-browser-tab], [data-tab-ghost] { --tab-hover-scale: 1; transition: none; }
+  :root:not([data-dragging-card]) [data-browser-tab]:has(.browser-tab-button:active):not([data-tab-exiting]) { scale: none; }
   [data-browser-tab] .browser-tab-close > svg { scale: 1; transition: none; }
 }
 @media (hover: none) {
