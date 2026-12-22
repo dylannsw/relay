@@ -268,6 +268,7 @@ export function ContextBar({
     if (!g) return;
     const x0 = Math.floor((width - cols * PITCH) / 2);
     let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let lastTwinkle = 0;
 
     const draw = (now: number) => {
@@ -399,11 +400,16 @@ export function ContextBar({
         const target = hover == null ? 1 : hover === s.part.id ? 2 : 0;
         return Math.abs((emphasis.current.get(s.part.id) ?? target) - target) < 0.01;
       });
-      // Still: drawn once more only when something changes (reduced motion, nothing moving).
-      if (!reduce || t < 1 || !settled) frame = requestAnimationFrame(draw);
+      // Every frame while it fills or a block's emphasis eases; otherwise not until the next twinkle, or
+      // at all with reduced motion. Anything else that changes starts this effect again.
+      if (t < 1 || !settled) frame = requestAnimationFrame(draw);
+      else if (!reduce) timer = setTimeout(() => (frame = requestAnimationFrame(draw)), lastTwinkle + TWINKLE_MS - now);
     };
     frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+    };
   }, [width, cols, dots, hover, segs, reduce]);
 
   /** The block under the pointer. */
