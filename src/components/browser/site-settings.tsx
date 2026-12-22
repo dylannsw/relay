@@ -124,9 +124,9 @@ export function SiteSettings() {
   const slideIn = cn(slide && "animate-in fade-in duration-300 ease-(--ease-out-soft) motion-reduce:animate-none", slide === "in" && "slide-in-from-right-6", slide === "back" && "slide-in-from-left-6");
 
   return (
-    // Spans from the window's left edge to the card's right edge, so the card hangs from its right at whatever
-    // width it takes, and never closer than 8px to the window's left.
-    <div className="pointer-events-none fixed left-0 z-50 flex justify-end pl-2" style={{ top: open.y, width: open.right }}>
+    // Hangs from the card's right edge at whatever width the card takes, never closer than 8px to the window's left.
+    // It must fit the card exactly: this is the box the layer cuts the frost to (`restOf` in browser/layer.ts).
+    <div className="pointer-events-none fixed z-50" style={{ top: open.y, right: `calc(100% - ${open.right}px)`, maxWidth: open.right - 8 }}>
     <div
       ref={card} role="group" aria-label="Site information" data-site-popover="" data-layer="modal" data-layer-motion=""
       style={{ minWidth: CARD_WIDTH }}
