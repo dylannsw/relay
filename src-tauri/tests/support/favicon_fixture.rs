@@ -94,6 +94,8 @@ fn serve(mut stream: TcpStream, high: &[u8], low: &[u8], hits: &AtomicUsize) {
         "/vector.svg" => ("image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'><rect x='1' y='3' width='14' height='10' rx='2' fill='red'/><path d='M6 5L11 8L6 11Z' fill='white'/></svg>"),
         "/vector" => ("text/html", b"<head><link rel='icon' href='/vector.svg' type='image/svg+xml'></head><body>vector icon</body>"),
         "/low" => ("text/html", b"<head><link rel='icon' sizes='16x16' href='/low.png'></head><body>small icon</body>"),
+        // Never still, as a video is (and with no favicon to fetch).
+        "/moving" => ("text/html", b"<head><link rel='icon' href='data:,'></head><body><canvas width='700' height='500'></canvas><script>const g = document.querySelector('canvas').getContext('2d'); (function draw(t) { g.fillStyle = 'hsl(' + t / 5 + ' 80% 50%)'; g.fillRect(0, 0, 700, 500); requestAnimationFrame(draw); })(0)</script></body>"),
         "/fallback" => ("text/html", b"<head><link rel='icon' sizes='64x64' href='/unknown.png'></head><body>unbounded icon response</body>"),
         _ => ("text/html", b"<head><link rel='icon' sizes='64x64' href='/icon.png' type='image/png'></head><body>favicon fixture</body>"),
     };

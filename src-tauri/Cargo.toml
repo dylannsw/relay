@@ -61,6 +61,14 @@ opt-level = "s"
 strip = true
 panic = "abort"
 
+# Fast rather than small: the browser strip decodes a picture of the page as it scrolls (browser.rs common_color).
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+
 # Dev builds: keep only file/line info for our own code and no debug info for
 # dependencies. This shrinks src-tauri/target a lot; release builds are unaffected.
 [profile.dev]

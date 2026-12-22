@@ -59,7 +59,7 @@ import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
 import { pageLabel, toUrl } from "@/browser/address";
 import { useTitleOnly } from "@/browser/bar";
-import { barClosed, browserState, focusAddress, go, keepTyped, keptTyped, useBrowserSelect, usePageInFront, zoomPage } from "@/browser/store";
+import { barClosed, browserState, focusAddress, go, keepTyped, keptTyped, pageInFront, useBrowserSelect, usePageInFront, zoomPage } from "@/browser/store";
 import { toggleLibrary } from "@/library/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
@@ -185,8 +185,9 @@ function scrollFades(list: HTMLDivElement | null) {
     list.style.setProperty("--cb-top-fade", `${Math.min(list.scrollTop, 20)}px`);
     list.style.setProperty("--cb-bottom-fade", `${Math.min(Math.max(0, below), 32)}px`);
   };
-  update();
   list.addEventListener("scroll", update, { passive: true });
+  // (This also sets them the first time, once the bar is laid out and before it's painted. Measuring here
+  // instead would style the whole window an extra time as the bar opens.)
   const ro = new ResizeObserver(update);
   ro.observe(list);
   if (list.firstElementChild) ro.observe(list.firstElementChild);
@@ -296,9 +297,8 @@ function OptionRow({ row, label, icon, rowRef, onStep, held, value, valueColor }
  * The command bar: a frosted panel over the dimmed window, styled and animated like the Zen
  * theme's floating URL bar (styles.css .cmdbar). Search mail,
  * open unread mail from the cards, run actions or jump anywhere. ">" shows commands only.
- * The title-bar field below is just its trigger.
  */
-export function CommandBar(p: Props) {
+function CommandPanel(p: Props & { onRemoved: () => void }) {
   const { resolvedTheme, setTheme } = useTheme();
   const { toggleSidebar } = useSidebar();
   const [query, setQuery] = useState("");
@@ -319,8 +319,6 @@ export function CommandBar(p: Props) {
   const fillSeq = useRef(0);
   /** Text is being put in (typed or pasted), not taken out: only then does the field complete. */
   const inserting = useRef(false);
-  /** The web page in front, when the Browser page is showing one. */
-  const page = usePageInFront(p.browsing);
   /** A web row was chosen: closing doesn't keep the text or go back from the new tab page. */
   const wentWeb = useRef(false);
   const wasOpen = useRef(false);
@@ -365,6 +363,7 @@ export function CommandBar(p: Props) {
     wentWeb.current = false;
     // Opened from a page's title or Ctrl+L, the bar starts with the page's address, selected below. A new tab
     // starts fresh (or with a recently cancelled query).
+    const page = p.browsing ? pageInFront(browserState()) : undefined;
     editing.current = page && !page.failed && browserState().barRequest === "address"
       ? { tab: page.id, url: /^https?:/.test(page.url) ? page.url : "" } : null;
     const start = editing.current ? editing.current.url : p.browsing ? keptTyped() : p.search;
@@ -806,111 +805,7 @@ export function CommandBar(p: Props) {
     </CommandGroup>
   );
 
-  // The site settings card (browser/site-settings.tsx) is open: its icon stays shown. The card closes by
-  // itself when this window is pressed (the layer loses focus first), so a press on the icon while it's open
-  // is told by when the press began and when the card closed: that press only closes it.
-  const [siteSettingsOpen, setSiteSettingsOpen] = useState(false);
-  const siteSettingsClosed = useRef(0);
-  const siteSettingsPress = useRef({ at: 0, wasOpen: false });
-  const siteSettingsOpenRef = useRef(false);
-  siteSettingsOpenRef.current = siteSettingsOpen;
-  useEffect(() => {
-    if (!isTauri) return;
-    const closed = api.browser.layer.onClosed((surface) => {
-      if (surface !== "site-settings") return;
-      siteSettingsClosed.current = Date.now();
-      setSiteSettingsOpen(false);
-    });
-    return () => void closed.then(fn => fn());
-  }, []);
-  // A different page in front has its own settings: the card is gone with the layer's focus, and the icon rests.
-  const pageId = page?.id;
-  useEffect(() => setSiteSettingsOpen(false), [pageId]);
-  const switching = useBrowserSelect(s => s.switching);
-  const titleOnly = useTitleOnly();
-  const docked = page && (switching ? pageLabel("", "") : pageLabel(page.url, page.title));
-
   return (
-    <>
-      {/* The trigger, centred in the window strip: the page in front ("site / title", as Zen docks it),
-          or the applied search when there is one. */}
-      <div data-address-bar="" className="group/bar relative w-full">
-        <button
-          type="button"
-          onClick={() => (page ? focusAddress() : p.onOpenChange(true))}
-          data-strip-pill=""
-          className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none focus-visible:border-field-focus"
-        >
-          {docked ? (
-            <span className="flex min-w-0 flex-1 items-center justify-center gap-1 px-12 text-xs font-semibold">
-              {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
-              {titleOnly && docked.title ? (
-                <bdi className="min-w-0 truncate text-foreground">{docked.title}</bdi>
-              ) : (
-                <>
-                  <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-semibold text-foreground">
-                    <bdi dir="ltr">{docked.host}</bdi>
-                  </bdi>
-                  {docked.title && <bdi className="min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
-                </>
-              )}
-            </span>
-          ) : !p.search && !p.browsing ? (
-            // A Relay page: the bar reads like a docked web page, with the page's name where a site's would be.
-            <span className="flex min-w-0 flex-1 items-center justify-center px-12 text-xs font-semibold">
-              <span className="min-w-0 truncate text-foreground">{p.pageName}</span>
-            </span>
-          ) : (
-            <>
-              <IconSearch className="size-4 shrink-0" />
-              <span className="flex-1 truncate text-left">
-                {p.search ? <span className="text-foreground">{p.search}</span> : p.browsing ? "Search or enter address…" : "Search…"}
-              </span>
-              {!p.search && <ShortcutKbd id="commandBar" />}
-            </>
-          )}
-        </button>
-        {docked && !switching && page && <LoadingGlow loading={page.loading} />}
-        {docked && !switching && page && (
-          // Where the search shows its shortcut, on hover: the page's zoom (off 100% only; a click resets it)
-          // and the site's settings, its permissions.
-          <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2 items-center gap-1">
-            {page.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
-              <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset")}
-                className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
-                {Math.round(page.zoom * 100)}%
-              </button>
-            )}
-            {page.url.startsWith("https://") && (
-              <Button type="button" variant="ghost" size="icon-2xs" aria-label="Site settings" title="Site settings" data-strip-chip=""
-                aria-expanded={siteSettingsOpen}
-                onPointerDown={() => { siteSettingsPress.current = { at: Date.now(), wasOpen: siteSettingsOpenRef.current }; }}
-                onClick={(e) => {
-                  const press = siteSettingsPress.current;
-                  if (press.wasOpen || siteSettingsClosed.current >= press.at - 150) return;
-                  // The card hangs below the title bar, as far under it as the address bar sits above its bottom edge,
-                  // and ends where the address bar does.
-                  const at = cardAnchor(e.currentTarget);
-                  if (!at) return;
-                  void api.browser.showSiteSettings({ tab: page.id, ...at })
-                    .then(shown => setSiteSettingsOpen(shown)).catch(() => {});
-                }}
-                className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", siteSettingsOpen ? "bg-black/7 text-foreground opacity-100 dark:bg-white/10" : "opacity-0 group-hover/bar:opacity-100")}>
-                <IconAdjustmentsHorizontal />
-              </Button>
-            )}
-          </span>
-        )}
-        {p.search && (
-          // (The wrapper holds the position, so the button's own press nudge doesn't fight the centring.)
-          <span className="absolute top-1/2 right-1.5 flex -translate-y-1/2">
-            <Button type="button" variant="ghost" size="icon-2xs" aria-label="Clear search" onClick={() => p.onSearch("")} className="text-muted-foreground">
-              <IconX />
-            </Button>
-          </span>
-        )}
-      </div>
-
       <Dialog open={p.open} onOpenChange={p.onOpenChange}>
         <DialogContent
           ref={panel}
@@ -1128,8 +1023,138 @@ export function CommandBar(p: Props) {
             </div>
           </Command>
           )}
+          <OnRemoved run={p.onRemoved} />
         </DialogContent>
       </Dialog>
+  );
+}
+
+/** Calls `run` when it leaves the page: inside a dialog, that's once its closing animation is over. */
+function OnRemoved({ run }: { run: () => void }) {
+  useEffect(() => run, [run]);
+  return null;
+}
+
+/**
+ * The field in the window strip, and the command bar it opens. The bar itself (CommandPanel) is there only
+ * while it's open or closing, so tasks, chats and pages changing don't redraw a bar nobody sees.
+ */
+export function CommandBar(p: Props) {
+  /** The web page in front, when the Browser page is showing one. */
+  const page = usePageInFront(p.browsing);
+  const [mounted, setMounted] = useState(p.open);
+  if (p.open && !mounted) setMounted(true);
+  const open = useRef(p.open);
+  open.current = p.open;
+  // (Opened again before it was gone: it stays.)
+  const onRemoved = useCallback(() => { if (!open.current) setMounted(false); }, []);
+
+  // The site settings card (browser/site-settings.tsx) is open: its icon stays shown. The card closes by
+  // itself when this window is pressed (the layer loses focus first), so a press on the icon while it's open
+  // is told by when the press began and when the card closed: that press only closes it.
+  const [siteSettingsOpen, setSiteSettingsOpen] = useState(false);
+  const siteSettingsClosed = useRef(0);
+  const siteSettingsPress = useRef({ at: 0, wasOpen: false });
+  const siteSettingsOpenRef = useRef(false);
+  siteSettingsOpenRef.current = siteSettingsOpen;
+  useEffect(() => {
+    if (!isTauri) return;
+    const closed = api.browser.layer.onClosed((surface) => {
+      if (surface !== "site-settings") return;
+      siteSettingsClosed.current = Date.now();
+      setSiteSettingsOpen(false);
+    });
+    return () => void closed.then(fn => fn());
+  }, []);
+  // A different page in front has its own settings: the card is gone with the layer's focus, and the icon rests.
+  const pageId = page?.id;
+  useEffect(() => setSiteSettingsOpen(false), [pageId]);
+  const switching = useBrowserSelect(s => s.switching);
+  const titleOnly = useTitleOnly();
+  const docked = page && (switching ? pageLabel("", "") : pageLabel(page.url, page.title));
+
+  return (
+    <>
+      {/* The trigger, centred in the window strip: the page in front ("site / title", as Zen docks it),
+          or the applied search when there is one. */}
+      <div data-address-bar="" className="group/bar relative w-full">
+        <button
+          type="button"
+          onClick={() => (page ? focusAddress() : p.onOpenChange(true))}
+          data-strip-pill=""
+          className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none focus-visible:border-field-focus"
+        >
+          {docked ? (
+            <span className="flex min-w-0 flex-1 items-center justify-center gap-1 px-12 text-xs font-semibold">
+              {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
+              {titleOnly && docked.title ? (
+                <bdi className="min-w-0 truncate text-foreground">{docked.title}</bdi>
+              ) : (
+                <>
+                  <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-semibold text-foreground">
+                    <bdi dir="ltr">{docked.host}</bdi>
+                  </bdi>
+                  {docked.title && <bdi className="min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
+                </>
+              )}
+            </span>
+          ) : !p.search && !p.browsing ? (
+            // A Relay page: the bar reads like a docked web page, with the page's name where a site's would be.
+            <span className="flex min-w-0 flex-1 items-center justify-center px-12 text-xs font-semibold">
+              <span className="min-w-0 truncate text-foreground">{p.pageName}</span>
+            </span>
+          ) : (
+            <>
+              <IconSearch className="size-4 shrink-0" />
+              <span className="flex-1 truncate text-left">
+                {p.search ? <span className="text-foreground">{p.search}</span> : p.browsing ? "Search or enter address…" : "Search…"}
+              </span>
+              {!p.search && <ShortcutKbd id="commandBar" />}
+            </>
+          )}
+        </button>
+        {docked && !switching && page && <LoadingGlow loading={page.loading} />}
+        {docked && !switching && page && (
+          // Where the search shows its shortcut, on hover: the page's zoom (off 100% only; a click resets it)
+          // and the site's settings, its permissions.
+          <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2 items-center gap-1">
+            {page.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
+              <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset")}
+                className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
+                {Math.round(page.zoom * 100)}%
+              </button>
+            )}
+            {page.url.startsWith("https://") && (
+              <Button type="button" variant="ghost" size="icon-2xs" aria-label="Site settings" title="Site settings" data-strip-chip=""
+                aria-expanded={siteSettingsOpen}
+                onPointerDown={() => { siteSettingsPress.current = { at: Date.now(), wasOpen: siteSettingsOpenRef.current }; }}
+                onClick={(e) => {
+                  const press = siteSettingsPress.current;
+                  if (press.wasOpen || siteSettingsClosed.current >= press.at - 150) return;
+                  // The card hangs below the title bar, as far under it as the address bar sits above its bottom edge,
+                  // and ends where the address bar does.
+                  const at = cardAnchor(e.currentTarget);
+                  if (!at) return;
+                  void api.browser.showSiteSettings({ tab: page.id, ...at })
+                    .then(shown => setSiteSettingsOpen(shown)).catch(() => {});
+                }}
+                className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", siteSettingsOpen ? "bg-black/7 text-foreground opacity-100 dark:bg-white/10" : "opacity-0 group-hover/bar:opacity-100")}>
+                <IconAdjustmentsHorizontal />
+              </Button>
+            )}
+          </span>
+        )}
+        {p.search && (
+          // (The wrapper holds the position, so the button's own press nudge doesn't fight the centring.)
+          <span className="absolute top-1/2 right-1.5 flex -translate-y-1/2">
+            <Button type="button" variant="ghost" size="icon-2xs" aria-label="Clear search" onClick={() => p.onSearch("")} className="text-muted-foreground">
+              <IconX />
+            </Button>
+          </span>
+        )}
+      </div>
+
+      {mounted && <CommandPanel {...p} onRemoved={onRemoved} />}
     </>
   );
 }

@@ -7,7 +7,7 @@
 // today's date. Relay does that itself, so the overview counts it right away even when Obsidian
 // is closed; the Completed note is written first, so a failure can only duplicate, never lose.
 
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import { UNDO_DELETE_MS } from "@/lib/undo-delete";
@@ -73,6 +73,9 @@ function set(patch: Partial<TasksState>) {
   listeners.forEach((l) => l());
 }
 
+/** `next`, or `old` itself when they say the same, so nothing that shows it redraws. */
+const keepSame = <T,>(old: T, next: T): T => (JSON.stringify(old) === JSON.stringify(next) ? old : next);
+
 function parseSettings(raw: string | null): TickSettings {
   if (!raw) return DEFAULT_SETTINGS;
   try {
@@ -96,16 +99,18 @@ export function reloadTasks(): Promise<void> {
       reloadAgain = false;
       try {
         const [snap, cfg] = await Promise.all([api.tasksLoad(), api.getConfig()]);
-        set({
+        const next: TasksState = {
           status: snap.error ? "error" : "ready",
           error: snap.error,
-          config: cfg.tasks,
+          config: keepSame(state.config, cfg.tasks),
           displayName: cfg.displayName,
           vaultPath: snap.vaultPath,
-          settings: parseSettings(snap.settings),
-          todo: snap.todo,
-          completed: snap.completed,
-        });
+          settings: keepSame(state.settings, parseSettings(snap.settings)),
+          todo: keepSame(state.todo, snap.todo),
+          completed: keepSame(state.completed, snap.completed),
+        };
+        // Read on every return to the window, mostly to find nothing new.
+        if ((Object.keys(next) as (keyof TasksState)[]).some((key) => next[key] !== state[key])) set(next);
       } catch (e) {
         set({ status: "error", error: errorText(e) });
       }
@@ -154,30 +159,34 @@ export interface TasksView extends TasksState {
   stats: DashboardStats;
 }
 
-export function useTasks(): TasksView {
-  const s = useTasksState();
-  const today = useToday();
+/** The notes as last read into tasks and counts, shared by everything on screen that shows them. */
+let lastView: { state: TasksState; today: string; view: TasksView } | null = null;
+
+function tasksView(s: TasksState, today: string): TasksView {
+  // `today` counts too, so the counts move on at midnight.
+  if (lastView?.state === s && lastView.today === today) return lastView.view;
   const { todo, completed, settings } = s;
-  return useMemo(() => {
-    const content = todo?.content ?? "";
-    const def = settings.defaultSection;
-    const tasks = parseTasks(content, def);
-    const sections = getSections(content, def);
-    const seen = new Set<string>();
-    const addSections = [def, ...sections].filter((n) => {
-      const key = sectionKey(n);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    const counts = new Map<string, number>();
-    for (const t of tasks) counts.set(sectionKey(t.section), (counts.get(sectionKey(t.section)) ?? 0) + 1);
-    const completions = readCompletions(completed?.content ?? "", settings.dateFormat);
-    const stats = dashboardStats(content, def, completions, new Date(), HEATMAP_MAX_WEEKS);
-    return { ...s, tasks, sections, addSections, counts, stats };
-    // `today` is in the list so the counts move on at midnight.
-  }, [s, todo, completed, settings, today]);
+  const content = todo?.content ?? "";
+  const def = settings.defaultSection;
+  const tasks = parseTasks(content, def);
+  const sections = getSections(content, def);
+  const seen = new Set<string>();
+  const addSections = [def, ...sections].filter((n) => {
+    const key = sectionKey(n);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const counts = new Map<string, number>();
+  for (const t of tasks) counts.set(sectionKey(t.section), (counts.get(sectionKey(t.section)) ?? 0) + 1);
+  const completions = readCompletions(completed?.content ?? "", settings.dateFormat);
+  const stats = dashboardStats(content, def, completions, new Date(), HEATMAP_MAX_WEEKS);
+  const view = { ...s, tasks, sections, addSections, counts, stats };
+  lastView = { state: s, today, view };
+  return view;
 }
+
+export const useTasks = (): TasksView => tasksView(useTasksState(), useToday());
 
 // ----- editing -----
 

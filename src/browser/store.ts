@@ -36,7 +36,19 @@ let hydrated = false;
 let savedSnapshot: string | null = null;
 let pendingRestore: { id: number; request: number } | null = null;
 
+/**
+ * What you do with tabs is saved at once. Pages report their title, icon and loading state in bursts, and
+ * saving writes out every tab with its icon: a burst is saved once, shortly after it starts (or as Relay closes).
+ */
+const SAVE_AFTER = 400;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+const saveSoon = () => void (saveTimer ??= setTimeout(saveSession, SAVE_AFTER));
+// (Not there in the store's tests, which run without a page.)
+globalThis.addEventListener?.("beforeunload", () => { if (saveTimer) saveSession(); });
+
 function saveSession() {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
   if (!hydrated) return;
   const snapshot = encodeSession(state.tabs, state.tabs.findIndex(t => t.id === state.activeId));
   if (snapshot === savedSnapshot) return;
@@ -47,9 +59,10 @@ function saveSession() {
   } catch { /* Storage failure must not interrupt browsing. */ }
 }
 
-function set(patch: Partial<BrowserState>) {
+/** `reported`: a page's own news, which is saved a little later. */
+function set(patch: Partial<BrowserState>, reported = false) {
   state = { ...state, ...patch };
-  if (patch.tabs || "activeId" in patch) saveSession();
+  if (patch.tabs || "activeId" in patch) (reported ? saveSoon : saveSession)();
   listeners.forEach((l) => l());
 }
 
@@ -468,10 +481,10 @@ function start() {
     }
     // (WebView2 often reports the same state twice: nothing to redraw then.)
     if (sameTab(was, info)) return;
-    set({ tabs: state.tabs.map((t) => (t.id === info.id ? info : t)) });
+    set({ tabs: state.tabs.map((t) => (t.id === info.id ? info : t)) }, true);
   }),
   api.browser.onZoom((id, zoom) => {
-    if (state.tabs.some(t => t.id === id && t.zoom !== zoom)) set({ tabs: state.tabs.map(t => t.id === id ? { ...t, zoom } : t) });
+    if (state.tabs.some(t => t.id === id && t.zoom !== zoom)) set({ tabs: state.tabs.map(t => t.id === id ? { ...t, zoom } : t) }, true);
   }),
   api.browser.onUnloaded((id) => {
     waking.delete(id);
@@ -535,9 +548,6 @@ function subscribe(l: () => void) {
   listeners.add(l);
   return () => listeners.delete(l);
 }
-
-/** All of the browser's state: redraws on any change. */
-export const useBrowser = () => useSyncExternalStore(subscribe, () => state);
 
 /**
  * One part of the browser's state: redraws only when it changes. `select` returns a plain value or

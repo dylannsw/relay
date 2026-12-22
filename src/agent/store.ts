@@ -201,12 +201,37 @@ function dropDraft(id: string | null) {
   if (isDraft(s)) void deleteSession(s.id).catch(() => {});
 }
 
+/** Conversations kept in memory after you leave them, so going back shows them at once. */
+const KEPT_CONVERSATIONS = 8;
+/** Opened conversations, the latest last. */
+let opened: string[] = [];
+
+/**
+ * Lets go of the conversations opened longest ago; each loads again when it's next opened. One that's
+ * working or waiting for you stays, and so does one that hasn't started (nothing is saved to load).
+ */
+function forgetOldItems() {
+  const { selectedId, sessions, items } = state;
+  // Loaded without being picked in the sidebar (a new session): it counts as the oldest.
+  opened = [...Object.keys(items).filter((id) => !opened.includes(id)), ...opened].filter((id) => items[id] && id !== selectedId);
+  if (selectedId) opened.push(selectedId);
+  const idle = opened.filter((id) => {
+    const s = sessions.find((x) => x.id === id);
+    return id !== selectedId && !!s?.started && !s.running && !s.waiting && !loading.has(id);
+  });
+  const drop = new Set(idle.slice(0, Math.max(0, opened.length - KEPT_CONVERSATIONS)));
+  if (!drop.size) return;
+  opened = opened.filter((id) => !drop.has(id));
+  set({ items: Object.fromEntries(Object.entries(items).filter(([id]) => !drop.has(id))) });
+}
+
 export function selectSession(id: string | null) {
   const left = state.selectedId;
   if (left === id && !state.composing) return;
   const { [id ?? ""]: _, ...done } = state.done;
   set({ selectedId: id, composing: false, done });
   dropDraft(left);
+  forgetOldItems();
 }
 
 /**

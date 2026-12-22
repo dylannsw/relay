@@ -616,6 +616,17 @@
   animation: column-fade linear both;
   animation-timeline: scroll(self);
 }
+/* The command bar's list fades: for the list itself, not every row in it. */
+@property --cb-top-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --cb-bottom-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 /* A scrolling list that fades out at whichever edge has more beyond it, instead of being cut off
    (the model list). Like the columns above it follows the list's own scroll: each fade grows in
    over the first stretch of scrolling away from that end, and nothing shows when it doesn't scroll.
@@ -741,16 +752,27 @@
   width: 6px;
   height: 6px;
   border-radius: 9999px;
+  position: relative;
   background: var(--brand);
-  box-shadow: 0 0 6px 1px color-mix(in oklab, var(--brand) 55%, transparent);
+  box-shadow: 0 0 4px 0 color-mix(in oklab, var(--brand) 35%, transparent);
+}
+/* The halo at its brightest, faded in and out over the dim one. It breathes for as long as something waits,
+   so only its opacity moves: animating the shadow itself redraws it on every frame. */
+.waiting-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 8px 2px color-mix(in oklab, var(--brand) 60%, transparent);
   animation: waiting-glow 2.4s ease-in-out infinite;
 }
 @keyframes waiting-glow {
-  0%, 100% { box-shadow: 0 0 4px 0 color-mix(in oklab, var(--brand) 35%, transparent); }
-  50% { box-shadow: 0 0 8px 2px color-mix(in oklab, var(--brand) 60%, transparent); }
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .waiting-dot {
+  .waiting-dot::after {
+    opacity: 0.5;
     animation: none;
   }
 }

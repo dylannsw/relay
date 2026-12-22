@@ -29,6 +29,13 @@ function set(patch: Partial<State>) {
 
 let reload: Promise<void> | null = null;
 let reloadAgain = false;
+/** When the bookmarks were last read. */
+let loadedAt = 0;
+/**
+ * Coming back to the window reads them again at most this often. Changes on disk are reported as they
+ * happen (onBookmarksChanged); this only catches one that was missed, and it reads every note.
+ */
+const FOCUS_RELOAD_MS = 60_000;
 export function reloadBookmarks(): Promise<void> {
   if (reload) {
     reloadAgain = true;
@@ -39,10 +46,13 @@ export function reloadBookmarks(): Promise<void> {
       reloadAgain = false;
       try {
         const snapshot = await api.bookmarksLoad();
-        set({ snapshot, error: null });
+        // The same bookmarks as before: nothing to redraw.
+        const same = JSON.stringify(snapshot) === JSON.stringify(state.snapshot);
+        if (!same || state.error) set({ snapshot: same ? state.snapshot : snapshot, error: null });
       } catch (e) {
         set({ error: errorText(e) });
       }
+      loadedAt = Date.now();
     } while (reloadAgain);
   })().finally(() => { reload = null; });
   return reload;
@@ -61,7 +71,9 @@ function start() {
     },
   );
   void api.onBookmarksChanged(() => void reloadBookmarks()).then(() => void reloadBookmarks(), () => {});
-  window.addEventListener("focus", () => void reloadBookmarks());
+  window.addEventListener("focus", () => {
+    if (Date.now() - loadedAt >= FOCUS_RELOAD_MS) void reloadBookmarks();
+  });
 }
 
 function subscribe(listener: () => void) {

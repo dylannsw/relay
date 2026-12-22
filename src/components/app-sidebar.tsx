@@ -1,5 +1,5 @@
 import { SidebarBrand } from "@/components/title-bar";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 import {
   IconAlertCircle,
   IconArrowLeft,
@@ -25,6 +25,7 @@ import {
 } from "@tabler/icons-react";
 import { CalendarIcon, DraftIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
+import { useHandlers } from "@/lib/handlers";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -66,7 +67,7 @@ import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnimatePresence, LayoutGroup, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { glide, tabClose, tabSlide } from "@/lib/motion";
-import { activate as activateTab, closeTab, newTab, openTabMenu, reorderTabs, runTabMenu, tabMenuRows, useBrowser } from "@/browser/store";
+import { activate as activateTab, closeTab, newTab, openTabMenu, reorderTabs, runTabMenu, tabMenuRows, useBrowserSelect } from "@/browser/store";
 import { TabDragCard, useTabDrag } from "@/components/browser/tab-drag";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { isTauri, type BrowserTabInfo } from "@/api";
@@ -624,32 +625,44 @@ function TabRowContents({ tab: t, active, onOpen }: { tab: BrowserTabInfo; activ
   );
 }
 
-/** `held`: it's being dragged as a card, so its row is an empty gap. */
-function BrowserTabRow({ tab: t, active, held, onOpen, onMenu }: { tab: BrowserTabInfo; active: boolean; held: boolean; onOpen: () => void; onMenu: (open: boolean) => void }) {
+/** The rows of a tab's menu, drawn as it opens, so they're for the tab as it is then. */
+const TabMenuItems = ({ id }: { id: number }) =>
+  tabMenuRows(id).map((r, i) => r.separator ? <ContextMenuSeparator key={`s${i}`} />
+    : <ContextMenuItem key={r.id} disabled={!r.enabled} onSelect={() => runTabMenu(id, r.id)}>{r.label}</ContextMenuItem>);
+
+/**
+ * `held`: it's being dragged as a card, so its row is an empty gap. `order`: every tab in turn. The rows
+ * slide when it changes; a row redraws for that or for its own tab, not for what another page is doing.
+ */
+const BrowserTabRow = memo(function BrowserTabRow({ tab: t, active, held, order, onOpen, onMenu }: { tab: BrowserTabInfo; active: boolean; held: boolean; order: string; onOpen: (id: number) => void; onMenu: (open: boolean) => void }) {
   const present = useIsPresent();
   const reduce = useReducedMotion();
   return (
     <ContextMenu onOpenChange={onMenu}><ContextMenuTrigger asChild onContextMenu={(e) => onTabMenu(e, t.id)}><MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
-      layout="position" initial={{ opacity: 0, scale: 0.85, marginBottom: "0rem" }} animate={{ opacity: 1, scale: 1, marginBottom: "0rem" }}
+      layout="position" layoutDependency={order} initial={{ opacity: 0, scale: 0.85, marginBottom: "0rem" }} animate={{ opacity: 1, scale: 1, marginBottom: "0rem" }}
       exit={reduce ? TAB_EXIT_REDUCED : TAB_EXIT} transition={TAB_TRANSITION} data-tab-held={held || undefined}>
-      <TabRowContents tab={t} active={active} onOpen={onOpen} />
+      <TabRowContents tab={t} active={active} onOpen={() => onOpen(t.id)} />
     </MotionTabRow></ContextMenuTrigger>
     <ContextMenuContent>
-      {tabMenuRows(t.id).map((r, i) => r.separator ? <ContextMenuSeparator key={`s${i}`} />
-        : <ContextMenuItem key={r.id} disabled={!r.enabled} onSelect={() => runTabMenu(t.id, r.id)}>{r.label}</ContextMenuItem>)}
+      <TabMenuItems id={t.id} />
     </ContextMenuContent></ContextMenu>
   );
-}
+});
 
-function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
-  const { tabs, activeId, drafting } = useBrowser();
-  const browsing = view.kind === "browser";
+/** `browsing`: the Browser page is showing. `coding`: Code's sidebar is, with this one hidden. */
+const TabItems = memo(function TabItems({ browsing, coding, onView }: { browsing: boolean; coding: boolean; onView: (v: View) => void }) {
+  const tabs = useBrowserSelect((s) => s.tabs);
+  const activeId = useBrowserSelect((s) => s.activeId);
+  const drafting = useBrowserSelect((s) => s.drafting);
   const [host, setHost] = useState<HTMLUListElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const { drag, card, onPointerDown } = useTabDrag(list);
   const front = browsing && !drafting ? activeId : null;
   const held = drag && tabs.find((t) => t.id === drag.id);
+  const shown = drag ? reorderTabs(tabs, drag.id, drag.before) : tabs;
+  const order = shown.map((t) => t.id).join();
+  const { open } = useHandlers({ open: (id: number) => { activateTab(id, true); onView({ kind: "browser" }); } });
   return (
     <div ref={list} className="relative" onPointerDown={onPointerDown}>
     <SidebarMenu ref={setHost}>
@@ -660,16 +673,16 @@ function TabItems({ view, onView }: { view: View; onView: (v: View) => void }) {
           <span>New Tab</span>
         </SidebarMenuButton>
       </SidebarMenuItem>
-      <AnimatePresence initial={false}>
-        {(drag ? reorderTabs(tabs, drag.id, drag.before) : tabs).map(t => <BrowserTabRow key={t.id} tab={t} onMenu={setMenuOpen} active={t.id === front} held={drag?.id === t.id}
-          onOpen={() => { activateTab(t.id, true); onView({ kind: "browser" }); }} />)}
+      {/* (presenceAffectsLayout would redraw every row each time; `order` tells them when to move.) */}
+      <AnimatePresence initial={false} presenceAffectsLayout={false}>
+        {shown.map(t => <BrowserTabRow key={t.id} tab={t} order={order} onMenu={setMenuOpen} active={t.id === front} held={drag?.id === t.id} onOpen={open} />)}
       </AnimatePresence>
-      <TabHoverCards host={host} enabled={view.kind !== "code" && !menuOpen && !drag} activeId={front} />
+      <TabHoverCards host={host} enabled={!coding && !menuOpen && !drag} activeId={front} />
     </SidebarMenu>
     {held && <TabDragCard drag={drag} card={card}><TabRowContents tab={held} active={held.id === front} /></TabDragCard>}
     </div>
   );
-}
+});
 
 /**
  * Hub or Code, at the top of the sidebar: which the sidebar shows. Code shows your projects and sessions and
@@ -790,6 +803,10 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
   );
 }
 
+// These follow their own stores: going to another view doesn't redraw them.
+const CodeItems = memo(CodeSidebarItems);
+const Downloads = memo(DownloadCard);
+
 export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings, draftCounts, className }: Props) {
   const { open: library } = useLibrary();
   // The Library lives in the sidebar, so asking for it (its shortcut, the command bar, a download card) with the
@@ -822,7 +839,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
             unfolded. Shown again, it slides in from the side of its tab (Hub left, Code right) while
             fading in (the animation restarts when it stops being hidden). */}
         <div hidden={view.kind !== "code"} className="animate-in fade-in slide-in-from-right-6 duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
-          <CodeSidebarItems />
+          <CodeItems />
         </div>
         <div hidden={view.kind === "code"} className="animate-in fade-in slide-in-from-left-6 duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
         {/* Relay's own screens, then (under the engraved divider) the web pages you have open. */}
@@ -838,7 +855,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
         <div aria-hidden className="menu-divider my-1 shrink-0" />
         <SidebarGroup className={GUTTER}>
           <SidebarGroupContent>
-            <TabItems view={view} onView={onView} />
+            <TabItems browsing={view.kind === "browser"} coding={view.kind === "code"} onView={onView} />
           </SidebarGroupContent>
         </SidebarGroup>
 
@@ -847,7 +864,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
       </div>
 
       <SidebarFooter className="shrink-0 p-0">
-        <DownloadCard />
+        <Downloads />
         {/* Extend the divider through the sidebar's 8px outer padding. */}
         <div aria-hidden className="menu-divider -mx-2 shrink-0" />
         {view.kind === "code" && !library && (

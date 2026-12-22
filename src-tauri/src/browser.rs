@@ -504,8 +504,8 @@ mod imp {
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
         visible: bool,
-        /// The tab in front (even behind a menu): its memory level is set when this changes.
-        foreground: bool,
+        /// Asked to use less memory, until it shows again (see `spare_memory`).
+        low_memory: bool,
         /// When it was last hidden, while it's out of sight.
         hidden_since: Option<Instant>,
         /// Suspended, until it shows again.
@@ -1020,7 +1020,7 @@ mod imp {
                             controller,
                             webview: webview.clone(),
                             visible: false,
-                            foreground: false,
+                            low_memory: false,
                             hidden_since: Some(Instant::now()),
                             asleep: false,
                             checking: false,
@@ -2357,6 +2357,35 @@ mod imp {
         }
     }
 
+    fn set_memory_level(webview: &ICoreWebView2, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
+        if let Ok(w19) = webview.cast::<ICoreWebView2_19>() {
+            // SAFETY: main thread.
+            let _ = unsafe { w19.SetMemoryUsageTargetLevel(level) };
+        }
+    }
+
+    /// With sleeping turned off, asks tabs that have been out of sight for a while to use less memory.
+    /// (A tab put to sleep does so by itself, and stops when it wakes.) Never as a tab is switched away
+    /// from: its memory can be moved to disk, which makes going straight back to it slow.
+    fn spare_memory() {
+        let idle: Vec<_> = with(|b| {
+            if b.sleep_after != Some(None) {
+                return Vec::new();
+            }
+            b.tabs
+                .values_mut()
+                .filter(|t| !t.low_memory && t.hidden_since.is_some_and(|since| since.elapsed() >= SLEEP_AFTER))
+                .map(|t| {
+                    t.low_memory = true;
+                    t.webview.clone()
+                })
+                .collect()
+        });
+        for webview in idle {
+            set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        }
+    }
+
     /// Shows the active tab where the interface asked and hides the rest.
     fn apply() {
         let (bounds, covered, changes) = with(|b| {
@@ -2368,15 +2397,13 @@ mod imp {
                 .iter_mut()
                 .filter_map(|(id, tab)| {
                     let show = bounds.is_some() && active == Some(*id);
-                    let foreground = active == Some(*id);
                     let changed = show != tab.visible;
                     let reshape = show && bounds.is_some_and(|r| {
                         let shape = (r.width, r.height, r.radius);
                         tab.shape.replace(shape) != Some(shape)
                     });
-                    let to_front = foreground != tab.foreground;
+                    let restore = show && std::mem::take(&mut tab.low_memory);
                     tab.visible = show;
-                    tab.foreground = foreground;
                     if show {
                         tab.hidden_since = None;
                         tab.asleep = false;
@@ -2385,8 +2412,7 @@ mod imp {
                     } else if changed {
                         tab.hidden_since = Some(Instant::now());
                     }
-                    (changed || show || to_front)
-                        .then(|| (tab.host, tab.controller.clone(), tab.webview.clone(), show, changed, reshape, to_front.then_some(foreground)))
+                    (changed || show).then(|| (tab.host, tab.controller.clone(), show, changed, reshape, restore.then(|| tab.webview.clone())))
                 })
                 .collect();
             super::TAB_SHOWN.store(!covered && b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
@@ -2395,9 +2421,12 @@ mod imp {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
         };
-        for (host, controller, webview, show, changed, reshape, to_front) in changes {
+        for (host, controller, show, changed, reshape, restore) in changes {
             // SAFETY: main thread.
             unsafe {
+                if let Some(webview) = restore {
+                    set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+                }
                 if let (true, Some(r)) = (show, bounds) {
                     // On top of Relay's webview, every time: nothing else keeps it there. Covered, it goes
                     // beneath instead, still shown and rendering, so raising it again is instant.
@@ -2413,12 +2442,6 @@ mod imp {
                     if !show {
                         ShowWindow(host.0 as _, SW_HIDE);
                     }
-                }
-                // Background tabs give memory back; the one in front (even behind a menu) doesn't.
-                if let (Some(foreground), Ok(w19)) = (to_front, webview.cast::<ICoreWebView2_19>()) {
-                    let level =
-                        if foreground { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
-                    let _ = w19.SetMemoryUsageTargetLevel(level);
                 }
             }
         }
@@ -2906,6 +2929,7 @@ mod imp {
     }
 
     pub fn sleep_idle(app: &AppHandle) -> Result<()> {
+        spare_memory();
         let jobs = with(|b| {
             // Release short-lived response references even on pages that go
             // quiet, without adding a separate polling timer.
@@ -3058,6 +3082,27 @@ mod imp {
             assert!(!with(|b| b.tabs[&3].asleep));
             activate(&handle, 4, false).unwrap();
             assert!(with(|b| b.tabs[&4].visible && !b.tabs[&4].asleep));
+            // With sleeping off, a tab long out of sight uses less memory until it shows; one just left doesn't.
+            let level = |id: u32| {
+                let (_, w) = tab_parts(id).unwrap();
+                let mut level = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL::default();
+                unsafe { w.cast::<ICoreWebView2_19>().unwrap().MemoryUsageTargetLevel(&mut level).unwrap() };
+                level
+            };
+            set_sleep(None, None).unwrap();
+            with(|b| {
+                b.tabs.get_mut(&3).unwrap().hidden_since = Some(Instant::now() - SLEEP_AFTER);
+                b.tabs.get_mut(&1).unwrap().hidden_since = Some(Instant::now());
+            });
+            spare_memory();
+            assert_eq!(level(3), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            assert!(!with(|b| b.tabs[&1].low_memory || b.tabs[&4].low_memory));
+            activate(&handle, 3, false).unwrap();
+            assert_eq!(level(3), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            activate(&handle, 4, false).unwrap();
+            assert_eq!(level(3), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, "switching away leaves it as it is");
+            assert_eq!(level(4), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, "woken from sleep");
+            set_sleep(Some(1), None).unwrap();
             // Exercise the actual page check without exporting any field values.
             let verify = |app: &mut tauri::App, expression: &str| {
                 let answer = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -3081,11 +3126,12 @@ mod imp {
                 close(id).unwrap();
             }
             // Covered by Relay, a page that moves (a video, say) goes on sending its frames, until stopped.
-            create_tab(&handle, 20, "about:blank".into(), None).unwrap();
+            // (Covered while it may still be loading, as when the command bar opens on a page just opened. The page
+            // moves by itself: one drawn on from here could be replaced by the document still loading.)
+            let moving = super::super::favicon_fixture::Site::start();
+            create_tab(&handle, 20, format!("{}moving", moving.url), None).unwrap();
             activate(&handle, 20, false).unwrap();
-            pump(&mut app, &|| with(|b| b.tabs.get(&20).is_some_and(|t| t.visible) && b.instances[&20].navigation.is_none()));
-            let drawing = "const c = document.body.appendChild(document.createElement('canvas')), g = c.getContext('2d'); c.width = 700; c.height = 500; (function draw(t) { g.fillStyle = `hsl(${t / 5} 80% 50%)`; g.fillRect(0, 0, 700, 500); requestAnimationFrame(draw); })(0)";
-            devtools(20, "Runtime.evaluate", serde_json::json!({ "expression": drawing }), |_| {});
+            pump(&mut app, &|| with(|b| b.tabs.get(&20).is_some_and(|t| t.visible)));
             cover(&handle, true).unwrap();
             let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
             let got = sizes.clone();

@@ -28,6 +28,10 @@ export function useTintMode() {
   }, () => mode);
 }
 
+/** The least time between two readings while scrolling, and the most it grows to while they agree. */
+const SAMPLE_MS = 500;
+const SAMPLE_STEADY_MS = 2000;
+
 const LIGHT_THRESHOLD = 150;
 const INK_MAX = 90;
 const INK_SATURATION = 0.34;
@@ -179,13 +183,15 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     };
   }, [id]);
 
-  // One settled load sample. During scrolling rate-limit to 2 Hz, then sample
+  // One settled load sample. During scrolling rate-limit to 2 Hz, slowing while the
+  // colour stays the same (each reading is a picture of the whole page), then sample
   // after the final movement. No idle screenshots or open-ended retry loop.
   useEffect(() => {
     if (!isTauri || id === undefined || loading || tint === "off") return;
     let stopped = false;
     let busy = false;
     let last = 0;
+    let wait = SAMPLE_MS;
     let timer: ReturnType<typeof setTimeout>;
     const sample = async (scroll: boolean) => {
       if (stopped || document.hidden || busy) return;
@@ -195,6 +201,8 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
       busy = false;
       if (stopped || !result || (scroll && result.share < 0.6)) return;
       const rgb = result.rgb;
+      const before = seen.get(id);
+      wait = before?.host === host && distance(before.rgb, rgb) <= 3 ? Math.min(wait * 2, SAMPLE_STEADY_MS) : SAMPLE_MS;
       seen.set(id, { host, rgb });
       if (!scroll) rememberSite(host, rgb);
       setState(s => {
@@ -210,8 +218,8 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     const off = tint === "scroll" && api.browser.onScrolled(tab => {
       if (tab !== id || stopped) return;
       clearTimeout(timer);
-      if (performance.now() - last >= 500) void sample(true);
-      timer = setTimeout(() => void sample(true), Math.max(240, 500 - (performance.now() - last)));
+      if (performance.now() - last >= wait) void sample(true);
+      timer = setTimeout(() => void sample(true), Math.max(240, SAMPLE_MS - (performance.now() - last)));
     });
     document.addEventListener("visibilitychange", schedule);
     return () => {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UNDO_DELETE_MS } from "@/lib/undo-delete";
 import { api, errorText, isTauri } from "@/api";
@@ -27,28 +27,31 @@ import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
+import { useHandlers } from "@/lib/handlers";
+import { lazyPage, preloadPages } from "@/lib/lazy-page";
 import { browserState, closeTab, focusAddress, newTab, onReloadKey, unloadOtherTabs, activate as activateBrowserTab, useBrowserSelect } from "@/browser/store";
 import { BrowserNav } from "@/components/browser/browser-nav";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
 
-// The larger pages load on first use,
-// so starting Relay parses only the mail views.
-const loadTasks = () => import("@/components/tasks/tasks-page");
-const loadCalendar = () => import("@/components/calendar/calendar-page");
-const loadBookmarks = () => import("@/components/bookmarks/bookmarks-page");
-const loadCode = () => import("@/components/code/code-page");
-const loadChats = () => import("@/components/chats/chats-page");
-const loadBrowser = () => import("@/components/browser/browser-page");
-const loadSettings = () => import("@/components/settings-dialog");
-const TasksPage = lazy(() => loadTasks().then((m) => ({ default: m.TasksPage })));
-const CalendarPage = lazy(() => loadCalendar().then((m) => ({ default: m.CalendarPage })));
-const BookmarksPage = lazy(() => loadBookmarks().then((m) => ({ default: m.BookmarksPage })));
-const CodePage = lazy(() => loadCode().then((m) => ({ default: m.CodePage })));
-const BrowserPage = lazy(() => loadBrowser().then((m) => ({ default: m.BrowserPage })));
-const ChatsPage = lazy(() => loadChats().then((m) => ({ default: m.ChatsPage })));
-const SettingsDialog = lazy(() => loadSettings().then((m) => ({ default: m.SettingsDialog })));
+// The larger pages aren't part of what Relay parses to start: they load once the first screen has settled,
+// or when one is opened before then.
+const TasksPage = lazyPage(() => import("@/components/tasks/tasks-page").then((m) => m.TasksPage));
+const CalendarPage = lazyPage(() => import("@/components/calendar/calendar-page").then((m) => m.CalendarPage));
+const BookmarksPage = lazyPage(() => import("@/components/bookmarks/bookmarks-page").then((m) => m.BookmarksPage));
+const CodePage = lazyPage(() => import("@/components/code/code-page").then((m) => m.CodePage));
+const BrowserPage = lazyPage(() => import("@/components/browser/browser-page").then((m) => m.BrowserPage));
+const ChatsPage = lazyPage(() => import("@/components/chats/chats-page").then((m) => m.ChatsPage));
+const SettingsDialog = lazyPage(() => import("@/components/settings-dialog").then((m) => m.SettingsDialog));
+const PRELOAD = [BrowserPage, TasksPage, CalendarPage, BookmarksPage, ChatsPage, CodePage, SettingsDialog];
 
+// App holds the mail, the drafts and the view, so it draws again for each of them. These redraw only when
+// what they show changes; their callbacks stay the same functions throughout (useHandlers).
+const Sidebar = memo(AppSidebar);
+const Home = memo(HomePage);
+const Bar = memo(CommandBar);
+const Mail = memo(MailList);
+const Reader = memo(MailReader);
 
 const PAGE = 200;
 
@@ -123,15 +126,24 @@ export default function App() {
     if (view.kind === "account") setCleanupAccount(view.id);
   }, [view]);
   const cleanupId = cleanupAccount && accountById.has(cleanupAccount) ? cleanupAccount : null;
-  const accountIds = useMemo(() => {
-    if (view.kind === "cleanup") return cleanupId ? [cleanupId] : undefined;
-    if (view.kind === "account") return [view.id];
-    if (view.kind === "label") return accounts.filter((a) => a.label === view.label).map((a) => a.id);
-    return undefined; // all inboxes (the Tasks pages keep the mail list on all inboxes too)
-  }, [view, accounts, cleanupId]);
+  const scopeOf = (v: View) => {
+    const ids =
+      v.kind === "cleanup" ? (cleanupId ? [cleanupId] : undefined)
+      : v.kind === "account" ? [v.id]
+      : v.kind === "label" ? accounts.filter((a) => a.label === v.label).map((a) => a.id)
+      : undefined; // all inboxes (Relay's other pages too)
+    const folder: Folder = v.kind === "account" ? v.folder : v.kind === "cleanup" ? cleanupFolder : "inbox";
+    return { accountIds: ids, folder };
+  };
+  /** What's on screen: where the command bar searches, and the account a new message is written from. */
+  const scope = scopeOf(view);
+  // The list stays on the mail view you were last on: a page that shows no mail doesn't load another list.
+  const lastMail = useRef<View>({ kind: "all" });
+  if (!pageView) lastMail.current = view;
+  const listScope = scopeOf(lastMail.current);
   // Stable key so a background account refresh doesn't refetch the list needlessly.
-  const accountKey = accountIds?.join(",") ?? "*";
-  const folder: Folder = view.kind === "account" ? view.folder : view.kind === "cleanup" ? cleanupFolder : "inbox";
+  const accountKey = listScope.accountIds?.join(",") ?? "*";
+  const folder = listScope.folder;
   // Clean up has no All | Unread | Starred filter: it always groups everything.
   const listFilter: Filter = bySenders ? "all" : filter;
 
@@ -229,6 +241,7 @@ export default function App() {
   };
 
   useEffect(() => startDownloads(), []);
+  useEffect(() => preloadPages(PRELOAD), []);
   useEffect(() => void refreshAccounts(), [refreshAccounts]);
   // The user's rebound keyboard shortcuts live in the app config.
   useEffect(() => {
@@ -510,7 +523,7 @@ export default function App() {
   const startCompose = (mode: ComposeMode, original?: MessageDetail, to = "") => {
     const accountId =
       original?.accountId ??
-      (view.kind === "account" || view.kind === "drafts" ? view.id : accountIds?.[0]) ??
+      (view.kind === "account" || view.kind === "drafts" ? view.id : scope.accountIds?.[0]) ??
       accounts[0]?.id;
     if (!accountId) {
       toast.error("Add an account first.");
@@ -668,12 +681,7 @@ export default function App() {
 
   /** Searches the current view, the same way the list does. */
   const searchMessages = (q: string) =>
-    api.listMessages({
-      accountIds: accountKey === "*" ? undefined : accountKey ? accountKey.split(",") : [],
-      folder,
-      search: q,
-      limit: 6,
-    });
+    api.listMessages({ accountIds: scope.accountIds, folder: scope.folder, search: q, limit: 6 });
 
   /** Reply/forward from the list: loads the message first (compose quotes it). */
   const replyTo = async (m: MessageSummary, mode: ComposeMode) => {
@@ -872,20 +880,27 @@ export default function App() {
     clearSelection();
   }, [destinationSeq]);
 
-  const viewTitle =
-    view.kind === "cleanup"
+  const titleOf = (v: View) =>
+    v.kind === "cleanup"
       ? "Clean Up"
-      : view.kind === "bookmarks"
+      : v.kind === "bookmarks"
       ? "Bookmarks"
-      : view.kind === "browser"
+      : v.kind === "browser"
       ? "Browser"
-      : view.kind === "all" || pageView
+      : v.kind === "all" || isPageView(v)
       ? "All Inboxes"
-      : view.kind === "label"
-        ? view.label
-        : view.kind === "account"
-          ? folderLabel(view.folder)
+      : v.kind === "label"
+        ? v.label
+        : v.kind === "account"
+          ? folderLabel(v.folder)
           : "Drafts";
+  const viewTitle = titleOf(view);
+  /**
+   * The view the page area shows. The sidebar and the strip follow a click at once; the page is built behind
+   * the old one, in slices between frames, and replaces it when it's ready. So a large page never holds up a
+   * frame, and one whose code is still loading doesn't leave the area empty.
+   */
+  const shown = useDeferredValue(view);
   /** What the window bar reads on a Relay page. */
   const pageName =
     view.kind === "home" ? "Home"
@@ -903,32 +918,107 @@ export default function App() {
     setSettingsSection(section ?? currentSection);
     setSettingsOpen(true);
   };
-  const senders: SendersProps | undefined =
-    bySenders
-      ? {
-          accountId: cleanupId,
-          onAccount: setCleanupAccount,
-          folder: cleanupFolder,
-          onFolder: setCleanupFolder,
-          groups,
-          checked: checkedGroups,
-          onToggle: toggleGroup,
-          onCheckAll: checkAllGroups,
-          onBulkMove: (to) => void moveGroups(to),
-          onMoveGroup: (g, to) => void moveGroups(to, [g]),
-          onOpen: openGroup,
-          group: liveGroup,
-          ready: listKey === wantedKey,
-          onBack: closeGroup,
-          narrow,
-          onNarrow: setNarrow,
-          onKeepLatest: keepLatest,
-        }
-      : undefined;
-  const viewAccount = view.kind === "account" ? accountById.get(view.id) : undefined;
+  const senderActions = useHandlers({
+    onToggle: toggleGroup,
+    onCheckAll: checkAllGroups,
+    onBulkMove: (to: Folder) => void moveGroups(to),
+    onMoveGroup: (g: SenderGroup, to: Folder) => void moveGroups(to, [g]),
+    onOpen: openGroup,
+    onBack: closeGroup,
+    onKeepLatest: keepLatest,
+  });
+  const listReady = listKey === wantedKey;
+  const senders = useMemo<SendersProps | undefined>(
+    () =>
+      bySenders
+        ? {
+            ...senderActions,
+            accountId: cleanupId,
+            onAccount: setCleanupAccount,
+            folder: cleanupFolder,
+            onFolder: setCleanupFolder,
+            groups,
+            checked: checkedGroups,
+            group: liveGroup,
+            ready: listReady,
+            narrow,
+            onNarrow: setNarrow,
+          }
+        : undefined,
+    [bySenders, senderActions, cleanupId, cleanupFolder, groups, checkedGroups, liveGroup, listReady, narrow],
+  );
+  const accountOf = (v: View) => (v.kind === "account" ? accountById.get(v.id) : undefined);
   const selectedIdx = messages.findIndex((m) => m.id === selectedId);
   // The open message: from the list, or (opened from the command bar) only in `detail`.
   const selected = selectedIdx >= 0 ? messages[selectedIdx] : detail?.id === selectedId ? (detail ?? undefined) : undefined;
+
+  /** Goes to a view, leaving the message that was open or highlighted. */
+  const goTo = (v: View) => {
+    setView(v);
+    clearSelection();
+  };
+  const actions = useHandlers({
+    goTo,
+    addAccount,
+    openSettings: () => openSettings(),
+    openSection: (section?: SettingsSection) => openSettings(section),
+    tasksSettings: () => openSettings("tasks"),
+    calendarSettings: () => openSettings("calendar"),
+    bookmarksSettings: () => openSettings("bookmarks"),
+    codeSettings: () => openSettings("code"),
+    openTasks: () => setView({ kind: "tasks" }),
+    openCalendar: () => setView({ kind: "calendar" }),
+    openUnread: () => {
+      goTo({ kind: "all" });
+      setFilter("unread");
+    },
+    taskAdded: (origin?: DOMRect) => windowHalo.current?.fire(origin),
+    compose: () => startCompose("new"),
+    sync: () => void syncNow(),
+    openMessage: (m: MessageSummary) => void openMessage(m),
+    barOpenChange: (open: boolean) => (open ? openCommandBar() : setCommandOpen(false)),
+    searchMessages,
+    clearSearch: () => setSearch(""),
+  });
+  const listActions = useHandlers({
+    onSync: syncNow,
+    onCompose: () => startCompose("new"),
+    onClearSearch: () => setSearch(""),
+    onOpen: (m: MessageSummary) => void openMessage(m),
+    onMove: (m: MessageSummary, to: Folder) => void moveMessage(m, to),
+    onToggleCheck: toggleCheck,
+    onCheckAll: checkAll,
+    onBulkMove: (to: Folder) => void moveMessages(checkedMessages, to),
+    onBulkRead: bulkRead,
+    onReplyTo: (m: MessageSummary, mode: ComposeMode) => void replyTo(m, mode),
+    onToggleRead: (m: MessageSummary) => void setRead(m, !m.isRead),
+    onToggleStar: (m: MessageSummary) => void toggleStar(m),
+    onLoadMore: () => void loadMore(),
+    onAddAccount: addAccount,
+  });
+  const readerActions = useHandlers({
+    // Escape keeps the row highlighted so the arrow keys carry on from it; closing
+    // with the mouse (click outside, or ×) leaves the list as it was before opening.
+    onClose: (how?: "keyboard") => (how === "keyboard" ? closeReader() : clearSelection()),
+    onPrev: () => selectedIdx > 0 && void openMessage(messages[selectedIdx - 1]),
+    onNext: () => messages[selectedIdx + 1] && void openMessage(messages[selectedIdx + 1]),
+    onReply: () => detail && startCompose("reply", detail),
+    onReplyAll: () => detail && startCompose("replyAll", detail),
+    onForward: () => detail && startCompose("forward", detail),
+    onMove: (to: Folder) => selected && void moveMessage(selected, to),
+    onToggleRead: () => selected && void setRead(selected, !selected.isRead),
+    onToggleStar: () => selected && void toggleStar(selected),
+    onDownload: async (attachmentId: string) => {
+      if (!detail) return;
+      try {
+        const path = await api.downloadAttachment(detail.id, attachmentId);
+        toast.success("Attachment saved", { description: path });
+      } catch (e) {
+        toast.error(errorText(e));
+      }
+    },
+    onMailto: (address: string) => startCompose("new", undefined, address),
+  });
 
   return (
     <SidebarProvider
@@ -937,15 +1027,12 @@ export default function App() {
     >
       <PageToasts browsing={view.kind === "browser"} />
       <div className="flex min-h-0 flex-1">
-        <AppSidebar
+        <Sidebar
           accounts={accounts}
           view={view}
-          onView={(v) => {
-            setView(v);
-            clearSelection();
-          }}
-          onReconnect={addAccount}
-          onOpenSettings={() => openSettings()}
+          onView={actions.goTo}
+          onReconnect={actions.addAccount}
+          onOpenSettings={actions.openSettings}
           draftCounts={draftCounts}
         />
         <SidebarInset
@@ -953,89 +1040,80 @@ export default function App() {
             "frame min-w-0 overflow-hidden",
             // Views made of cards sit on the canvas grey, a step below the cards (Tasks' columns are
             // a step lower again), and so does Calendar's grid. Chats stays white.
-            view.kind !== "chats" && "bg-canvas",
+            shown.kind !== "chats" && "bg-canvas",
           )}
         >
           <WindowStrip
             left={view.kind === "browser" && <BrowserNav />}
             browsing={view.kind === "browser"}
             center={
-              <CommandBar
+              <Bar
                 open={commandOpen}
-                onOpenChange={(open) => open ? openCommandBar() : setCommandOpen(false)}
+                onOpenChange={actions.barOpenChange}
                 mode={commandMode}
                 onModeChange={setCommandMode}
                 search={search}
                 onSearch={setSearch}
-                scopeLabel={view.kind === "account" ? `${folderLabel(view.folder)} (${viewAccount?.email ?? ""})` : viewTitle}
+                scopeLabel={view.kind === "account" ? `${folderLabel(view.folder)} (${accountOf(view)?.email ?? ""})` : viewTitle}
                 canFilterMail={view.kind !== "bookmarks" && view.kind !== "browser"}
                 browsing={view.kind === "browser"}
                 pageName={pageName}
-                searchMessages={searchMessages}
+                searchMessages={actions.searchMessages}
                 accounts={accounts}
                 accountById={accountById}
-                onOpenMessage={(m) => void openMessage(m)}
-                onNavigate={(v) => {
-                  setView(v);
-                  clearSelection();
-                }}
-                onCompose={() => startCompose("new")}
-                onSync={() => void syncNow()}
-                onSettings={openSettings}
+                onOpenMessage={actions.openMessage}
+                onNavigate={actions.goTo}
+                onCompose={actions.compose}
+                onSync={actions.sync}
+                onSettings={actions.openSection}
                 onFilter={setFilter}
-                onTaskAdded={(origin) => windowHalo.current?.fire(origin)}
+                onTaskAdded={actions.taskAdded}
               />
             }
           />
           {/* The view takes what the strip leaves; views size themselves h-full against this box. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
           <Suspense fallback={null}>
-          {view.kind === "home" ? (
-            <HomePage
+          {shown.kind === "home" ? (
+            <Home
               accounts={accounts}
-              onOpenTasks={() => setView({ kind: "tasks" })}
-              onOpenCalendar={() => setView({ kind: "calendar" })}
-              onOpenMail={() => {
-                setView({ kind: "all" });
-                setFilter("unread");
-                clearSelection();
-              }}
-              onTaskAdded={(origin) => windowHalo.current?.fire(origin)}
+              onOpenTasks={actions.openTasks}
+              onOpenCalendar={actions.openCalendar}
+              onOpenMail={actions.openUnread}
+              onTaskAdded={actions.taskAdded}
             />
-          ) : view.kind === "tasks" ? (
-            <TasksPage onOpenSettings={() => openSettings("tasks")} />
-          ) : view.kind === "calendar" ? (
-            <CalendarPage onOpenSettings={() => openSettings("calendar")} />
-          ) : view.kind === "bookmarks" ? (
-            <BookmarksPage onOpenSettings={() => openSettings("bookmarks")} />
-          ) : view.kind === "browser" ? (
+          ) : shown.kind === "tasks" ? (
+            <TasksPage onOpenSettings={actions.tasksSettings} />
+          ) : shown.kind === "calendar" ? (
+            <CalendarPage onOpenSettings={actions.calendarSettings} />
+          ) : shown.kind === "bookmarks" ? (
+            <BookmarksPage onOpenSettings={actions.bookmarksSettings} />
+          ) : shown.kind === "browser" ? (
             <BrowserPage />
-          ) : view.kind === "code" ? (
+          ) : shown.kind === "code" ? (
             <ErrorBoundary label="Code">
-              <CodePage onOpenSettings={() => openSettings("code")} />
+              <CodePage onOpenSettings={actions.codeSettings} />
             </ErrorBoundary>
-          ) : view.kind === "chats" ? (
-            <ChatsPage folder={view.folder} />
-          ) : view.kind === "drafts" ? (
+          ) : shown.kind === "chats" ? (
+            <ChatsPage folder={shown.folder} />
+          ) : shown.kind === "drafts" ? (
             <DraftsList
-              account={accountById.get(view.id)}
-              drafts={drafts.filter((d) => d.accountId === view.id)}
+              account={accountById.get(shown.id)}
+              drafts={drafts.filter((d) => d.accountId === shown.id)}
               onOpen={(d) => void openDraft(d)}
               onDelete={(d) => void deleteDraft(d)}
               onCompose={() => startCompose("new")}
             />
           ) : (
-          <MailList
-            title={viewTitle}
-            account={viewAccount}
+          <Mail
+            {...listActions}
+            title={titleOf(shown)}
+            account={accountOf(shown)}
             folder={folder}
             listKey={listKey}
             isDemo={!isTauri}
             syncing={syncing}
-            onSync={syncNow}
-            onCompose={() => startCompose("new")}
             search={search}
-            onClearSearch={() => setSearch("")}
             filter={listFilter}
             onFilter={setFilter}
             messages={messages}
@@ -1043,20 +1121,9 @@ export default function App() {
             accountById={accountById}
             selectedId={selectedId}
             checked={checked}
-            showAccount={view.kind !== "account" && !(bySenders && cleanupId) && accounts.length > 1}
+            showAccount={shown.kind !== "account" && !(shown.kind === "cleanup" && cleanupId) && accounts.length > 1}
             canLoadMore={messages.length >= limit}
-            count={listKey === wantedKey && !bySenders ? total : undefined}
-            onOpen={(m) => void openMessage(m)}
-            onMove={(m, to) => void moveMessage(m, to)}
-            onToggleCheck={toggleCheck}
-            onCheckAll={checkAll}
-            onBulkMove={(to) => void moveMessages(checkedMessages, to)}
-            onBulkRead={bulkRead}
-            onReplyTo={(m, mode) => void replyTo(m, mode)}
-            onToggleRead={(m) => void setRead(m, !m.isRead)}
-            onToggleStar={(m) => void toggleStar(m)}
-            onLoadMore={() => void loadMore()}
-            onAddAccount={addAccount}
+            count={listReady && !bySenders ? total : undefined}
             senders={senders}
           />
           )}
@@ -1065,36 +1132,16 @@ export default function App() {
         </SidebarInset>
       </div>
 
-      <MailReader
+      <Reader
+        {...readerActions}
         open={readerOpen}
-        // Escape keeps the row highlighted so the arrow keys carry on from it; closing
-        // with the mouse (click outside, or ×) leaves the list as it was before opening.
-        onClose={(how) => (how === "keyboard" ? closeReader() : clearSelection())}
         detail={detail}
         error={detailError}
         account={detail ? accountById.get(detail.accountId) : undefined}
         messageId={selectedId}
         position={selectedIdx + 1}
         total={messages.length}
-        onPrev={() => selectedIdx > 0 && void openMessage(messages[selectedIdx - 1])}
-        onNext={() => messages[selectedIdx + 1] && void openMessage(messages[selectedIdx + 1])}
-        onReply={() => detail && startCompose("reply", detail)}
-        onReplyAll={() => detail && startCompose("replyAll", detail)}
-        onForward={() => detail && startCompose("forward", detail)}
         folder={selected?.folder}
-        onMove={(to) => selected && void moveMessage(selected, to)}
-        onToggleRead={() => selected && void setRead(selected, !selected.isRead)}
-        onToggleStar={() => selected && void toggleStar(selected)}
-        onDownload={async (attachmentId) => {
-          if (!detail) return;
-          try {
-            const path = await api.downloadAttachment(detail.id, attachmentId);
-            toast.success("Attachment saved", { description: path });
-          } catch (e) {
-            toast.error(errorText(e));
-          }
-        }}
-        onMailto={(address) => startCompose("new", undefined, address)}
       />
 
       <BookmarkDialogs />

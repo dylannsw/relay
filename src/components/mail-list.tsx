@@ -279,8 +279,9 @@ export function MailList(p: Props) {
       <motion.div
         key={`${p.listKey}|${mode}`}
         className="flex min-h-0 flex-1 flex-col"
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
+        // Only fades: moving it too restyles every row on every frame.
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
         transition={smooth}
       >
         {gv ? (
