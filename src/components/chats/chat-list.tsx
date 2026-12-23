@@ -43,7 +43,7 @@ function Row({ chat, selected, onOpen, onArchive, onDelete }: { chat: TgChat; se
       data-selected={selected}
       onClick={onOpen}
       className={cn(
-        "group flex w-full cursor-default items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors duration-150 select-none",
+        "group flex w-full cursor-default items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors duration-150 select-none data-[selected=true]:transition-none",
         selected && "bg-sidebar-accent text-sidebar-accent-foreground shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--sidebar-foreground)_10%,transparent)]",
       )}
     >

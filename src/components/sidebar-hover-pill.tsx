@@ -34,8 +34,10 @@ function trackInput() {
  *
  * `rows` picks the rows it follows (the app sidebar's menu buttons by default). With `active`, the
  * pill fades out over the selected row instead of stacking on its fill, for translucent fills
- * where the two would add up; it still slides on from there to the next row. Give those rows'
- * fill the pill's own fade (duration-150 ease-(--ease-out-soft)), so one replaces the other evenly.
+ * where the two would add up; it still slides on from there to the next row. When the hovered row
+ * becomes selected, the pill goes at once, so those rows' selected fill must come without a
+ * transition: both land in one frame. A crossfade can't: the pill's fade runs on the compositor and
+ * the fill's on the main thread, which is busy with whatever was selected, so the row flickers.
  * Following the pointer, it notices `active` through aria-selected, aria-checked or data-selected.
  *
  * `follow="focus"` tracks the focused row instead of the hovered one, for menus: Radix focuses the
@@ -69,9 +71,7 @@ export function SidebarHoverPill({
     let row: HTMLElement | null = null;
     trackInput();
 
-    const fade = (el: HTMLElement) => {
-      pill.style.opacity = active && el.matches(active) ? "0" : "1";
-    };
+    const isActive = (el: HTMLElement) => !!active && el.matches(active);
     const place = (el: HTMLElement, slide: boolean) => {
       const h = host.getBoundingClientRect();
       const r = el.getBoundingClientRect();
@@ -85,7 +85,7 @@ export function SidebarHoverPill({
       pill.style.translate = `${(r.left - h.left) / sx + host.scrollLeft}px ${(r.top - h.top) / sy + host.scrollTop}px`;
       pill.style.width = `${r.width / sx}px`;
       pill.style.height = `${r.height / sy}px`;
-      fade(el);
+      pill.style.opacity = isActive(el) ? "0" : "1";
     };
 
     const onLeave = () => {
@@ -167,11 +167,14 @@ export function SidebarHoverPill({
     host.addEventListener("animationend", onSettle);
     // A collapse can hide or remove the hovered row without another pointer event or animation. The
     // hovered row can also become selected (or stop being): the pill gives way in the same frame its
-    // fill starts. Watching the mark rather than clicks covers tabs, which select on press, and the keyboard.
+    // fill shows. Watching the mark rather than clicks covers tabs, which select on press, and the keyboard.
     const rowChanges = new MutationObserver(() => {
       if (!row) return;
-      if (rowIsVisible()) fade(row);
-      else onLeave();
+      if (!rowIsVisible()) return onLeave();
+      const opacity = isActive(row) ? "0" : "1";
+      if (pill.style.opacity === opacity) return;
+      pill.style.transitionProperty = opacity === "0" ? "none" : "opacity";
+      pill.style.opacity = opacity;
     });
     rowChanges.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "aria-selected", "aria-checked", "data-selected"] });
     return () => {
