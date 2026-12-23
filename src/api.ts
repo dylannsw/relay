@@ -7,7 +7,7 @@ import type {
   BookmarkBoard, BookmarkMedia, BookmarkNoteChange, BookmarksConfig, BookmarksSnapshot, BookmarkWriteOutcome, OrikoPreview, OrikoResult,
   BookmarkTarget, NewBookmark, BookmarkHandoff, CaptureOutcome, CaptureRequest, CaptureStage,
 } from "./bookmarks/types";
-import type { AgentAnswer, AgentCliStatus, AgentConnection, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel, ContextUsage } from "./agent/types";
+import type { AgentAnswer, AgentCli, AgentCliStatus, AgentConnection, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel, ContextUsage } from "./agent/types";
 import type { TgChatList, TgEvent, TgFormat, TgMembers, TgMention, TgMessage, TgProgress, TgReactor, TgStatus, TgStickerSet, TgTopic } from "./telegram/types";
 import type {
   Account,
@@ -490,11 +490,11 @@ export const api = {
   },
   /** The Code page: Claude Code sessions run by the CLI installed on this PC. */
   agent: {
-    cliStatus: () => call<AgentCliStatus>("agent_cli_status"),
-    /** The newest published Claude Code version. */
-    cliLatest: () => call<string>("agent_cli_latest"),
-    /** Runs `claude update` and returns the CLI's status afterwards. */
-    cliUpdate: () => call<AgentCliStatus>("agent_cli_update"),
+    cliStatus: (cli: AgentCli) => call<AgentCliStatus>("agent_cli_status", { cli }),
+    /** The newest published version. */
+    cliLatest: (cli: AgentCli) => call<string>("agent_cli_latest", { cli }),
+    /** Runs the CLI's own `update` and returns its status afterwards. */
+    cliUpdate: (cli: AgentCli) => call<AgentCliStatus>("agent_cli_update", { cli }),
     projects: () => call<AgentProject[]>("agent_projects"),
     addProject: (path: string) => call<AgentProject>("agent_add_project", { path }),
     /** Removes it from Relay; the folder is untouched. */

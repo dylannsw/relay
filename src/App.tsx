@@ -25,7 +25,7 @@ import { CommandBar, type CommandBarMode } from "@/components/command-bar";
 import { ComposeDialog, type Draft } from "@/components/compose-dialog";
 import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
-import { startAutoCheck } from "@/updater";
+import { CLI_NAMES, startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
 import { useHandlers } from "@/lib/handlers";
 import { lazyPage, preloadPages } from "@/lib/lazy-page";
@@ -262,7 +262,7 @@ export default function App() {
     setGroup(null);
     setNarrow(null);
   }, [accountKey, folder, bySenders]);
-  // Look for a new version of Relay and of Claude Code on launch and every few hours; installing waits for the user.
+  // Look for a new version of Relay, Claude Code and Codex on launch and every few hours; installing waits for the user.
   useEffect(() => {
     const view = {
       label: "View",
@@ -278,8 +278,8 @@ export default function App() {
           duration: 15000,
           action: view,
         }),
-      (version) =>
-        toast(`Claude Code CLI ${version} is available`, {
+      (cli, version) =>
+        toast(`${CLI_NAMES[cli]} ${version} is available`, {
           description: "Update it from Settings when you're ready.",
           duration: 15000,
           action: view,

@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::claude::{now, summarize, Action};
-use super::types::{plan_name, Approval, ApprovalState, ContextPart, ContextUsage, Item, ItemBody, Mode, Outcome, UsageWindow};
+use super::types::{plan_name, Approval, ApprovalState, ContextPart, ContextUsage, Item, ItemBody, Mode, Outcome, UpdatedBy, UsageWindow};
 use crate::error::{msg, Result};
 
 #[cfg(windows)]
@@ -34,7 +34,8 @@ pub const NOT_INSTALLED: &str =
 /// every update, so it's asked again if the file has gone.
 static APPX: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// The `codex` program: `RELAY_CODEX`, then one on PATH, then the one inside the Codex app.
+/// The `codex` program: `RELAY_CODEX`, then one on PATH, then where OpenAI's installer puts it (a
+/// PATH from before the install lacks it), then the one inside the Codex app.
 pub fn find_cli() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("RELAY_CODEX") {
         let p = PathBuf::from(p);
@@ -46,6 +47,10 @@ pub fn find_cli() -> Option<PathBuf> {
     }
     if !cfg!(windows) {
         return None;
+    }
+    let installed = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join("OpenAI").join("Codex").join("bin").join(name));
+    if let Some(p) = installed.filter(|p| p.is_file()) {
+        return Some(p);
     }
     let mut cached = APPX.lock().unwrap();
     if let Some(p) = cached.as_ref().filter(|p| p.is_file()) {
@@ -63,6 +68,28 @@ pub fn find_cli() -> Option<PathBuf> {
     }
     *cached = Some(exe.clone());
     Some(exe)
+}
+
+/// Who updates the `codex` at `exe`. `codex update` only works on the copy OpenAI's installer made,
+/// whose folder on PATH links into `packages/standalone`; the Codex app's copy comes with the app.
+pub fn updated_by(exe: &Path) -> UpdatedBy {
+    updated_by_path(&std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf()))
+}
+
+fn updated_by_path(real: &Path) -> UpdatedBy {
+    let path = real.to_string_lossy().replace('\\', "/").to_lowercase();
+    if path.contains("/packages/standalone/") {
+        UpdatedBy::Relay
+    } else if path.contains("/windowsapps/openai.codex_") {
+        UpdatedBy::App
+    } else {
+        UpdatedBy::You
+    }
+}
+
+/// The version in a release's tag: "rust-v0.180.0" → "0.180.0".
+pub fn release_version(release: &Value) -> Option<String> {
+    release.get("tag_name")?.as_str()?.strip_prefix("rust-v").map(str::to_string)
 }
 
 /// How a Relay mode maps onto Codex's approval policy, sandbox and approval reviewer.
@@ -951,6 +978,20 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!((c.used, c.total), (20900, 475000));
         assert!(context_of(&json!({ "totalTokens": 5 }), None).is_none());
+    }
+
+    #[test]
+    fn only_the_installers_copy_is_updated_by_relay() {
+        let by = |p: &str| updated_by_path(Path::new(p));
+        assert_eq!(by(r"\\?\C:\Users\me\.codex\packages\standalone\releases\0.180.0-x86_64-pc-windows-msvc\bin\codex.exe"), UpdatedBy::Relay);
+        assert_eq!(by(r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0\app\resources\codex.exe"), UpdatedBy::App);
+        assert_eq!(by(r"C:\tools\codex.exe"), UpdatedBy::You);
+    }
+
+    #[test]
+    fn release_version_from_the_tag() {
+        assert_eq!(release_version(&json!({ "tag_name": "rust-v0.180.0" })).as_deref(), Some("0.180.0"));
+        assert_eq!(release_version(&json!({ "tag_name": "other" })), None);
     }
 
     #[test]

@@ -143,7 +143,7 @@ export function startAgent() {
 
 export async function refresh() {
   try {
-    const [cli, projects, sessions] = await Promise.all([api.agent.cliStatus(), api.agent.projects(), api.agent.sessions()]);
+    const [cli, projects, sessions] = await Promise.all([api.agent.cliStatus("claude"), api.agent.projects(), api.agent.sessions()]);
     set({ cli, projects, sessions: sessions.sort(byRecent), loaded: true, error: null });
     // Drafts left from before (Relay closed while one was open), except the one you're on.
     for (const s of sessions) if (s.id !== state.selectedId) dropDraft(s.id);
@@ -153,7 +153,7 @@ export async function refresh() {
 }
 
 export async function recheckCli() {
-  set({ cli: await api.agent.cliStatus() });
+  set({ cli: await api.agent.cliStatus("claude") });
 }
 
 /**

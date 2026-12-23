@@ -2,7 +2,7 @@
 // Replies stream in word by word, and approvals, questions and plans can be answered.
 
 import type { AgentEvent } from "@/api";
-import type { AgentAnswer, AgentImportable, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
+import type { AgentAnswer, AgentCli, AgentCliStatus, AgentImportable, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
 import { MOCK_DIFF, MOCK_FILES } from "./mock-git";
 
 const now = Date.now();
@@ -504,15 +504,20 @@ function reply(sessionId: string, text: string, done?: () => void) {
 
 const delay = <T,>(v: T, ms = 80) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
+const mockCli = (cli: AgentCli, updated: boolean): AgentCliStatus =>
+  cli === "codex"
+    ? { found: true, path: "C:\\Users\\you\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe", version: `codex-cli ${updated ? "0.180.0" : "0.179.0"}`, updatedBy: "relay", error: null }
+    : { found: true, path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: `${updated ? "2.1.332" : "2.1.330"} (Claude Code)`, updatedBy: "relay", error: null };
+
 export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   const sid = args.sessionId as string;
   switch (cmd) {
     case "agent_cli_status":
-      return delay({ found: true, path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: "2.1.330 (Claude Code)", error: null }) as Promise<T>;
+      return delay(mockCli(args.cli as AgentCli, false)) as Promise<T>;
     case "agent_cli_latest":
-      return delay("2.1.332", 800) as Promise<T>;
+      return delay(args.cli === "codex" ? "0.180.0" : "2.1.332", 800) as Promise<T>;
     case "agent_cli_update":
-      return delay({ found: true, path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: "2.1.332 (Claude Code)", error: null }, 2000) as Promise<T>;
+      return delay(mockCli(args.cli as AgentCli, true), 2000) as Promise<T>;
     case "agent_projects":
       return delay([...projects]) as Promise<T>;
     case "agent_add_project": {

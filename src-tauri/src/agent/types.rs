@@ -245,13 +245,34 @@ pub struct Answer {
     pub answers: Option<BTreeMap<String, String>>,
 }
 
-/// Whether the `claude` CLI was found, for the Code page's setup state.
+/// The CLIs Settings > Updates covers. Antigravity isn't one: it updates itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Cli {
+    Claude,
+    Codex,
+}
+
+/// Who brings a CLI up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdatedBy {
+    /// Its own `update` command, which Relay runs.
+    Relay,
+    /// The desktop app it came inside.
+    App,
+    /// However you installed it.
+    You,
+}
+
+/// Whether a CLI was found, for the Code page's setup state and Settings > Updates.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliStatus {
     pub found: bool,
     pub path: Option<String>,
     pub version: Option<String>,
+    pub updated_by: UpdatedBy,
     pub error: Option<String>,
 }
 

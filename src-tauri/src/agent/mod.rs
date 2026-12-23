@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{msg, Result};
 use claude::{Action, Adapter, DesktopSession, TranscriptInfo};
-use types::{AgentConnection, Answer, Approval, CliStatus, ContextUsage, Item, ItemBody, Mode, Project, Provider, Session, Usage};
+use types::{AgentConnection, Answer, Approval, Cli, CliStatus, ContextUsage, Item, ItemBody, Mode, Project, Provider, Session, UpdatedBy, Usage};
 
 pub const SESSION_EVENT: &str = "agent-session";
 pub const ITEM_EVENT: &str = "agent-item";
@@ -1999,10 +1999,42 @@ fn title_from(text: &str) -> String {
 
 type Ag<'a> = State<'a, Arc<Agent>>;
 
+impl Cli {
+    fn name(self) -> &'static str {
+        match self {
+            Cli::Claude => "Claude Code",
+            Cli::Codex => "Codex",
+        }
+    }
+
+    /// The command as typed in a terminal.
+    fn program(self) -> &'static str {
+        match self {
+            Cli::Claude => "claude",
+            Cli::Codex => "codex",
+        }
+    }
+
+    fn not_installed(self) -> &'static str {
+        match self {
+            Cli::Claude => NOT_INSTALLED,
+            Cli::Codex => codex::NOT_INSTALLED,
+        }
+    }
+
+    async fn find(self) -> Option<PathBuf> {
+        match self {
+            Cli::Claude => claude::find_cli(),
+            // Finding the Codex app asks PowerShell, which takes a moment.
+            Cli::Codex => tauri::async_runtime::spawn_blocking(codex::find_cli).await.ok().flatten(),
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn agent_cli_status() -> CliStatus {
-    let Some(path) = claude::find_cli() else {
-        return CliStatus { found: false, path: None, version: None, error: Some(NOT_INSTALLED.into()) };
+pub async fn agent_cli_status(cli: Cli) -> CliStatus {
+    let Some(path) = cli.find().await else {
+        return CliStatus { found: false, path: None, version: None, updated_by: UpdatedBy::You, error: Some(cli.not_installed().into()) };
     };
     let mut cmd = tokio::process::Command::new(&path);
     cmd.arg("--version").stdin(Stdio::null()).kill_on_drop(true);
@@ -2014,53 +2046,77 @@ pub async fn agent_cli_status() -> CliStatus {
     };
     CliStatus {
         found: true,
+        updated_by: match cli {
+            Cli::Claude => UpdatedBy::Relay,
+            Cli::Codex => codex::updated_by(&path),
+        },
         path: Some(path.display().to_string()),
-        error: version.is_none().then(|| "Claude Code was found but didn't answer `claude --version`.".into()),
+        error: version.is_none().then(|| format!("{} was found but didn't answer `{} --version`.", cli.name(), cli.program())),
         version,
     }
 }
 
-/// The newest Claude Code version published (npm's `latest` tag, which the native installer's
-/// default channel follows). `claude update` has no check-only mode, so Relay asks the registry.
+/// The newest version published. Neither CLI's `update` has a check-only mode, so Relay asks where
+/// they look: npm's `latest` tag for Claude Code (its native installer's default channel follows
+/// it), OpenAI's release channel for Codex (which can lag npm).
 #[tauri::command]
-pub async fn agent_cli_latest() -> Result<String> {
+pub async fn agent_cli_latest(cli: Cli) -> Result<String> {
+    let url = match cli {
+        Cli::Claude => "https://registry.npmjs.org/@anthropic-ai/claude-code/latest",
+        Cli::Codex => "https://releases.openai.com/codex/channels/latest",
+    };
     let body: Value = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()?
-        .get("https://registry.npmjs.org/@anthropic-ai/claude-code/latest")
+        .get(url)
         .header("accept", "application/json")
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    body.get("version")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| msg("The npm registry didn't say which version is newest."))
+    match cli {
+        Cli::Claude => body.get("version").and_then(Value::as_str).map(str::to_string),
+        Cli::Codex => codex::release_version(&body),
+    }
+    .ok_or_else(|| msg(format!("Couldn't tell which {} version is newest.", cli.name())))
 }
 
-/// Runs `claude update`, then reports what `claude --version` says afterwards. Sessions already
+/// Runs the CLI's own `update`, then reports what `--version` says afterwards. Sessions already
 /// running keep the old version until they restart.
 #[tauri::command]
-pub async fn agent_cli_update() -> Result<CliStatus> {
-    let Some(path) = claude::find_cli() else {
-        return Err(msg(NOT_INSTALLED));
+pub async fn agent_cli_update(agent: Ag<'_>, cli: Cli) -> Result<CliStatus> {
+    let program = cli.program();
+    let Some(path) = cli.find().await else {
+        return Err(msg(cli.not_installed()));
     };
+    if cli == Cli::Codex && codex::updated_by(&path) != UpdatedBy::Relay {
+        return Err(msg("Relay can only update a Codex CLI installed with OpenAI's installer."));
+    }
     let mut cmd = tokio::process::Command::new(&path);
     cmd.arg("update").stdin(Stdio::null()).kill_on_drop(true);
+    if cli == Cli::Codex {
+        // Its installer asks questions otherwise, which nobody here could answer.
+        cmd.env("CODEX_NON_INTERACTIVE", "1");
+    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
         .await
-        .map_err(|_| msg("`claude update` took more than five minutes, so Relay stopped waiting."))?
-        .map_err(|e| msg(format!("Couldn't run `claude update`: {e}")))?;
+        .map_err(|_| msg(format!("`{program} update` took more than five minutes, so Relay stopped waiting.")))?
+        .map_err(|e| msg(format!("Couldn't run `{program} update`: {e}")))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
         let text = if text.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { text };
-        return Err(msg(format!("`claude update` failed: {}", text.trim())));
+        return Err(msg(format!("`{program} update` failed: {}", text.trim())));
     }
-    Ok(agent_cli_status().await)
+    if cli == Cli::Codex {
+        // The reader is still the old version; the next read starts the new one. Closing it can wait
+        // on a read in progress, so not on this thread.
+        let agent = agent.inner().clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || agent.codex.lock().unwrap().reader = None).await;
+    }
+    Ok(agent_cli_status(cli).await)
 }
 
 #[tauri::command]
@@ -2205,7 +2261,7 @@ pub async fn agent_connections(agent: Ag<'_>) -> Result<Vec<AgentConnection>> {
     let reader = agent.clone();
     let gemini = tauri::async_runtime::spawn_blocking(move || reader.gemini_connection());
 
-    let cli = agent_cli_status().await;
+    let cli = agent_cli_status(Cli::Claude).await;
     let mut claude = AgentConnection {
         provider: Provider::Claude,
         version: cli.version.map(|v| v.trim_end_matches("(Claude Code)").trim().to_string()),

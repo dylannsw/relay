@@ -107,7 +107,9 @@ import { ColorPicker } from "@/components/color-picker";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { playShockwave } from "@/lib/sfx";
-import { checkCliUpdate, checkForUpdates, installCliUpdate, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
+import { checkEverything, CLI_NAMES, installCliUpdate, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
+import { AGENTS } from "@/agent/model-pick";
+import type { AgentCli } from "@/agent/types";
 import { ProviderIcon } from "@/agent/provider-icon";
 import { AgentConnections, useAgentConnections } from "@/components/code/agent-connections";
 import { appIconSrc, useAppIcon } from "@/app-icon";
@@ -1720,9 +1722,8 @@ function UpdatesTab() {
   const s = u.status;
   const busy = s.kind === "checking" || s.kind === "downloading" || s.kind === "installing";
   const checked = u.checkedAt ? `Checked ${relativeTime(u.checkedAt)}` : null;
-  const c = u.cli.status;
-  const cliBusy = c.kind === "checking" || c.kind === "updating";
-  const cliChecked = u.cli.checkedAt ? `Checked ${relativeTime(u.cli.checkedAt)}` : null;
+  const clis = Object.values(u.clis).map((c) => c.status.kind);
+  const checking = s.kind === "checking" || clis.includes("checking");
 
   return (
     <div className="flex flex-col">
@@ -1738,13 +1739,10 @@ function UpdatesTab() {
           </div>
           <Button
             variant="outline"
-            disabled={busy || cliBusy}
-            onClick={() => {
-              void checkForUpdates();
-              void checkCliUpdate();
-            }}
+            disabled={busy || checking || clis.includes("updating")}
+            onClick={() => void checkEverything()}
           >
-            {s.kind === "checking" || c.kind === "checking" ? <Spinner /> : <IconRefresh />}
+            {checking ? <Spinner /> : <IconRefresh />}
             Check for updates
           </Button>
         </div>
@@ -1797,70 +1795,89 @@ function UpdatesTab() {
           </motion.div>
         </AnimatePresence>
       </div>
-      <div className="mt-4 rounded-xl border">
-        <div className="flex items-center gap-4 p-4">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted">
-            <ProviderIcon provider="anthropic" className="size-6" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium">Claude Code CLI</div>
-            <div className="text-sm text-muted-foreground">
-              {u.cli.installed ? `Version ${u.cli.installed}` : c.kind === "missing" ? "Not installed" : "Version …"}
-            </div>
-          </div>
-        </div>
-        <Separator />
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.div
-            key={c.kind}
-            className="flex min-h-16 items-center gap-3 px-4 py-3.5"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={quick}
-          >
-            {c.kind === "idle" && <UpdateLine muted>Relay hasn't checked Claude Code CLI since it started.</UpdateLine>}
-            {c.kind === "checking" && <UpdateLine muted>Checking for updates…</UpdateLine>}
-            {c.kind === "missing" && (
-              <UpdateLine icon={<IconAlertCircle className="text-destructive" />} detail="The Code page explains how to install it.">
-                Claude Code CLI isn't installed
-              </UpdateLine>
-            )}
-            {c.kind === "current" && (
-              <UpdateLine icon={<IconCircleCheck className="text-success" />} detail={cliChecked}>
-                Claude Code CLI is up to date
-              </UpdateLine>
-            )}
-            {c.kind === "error" && (
-              <UpdateLine icon={<IconAlertCircle className="text-destructive" />} detail={cliChecked}>
-                {c.message}
-              </UpdateLine>
-            )}
-            {c.kind === "available" && (
-              <>
-                <UpdateLine
-                  icon={<IconDownload className="text-primary" />}
-                  detail="Sessions already open keep the old version until they restart."
-                >
-                  Claude Code CLI {c.latest} is available
-                </UpdateLine>
-                <Button className="shrink-0" onClick={() => void installCliUpdate()}>
-                  Update
-                </Button>
-              </>
-            )}
-            {c.kind === "updating" && <UpdateLine icon={<Spinner />}>Updating Claude Code CLI to {c.latest}…</UpdateLine>}
-          </motion.div>
-        </AnimatePresence>
-      </div>
+      <CliCard cli="claude" />
+      <CliCard cli="codex" />
       <div className="mt-6 flex flex-col divide-y">
         <SettingRow
           title="Check for updates automatically"
-          description="Relay and Claude Code CLI, when Relay starts and every few hours. Nothing installs until you choose Update."
+          description="Relay, Claude Code CLI and Codex CLI, when Relay starts and every few hours. Nothing installs until you choose Update."
         >
           <Switch checked={u.auto} onCheckedChange={setAutoUpdate} aria-label="Check for updates automatically" />
         </SettingRow>
       </div>
+    </div>
+  );
+}
+
+/** One CLI's version, and its update when there is one. */
+function CliCard({ cli }: { cli: AgentCli }) {
+  const { installed, status: c, checkedAt } = useUpdater().clis[cli];
+  const name = CLI_NAMES[cli];
+  const checked = checkedAt ? `Checked ${relativeTime(checkedAt)}` : null;
+  return (
+    <div className="mt-4 rounded-xl border">
+      <div className="flex items-center gap-4 p-4">
+        <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted">
+          <ProviderIcon provider={AGENTS[cli].maker} className="size-6" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium">{name}</div>
+          <div className="text-sm text-muted-foreground">
+            {installed ? `Version ${installed}` : c.kind === "missing" ? "Not installed" : "Version …"}
+          </div>
+        </div>
+      </div>
+      <Separator />
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.div
+          key={c.kind}
+          className="flex min-h-16 items-center gap-3 px-4 py-3.5"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={quick}
+        >
+          {c.kind === "idle" && <UpdateLine muted>Relay hasn't checked {name} since it started.</UpdateLine>}
+          {c.kind === "checking" && <UpdateLine muted>Checking for updates…</UpdateLine>}
+          {c.kind === "missing" &&
+            (cli === "claude" ? (
+              <UpdateLine icon={<IconAlertCircle className="text-destructive" />} detail="The Code page explains how to install it.">
+                {name} isn't installed
+              </UpdateLine>
+            ) : (
+              <UpdateLine muted>Install it to use Codex on the Code page.</UpdateLine>
+            ))}
+          {c.kind === "elsewhere" && (
+            <UpdateLine muted>
+              {c.by === "app" ? "Comes with the Codex app and updates with it." : "Relay can't update this copy. Update it the way you installed it."}
+            </UpdateLine>
+          )}
+          {c.kind === "current" && (
+            <UpdateLine icon={<IconCircleCheck className="text-success" />} detail={checked}>
+              {name} is up to date
+            </UpdateLine>
+          )}
+          {c.kind === "error" && (
+            <UpdateLine icon={<IconAlertCircle className="text-destructive" />} detail={checked}>
+              {c.message}
+            </UpdateLine>
+          )}
+          {c.kind === "available" && (
+            <>
+              <UpdateLine
+                icon={<IconDownload className="text-primary" />}
+                detail="Sessions already open keep the old version until they restart."
+              >
+                {name} {c.latest} is available
+              </UpdateLine>
+              <Button className="shrink-0" onClick={() => void installCliUpdate(cli)}>
+                Update
+              </Button>
+            </>
+          )}
+          {c.kind === "updating" && <UpdateLine icon={<Spinner />}>Updating {name} to {c.latest}…</UpdateLine>}
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 }

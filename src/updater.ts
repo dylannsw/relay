@@ -10,6 +10,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { api, isTauri, errorText } from "@/api";
 import { loadModels } from "@/agent/model-pick";
+import type { AgentCli } from "@/agent/types";
 
 export type UpdateStatus =
   | { kind: "idle" }
@@ -21,12 +22,18 @@ export type UpdateStatus =
   | { kind: "installing"; version: string }
   | { kind: "error"; message: string };
 
-/** The Claude Code CLI Relay drives: what's installed against the newest published version. */
+/** What each CLI is called in Settings and notifications. */
+export const CLI_NAMES: Record<AgentCli, string> = { claude: "Claude Code CLI", codex: "Codex CLI" };
+const CLIS = Object.keys(CLI_NAMES) as AgentCli[];
+
+/** A CLI Relay drives: what's installed against the newest published version. */
 export type CliUpdateStatus =
   | { kind: "idle" }
   | { kind: "checking" }
-  /** No `claude` on this machine; the Code page explains how to install it. */
+  /** Not on this machine. */
   | { kind: "missing" }
+  /** Not Relay's to update: the desktop app it came inside does, or you do. */
+  | { kind: "elsewhere"; by: "app" | "you" }
   | { kind: "current" }
   | { kind: "available"; latest: string }
   | { kind: "updating"; latest: string }
@@ -47,7 +54,7 @@ export interface UpdaterState {
   checkedAt: number | null;
   /** Check on launch and every few hours. */
   auto: boolean;
-  cli: CliUpdate;
+  clis: Record<AgentCli, CliUpdate>;
 }
 
 const AUTO_KEY = "relay.updates.auto";
@@ -61,12 +68,14 @@ function readAuto(): boolean {
   }
 }
 
+const UNCHECKED: CliUpdate = { installed: null, status: { kind: "idle" }, checkedAt: null };
+
 let state: UpdaterState = {
   version: "",
   status: { kind: "idle" },
   checkedAt: null,
   auto: readAuto(),
-  cli: { installed: null, status: { kind: "idle" }, checkedAt: null },
+  clis: { claude: UNCHECKED, codex: UNCHECKED },
 };
 let pending: Update | null = null;
 const listeners = new Set<() => void>();
@@ -149,11 +158,11 @@ export async function installUpdate(): Promise<void> {
   }
 }
 
-function setCli(patch: Partial<CliUpdate>) {
-  set({ cli: { ...state.cli, ...patch } });
+function setCli(cli: AgentCli, patch: Partial<CliUpdate>) {
+  set({ clis: { ...state.clis, [cli]: { ...state.clis[cli], ...patch } } });
 }
 
-/** "2.1.332 (Claude Code)" → "2.1.332". */
+/** "2.1.332 (Claude Code)" → "2.1.332", "codex-cli 0.180.0" → "0.180.0". */
 function cliVersion(text: string | null): string | null {
   return text?.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
 }
@@ -166,47 +175,60 @@ function olderThan(a: string, b: string): boolean {
   return false;
 }
 
-/** Compares the installed Claude Code with the newest published one. Resolves to the newer version, or null. */
-export async function checkCliUpdate(): Promise<string | null> {
-  const busy = state.cli.status.kind;
+/** Compares an installed CLI with its newest published version. Resolves to the newer version, or null. */
+export async function checkCliUpdate(cli: AgentCli): Promise<string | null> {
+  const busy = state.clis[cli].status.kind;
   if (busy === "checking" || busy === "updating") return null;
-  setCli({ status: { kind: "checking" } });
+  setCli(cli, { status: { kind: "checking" } });
   try {
-    const cli = await api.agent.cliStatus();
-    if (!cli.found) {
-      setCli({ installed: null, status: { kind: "missing" }, checkedAt: Date.now() });
+    const found = await api.agent.cliStatus(cli);
+    if (!found.found) {
+      setCli(cli, { installed: null, status: { kind: "missing" }, checkedAt: Date.now() });
       return null;
     }
-    const installed = cliVersion(cli.version);
-    const latest = await api.agent.cliLatest();
+    const installed = cliVersion(found.version);
+    if (found.updatedBy !== "relay") {
+      setCli(cli, { installed, status: { kind: "elsewhere", by: found.updatedBy }, checkedAt: Date.now() });
+      return null;
+    }
+    const latest = await api.agent.cliLatest(cli);
     const behind = installed !== null && olderThan(installed, latest);
-    setCli({ installed, status: behind ? { kind: "available", latest } : { kind: "current" }, checkedAt: Date.now() });
+    setCli(cli, { installed, status: behind ? { kind: "available", latest } : { kind: "current" }, checkedAt: Date.now() });
     return behind ? latest : null;
   } catch (e) {
-    setCli({ status: { kind: "error", message: friendlyError(e) }, checkedAt: Date.now() });
+    setCli(cli, { status: { kind: "error", message: friendlyError(e) }, checkedAt: Date.now() });
     return null;
   }
 }
 
-/** Runs `claude update`. Running sessions keep the old version until they restart. */
-export async function installCliUpdate(): Promise<void> {
-  if (state.cli.status.kind !== "available") return;
-  const { latest } = state.cli.status;
-  setCli({ status: { kind: "updating", latest } });
+/** Runs the CLI's own `update`. Running sessions keep the old version until they restart. */
+export async function installCliUpdate(cli: AgentCli): Promise<void> {
+  const { status } = state.clis[cli];
+  if (status.kind !== "available") return;
+  const { latest } = status;
+  setCli(cli, { status: { kind: "updating", latest } });
   try {
-    const cli = await api.agent.cliUpdate();
+    const now = await api.agent.cliUpdate(cli);
     // A new version can bring new models.
-    void loadModels("claude", true);
-    const installed = cliVersion(cli.version);
+    void loadModels(cli, true);
+    const installed = cliVersion(now.version);
     const done = installed !== null && !olderThan(installed, latest);
-    setCli({
+    setCli(cli, {
       installed,
-      status: done ? { kind: "current" } : { kind: "error", message: `Claude Code CLI is still on ${installed ?? "an unknown version"}. Try \`claude update\` in a terminal.` },
+      status: done
+        ? { kind: "current" }
+        : { kind: "error", message: `${CLI_NAMES[cli]} is still on ${installed ?? "an unknown version"}. Try \`${cli} update\` in a terminal.` },
       checkedAt: Date.now(),
     });
   } catch (e) {
-    setCli({ status: { kind: "error", message: friendlyError(e) }, checkedAt: Date.now() });
+    setCli(cli, { status: { kind: "error", message: friendlyError(e) }, checkedAt: Date.now() });
   }
+}
+
+/** Checks Relay and every CLI at once. */
+export async function checkEverything() {
+  const [relay, ...clis] = await Promise.all([checkForUpdates(), ...CLIS.map(checkCliUpdate)]);
+  return { relay, clis: CLIS.map((cli, i) => ({ cli, version: clis[i] })) };
 }
 
 export function setAutoUpdate(auto: boolean) {
@@ -222,20 +244,21 @@ export function setAutoUpdate(auto: boolean) {
  * Checks shortly after launch and then every few hours (Relay tends to stay open), while
  * automatic checks are on. Calls `onFound` once per new version. Returns a stop function.
  */
-export function startAutoCheck(onFound: (version: string) => void, onCliFound: (version: string) => void): () => void {
+export function startAutoCheck(onFound: (version: string) => void, onCliFound: (cli: AgentCli, version: string) => void): () => void {
   if (!isTauri) return () => {};
   let told = "";
-  let toldCli = "";
+  const toldCli: Partial<Record<AgentCli, string>> = {};
   const run = async () => {
     if (!state.auto) return;
-    const [version, cliVersion] = await Promise.all([checkForUpdates(), checkCliUpdate()]);
-    if (version && version !== told) {
-      told = version;
-      onFound(version);
+    const { relay, clis } = await checkEverything();
+    if (relay && relay !== told) {
+      told = relay;
+      onFound(relay);
     }
-    if (cliVersion && cliVersion !== toldCli) {
-      toldCli = cliVersion;
-      onCliFound(cliVersion);
+    for (const { cli, version } of clis) {
+      if (!version || version === toldCli[cli]) continue;
+      toldCli[cli] = version;
+      onCliFound(cli, version);
     }
   };
   const first = setTimeout(run, 5000);

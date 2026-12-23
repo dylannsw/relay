@@ -175,10 +175,15 @@ export interface AgentUsage {
   at: number;
 }
 
+/** The CLIs Settings > Updates covers. Antigravity isn't one: it updates itself. */
+export type AgentCli = "claude" | "codex";
+
 export interface AgentCliStatus {
   found: boolean;
   path: string | null;
   version: string | null;
+  /** Relay (its own `update`), the desktop app it came inside, or you, however you installed it. */
+  updatedBy: "relay" | "app" | "you";
   error: string | null;
 }
 
