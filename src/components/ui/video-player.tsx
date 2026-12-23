@@ -1,18 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { IconMaximize, IconMinimize, IconPlayerPause, IconVolume, IconVolume2, IconVolume3 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
+import { FillBar } from "@/components/ui/fill-bar";
+import { clock } from "@/format";
 import { cn } from "@/lib/utils";
 
 const IDLE_MS = 2500;
 const SEEK_STEP = 5;
-const VOLUME_STEP = 0.05;
-/** The volume bar's lowest setting still shows a rounded sliver of fill this wide (bar height plus 6px). */
-const VOLUME_FLOOR = 17;
-
-function clock(seconds: number) {
-  const whole = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
 
 /** The play triangle: filled, with a thick round-joined stroke so its three corners are soft. */
 function PlayIcon({ className }: { className?: string }) {
@@ -20,54 +14,6 @@ function PlayIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
       <path d="M7.5 6.5l9 5.5-9 5.5z" fill="currentColor" stroke="currentColor" strokeWidth="4.5" strokeLinejoin="round" />
     </svg>
-  );
-}
-
-/** Drag or click a track to set a 0–1 value from the pointer's position. */
-function useDragValue(onChange: (value: number) => void) {
-  const dragging = useRef(false);
-  const set = (event: PointerEvent<HTMLElement>) => {
-    const box = event.currentTarget.getBoundingClientRect();
-    if (box.width) onChange(Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)));
-  };
-  return {
-    onPointerDown: (event: PointerEvent<HTMLElement>) => {
-      dragging.current = true;
-      event.currentTarget.setPointerCapture(event.pointerId);
-      set(event);
-    },
-    onPointerMove: (event: PointerEvent<HTMLElement>) => { if (dragging.current) set(event); },
-    onPointerUp: () => { dragging.current = false; },
-    onPointerCancel: () => { dragging.current = false; },
-  };
-}
-
-/**
- * A filled slider bar: the rounded track is the control, the part up to the value is filled in the accent
- * colour, and a short grip marks its end. With `floor` the fill never shrinks below a rounded sliver, so the
- * lowest setting still reads as a bar (the volume); without it, zero is empty (the seek bar).
- */
-function FillBar({ value, onChange, label, floor, nudge, seek, valueText, max = 100, now, className }: {
-  value: number; onChange: (value: number) => void; label: string; floor?: boolean; nudge?: boolean; seek?: boolean;
-  valueText?: string; max?: number; now?: number; className?: string;
-}) {
-  const drag = useDragValue(onChange);
-  const width = floor ? `calc(${VOLUME_FLOOR}px + ${value} * (100% - ${VOLUME_FLOOR}px))` : `${value * 100}%`;
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const direction = event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowDown" ? -1 : 0;
-    if (!direction) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onChange(Math.max(0, Math.min(1, value + direction * VOLUME_STEP)));
-  };
-  return (
-    <div role="slider" tabIndex={0} aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={now ?? Math.round(value * 100)} aria-valuetext={valueText}
-      data-seek={seek ? "" : undefined} onKeyDown={nudge ? onKeyDown : undefined} {...drag}
-      className={cn("relative h-[11px] shrink-0 cursor-pointer touch-none overflow-hidden rounded-[4px] corner-smooth bg-foreground/8 outline-none select-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring", className)}>
-      <div aria-hidden className="absolute inset-y-0 left-0 rounded-[4px] corner-smooth bg-primary" style={{ width }} />
-      <div aria-hidden className={cn("absolute top-1/2 h-[5px] w-0.5 -translate-y-1/2 rounded-full bg-primary-foreground/80", !floor && value === 0 && "opacity-0")}
-        style={{ left: `calc(${width} - 7px)` }} />
-    </div>
   );
 }
 

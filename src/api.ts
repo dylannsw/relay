@@ -81,6 +81,25 @@ export interface BrowserMenu {
   sidebar: boolean;
 }
 
+/** What a tab is playing, for the sidebar's media card (src-tauri/src/browser/media.rs). */
+export interface BrowserMedia {
+  title: string;
+  artist: string;
+  artwork: string | null;
+  /** Seconds; no duration for a live stream, or when the page doesn't tell. */
+  position: number;
+  duration: number | null;
+  rate: number;
+  paused: boolean;
+  /** Null when its player can't be muted from here. */
+  muted: boolean | null;
+  /** There's a video that can go picture in picture. */
+  pip: boolean;
+  next: boolean;
+  previous: boolean;
+}
+export type MediaAction = "play" | "pause" | "seek" | "mute" | "unmute" | "pip" | "next" | "previous";
+
 /** A Relay shortcut pressed while a page had focus. */
 export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs" | "history" | "downloads" | "reload";
 export type DownloadAction = "pause" | "resume" | "cancel" | "open" | "openAnyway" | "reveal" | "retry" | "remove";
@@ -325,6 +344,12 @@ export const api = {
     /** A sidebar tab's menu in the layer, at physical pixels of the window's client area; false when the layer can't show it. */
     sidebarMenu: (tab: number, x: number, y: number, rows: { id: number; name: string; label: string; enabled: boolean; separator?: boolean }[]) =>
       invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
+    /** What a tab is playing (or was), or null; fails when its page is asleep or doesn't answer. */
+    media: (tab: number) => invoke<BrowserMedia | null>("browser_media", { tab }),
+    /** `at`: where to seek to, in seconds. False when the page had nothing to do it with. */
+    mediaAction: (tab: number, action: MediaAction, at?: number) => invoke<boolean>("browser_media_action", { tab, action, at }),
+    /** Sound started or stopped in a tab's page. */
+    onAudio: (cb: (id: number, on: boolean) => void) => listen<[number, boolean]>("browser-audio", (e) => cb(...e.payload)),
     /** Steps a page's zoom; its site remembers it. */
     zoom: (id: number, action: "in" | "out" | "reset") => invoke<void>("browser_zoom", { id, action }),
     /** A page's zoom changed (or it took its site's): a fraction, 1 for 100%. */

@@ -7,6 +7,13 @@ export function clockTime(t: number | Date, withMinutes = true): string {
     .replace(/\b(am|pm|a\.m\.|p\.m\.)/gi, (m) => m.replace(/\./g, "").toUpperCase());
 }
 
+/** A place in a video or a track, e.g. "3:05" or "1:02:45". */
+export function clock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const [h, m, s] = [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, String(whole % 60).padStart(2, "0")];
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
 /** A file size such as "14.3 KB": 1024-based, one decimal at most. */
 export function bytes(n: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];

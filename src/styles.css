@@ -2134,6 +2134,49 @@ html.menu-layer #root {
   [data-loading-glow="on"] { animation: none; }
 }
 
+/* The sidebar's media card (media-card.tsx), after the music card of the user's Zen theme (zia-media.css): two
+   soft lights in the picture's colours that come up as the card opens, and the same colours on the ring round
+   the picture and on the sound bars. The colours are registered so they ease from one track to the next. */
+@property --media-a { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --media-b { syntax: "<color>"; inherits: true; initial-value: transparent; }
+[data-media-card] {
+  isolation: isolate;
+  transition: --media-a 600ms var(--ease-out-soft), --media-b 600ms var(--ease-out-soft);
+}
+[data-media-card]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  /* Wide and faint, one from each side, so they meet across the whole card; the steps ease the fade,
+     which would otherwise show where it ends. */
+  background:
+    radial-gradient(120% 130% at 0 0, color-mix(in srgb, var(--media-a) 13%, transparent), color-mix(in srgb, var(--media-a) 7%, transparent) 35%, color-mix(in srgb, var(--media-a) 2%, transparent) 70%, transparent),
+    radial-gradient(110% 120% at 100% 0, color-mix(in srgb, var(--media-b) 7%, transparent), color-mix(in srgb, var(--media-b) 4%, transparent) 35%, color-mix(in srgb, var(--media-b) 1%, transparent) 70%, transparent);
+  opacity: 0;
+  transition: opacity 300ms var(--ease-out-soft);
+}
+[data-media-card][data-open]::before { opacity: 1; }
+/* Four bars that move with the sound, stand still while it's paused and shrink to dots while it's muted. Each
+   is scaled, not resized, so moving them costs the page no drawing. */
+.sound-bars { display: flex; align-items: center; justify-content: center; gap: 1.6px; }
+.sound-bars > i {
+  width: 2px;
+  height: 11px;
+  border-radius: 1px;
+  background: color-mix(in oklab, color-mix(in oklab, var(--media-b) calc(var(--i) * 33%), var(--media-a)) 65%, var(--foreground));
+  scale: 1 var(--rest);
+  transition: scale 280ms var(--ease-out-soft);
+}
+.sound-bars[data-sound="muted"] > i { scale: 1 0.18; }
+@media (prefers-reduced-motion: no-preference) {
+  .sound-bars[data-sound="playing"] > i { animation: sound-bar var(--beat) calc(var(--i) * 50ms) ease-in-out infinite alternate backwards; }
+}
+@keyframes sound-bar { from { scale: 1 0.22; } to { scale: 1 1; } }
+
 /* Browser tabs respond individually; Relay's other sidebar rows still share their sliding pill.
    Like Zen, tabs grow subtly on hover using scale independently of Motion's layout transform. */
 [data-browser-tab], [data-tab-ghost] {

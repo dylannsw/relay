@@ -52,6 +52,7 @@ import { setLibrary, toggleLibrary, useLibrary } from "@/library/store";
 import { LibraryPanel } from "@/components/library/library-panel";
 import { useDownloads } from "@/downloads/store";
 import { DownloadCard } from "@/components/downloads/download-card";
+import { MediaCard } from "@/components/browser/media-card";
 import librarySprite from "@/assets/zen/library-sprite.svg?raw";
 import { ColorDot } from "@/components/color-dot";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
@@ -815,6 +816,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
   useEffect(() => {
     if (library && !sidebarOpen) setSidebarOpen(true);
   }, [library]);
+  const { openTab } = useHandlers({ openTab: (id: number) => { activateTab(id, true); onView({ kind: "browser" }); } });
   return (
     <Sidebar variant="inset" className={className}>
       <SidebarBrand />
@@ -864,6 +866,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
 
       <SidebarFooter className="shrink-0 p-0">
         <Downloads />
+        <MediaCard browsing={view.kind === "browser"} onOpen={openTab} />
         {/* Extend the divider through the sidebar's 8px outer padding. */}
         <div aria-hidden className="menu-divider -mx-2 shrink-0" />
         {view.kind === "code" && !library && (

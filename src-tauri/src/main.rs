@@ -153,6 +153,8 @@ fn main() {
             browser::browser_live,
             browser::browser_live_stop,
             browser::browser_watch_scroll,
+            browser::media::browser_media,
+            browser::media::browser_media_action,
             taskbar::set_taskbar_icon,
             dictation::dictation_start,
             dictation::dictation_stop,

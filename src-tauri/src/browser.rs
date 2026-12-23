@@ -20,6 +20,7 @@ mod policy;
 pub mod site;
 pub mod downloads;
 mod zoom;
+pub mod media;
 #[cfg(windows)]
 mod favicon;
 #[cfg(all(test, windows))]
@@ -1424,6 +1425,19 @@ mod imp {
             })),
             &mut token,
         )?;
+        // Sound starting or stopping in the page: the sidebar's media card goes by it (media.rs).
+        if let Ok(w8) = webview.cast::<ICoreWebView2_8>() {
+            let handle = app.clone();
+            w8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |w, _| {
+                    if let Some(w) = w.filter(|_| with(|b| b.current(id, generation))) {
+                        let _ = handle.emit_to("main", "browser-audio", (id, playing_audio(&w)));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
         if let Ok(w15) = webview.cast::<ICoreWebView2_15>() {
             // Keep a small rolling set of eligible response *handles*, not image
             // bodies. Only read the exact URI selected by WebView2 as a favicon.
@@ -2914,6 +2928,42 @@ mod imp {
         webview.cast::<ICoreWebView2_8>().is_ok_and(|w| unsafe { w.IsDocumentPlayingAudio(&mut playing) }.is_ok() && playing.as_bool())
     }
 
+    /// Runs a one-off script in a tab's page, as if the person had just clicked there, and gives its answer. An
+    /// error when the tab is asleep or unloaded, or its page doesn't answer in time.
+    pub(super) async fn evaluate(app: &AppHandle, id: u32, script: String) -> Result<serde_json::Value> {
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        run_wait(app, move |_| {
+            if !with(|b| b.tabs.get(&id).is_some_and(|t| !t.asleep)) {
+                return Err(msg("That tab isn't running."));
+            }
+            devtools(id, "Runtime.evaluate", serde_json::json!({"expression": script, "returnByValue": true, "userGesture": true}), move |result| {
+                let _ = answer.send(result.and_then(|mut r| r.pointer_mut("/result/value").map(serde_json::Value::take)));
+            });
+            Ok(())
+        })
+        .await?;
+        tokio::time::timeout(Duration::from_secs(2), wait).await.ok().and_then(|r| r.ok()).flatten().ok_or_else(|| msg("The page didn't answer."))
+    }
+
+    /// Wakes a sleeping tab without showing it, and gives it as long again before it sleeps.
+    pub(super) async fn rouse(app: &AppHandle, id: u32) -> Result<()> {
+        run_wait(app, move |_| {
+            let asleep = with(|b| {
+                let t = b.tabs.get_mut(&id).filter(|t| !t.visible)?;
+                t.hidden_since = Some(Instant::now());
+                t.checking = false;
+                t.safe_at_sleep = false;
+                std::mem::take(&mut t.asleep).then(|| t.webview.clone())
+            });
+            if let Some(w3) = asleep.and_then(|w| w.cast::<ICoreWebView2_3>().ok()) {
+                // SAFETY: main thread.
+                unsafe { w3.Resume() }.map_err(|e| msg(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     // Only a boolean crosses the page boundary. Treat unknown or inaccessible
     // editing surfaces conservatively. No general test can recognize every SPA draft.
     const SAFE_TO_DISCARD: &str = r#"(() => {
@@ -3676,6 +3726,12 @@ mod imp {
         Ok(())
     }
     pub fn watch_scroll(_: &AppHandle) -> Result<()> {
+        Ok(())
+    }
+    pub async fn evaluate(_: &AppHandle, _: u32, _: String) -> Result<serde_json::Value> {
+        Ok(serde_json::Value::Null)
+    }
+    pub async fn rouse(_: &AppHandle, _: u32) -> Result<()> {
         Ok(())
     }
     pub async fn top_color(_: &AppHandle, _: u32) -> Result<Option<super::TopColor>> {

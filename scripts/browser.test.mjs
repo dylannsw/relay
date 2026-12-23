@@ -246,3 +246,127 @@ test("restore, tab menu rows and final close go through the real store", async (
     else delete globalThis.localStorage;
   }
 });
+
+/** Loads the media card's modules with the backend, the tabs and React stood in for. */
+async function withMedia(run) {
+  const stub = (code) => ({ url: "data:text/javascript," + encodeURIComponent(code), shortCircuit: true });
+  const stubs = {
+    "@/api": stub("export const isTauri = true; export const api = globalThis.__relayTestMedia.api;"),
+    "@/browser/store": stub("export const onTabRemoved = (fn) => { globalThis.__relayTestMedia.removed = fn; };"),
+    react: stub("export const useSyncExternalStore = (subscribe, get) => { subscribe(() => {}); return get(); };"),
+  };
+  const calls = [];
+  const pages = new Map();
+  const test = globalThis.__relayTestMedia = { calls, pages, api: { browser: {
+    media: async (tab) => { const page = pages.get(tab); if (page instanceof Error) throw page; return page ?? null; },
+    mediaAction: async (tab, action, at) => { calls.push([tab, action, at]); return true; },
+    onAudio: async (fn) => { test.audio = fn; },
+    onUnloaded: async (fn) => { test.unloaded = fn; },
+  } } };
+  const hooks = registerHooks({ resolve: (specifier, context, nextResolve) => stubs[specifier] ?? nextResolve(specifier, context) });
+  try {
+    await run(await import("../src/browser/media.ts"), await import("../src/browser/media-art.ts"), test);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relayTestMedia;
+  }
+}
+
+test("the media card follows the newest sound in a tab that isn't in front", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await withMedia(async (media, art, { calls, pages, ...test }) => {
+    const song = (title) => ({ title, artist: "", artwork: null, position: 10, duration: 100, rate: 1, paused: false, muted: false, pip: false, next: false, previous: false });
+    const answers = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+    const later = async (ms) => { t.mock.timers.tick(ms); await answers(); };
+    const shown = (front = null) => media.useMediaElsewhere(front)?.title;
+    assert.equal(shown(), undefined);
+    const { audio, unloaded, removed } = globalThis.__relayTestMedia;
+
+    // A ping is no music; sound that lasts a second is.
+    pages.set(1, song("One"));
+    audio(1, true); await later(900); audio(1, false); await later(2000);
+    assert.equal(shown(), undefined);
+    audio(1, true); await later(1000);
+    assert.equal(shown(), "One");
+    assert.equal(shown(1), undefined); // the tab you're looking at
+    assert.equal(shown(2), "One");
+
+    // The newest comes first, and what's paused comes first again once it plays.
+    pages.set(2, song("Two"));
+    audio(2, true); await later(1000);
+    assert.equal(shown(), "Two");
+    assert.equal(shown(2), "One");
+    pages.set(1, { ...song("One"), paused: true });
+    audio(1, false); await answers();
+    pages.set(1, song("One"));
+    audio(1, true); await answers();
+    assert.equal(shown(), "One");
+
+    // The buttons show at once and tell the page; the next reading has the last word.
+    media.toggleMedia(media.useMediaElsewhere(null));
+    assert.equal(media.useMediaElsewhere(null).paused, true);
+    media.seekMedia(media.useMediaElsewhere(null), 500);
+    assert.equal(media.useMediaElsewhere(null).position, 100);
+    media.muteMedia(media.useMediaElsewhere(null));
+    assert.deepEqual(calls, [[1, "pause", undefined], [1, "seek", 100], [1, "mute", undefined]]);
+    await answers(); await later(300);
+    assert.equal(media.useMediaElsewhere(null).position, 10);
+
+    // A page that doesn't answer keeps its card, paused once it's silent; one with nothing left to play loses it.
+    pages.set(1, new Error("asleep"));
+    audio(1, false); await answers();
+    assert.equal(shown(), "One");
+    assert.equal(media.useMediaElsewhere(null).paused, true);
+    pages.delete(1);
+    await media.refreshMedia(1);
+    assert.equal(shown(), "Two");
+
+    // Closing a card pauses its page, and it comes back with the sound. Closed and unloaded tabs lose theirs.
+    calls.length = 0;
+    media.closeMedia(media.useMediaElsewhere(null));
+    assert.equal(shown(), undefined);
+    assert.deepEqual(calls, [[2, "pause", undefined]]);
+    audio(2, false); audio(2, true); await later(1000);
+    assert.equal(shown(), "Two");
+    removed(2);
+    assert.equal(shown(), undefined);
+    audio(2, true); await later(1000);
+    unloaded(2);
+    assert.equal(shown(), undefined);
+
+    // The seconds between two readings.
+    const at = { position: 10, duration: 100, rate: 2, paused: false, at: 0 };
+    assert.equal(media.positionNow(at, 5000), 20);
+    assert.equal(media.positionNow(at, 500000), 100);
+    assert.equal(media.positionNow({ ...at, duration: null }, 500000), 1010);
+    assert.equal(media.positionNow({ ...at, paused: true }, 5000), 10);
+
+    // Artwork.
+    for (const [url, id] of [["https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3", "dQw4w9WgXcQ"], ["https://m.youtube.com/shorts/abc-_1?x", "abc-_1"],
+      ["https://www.youtube.com/live/abc", "abc"]]) assert.equal(art.youTubeThumbnail(url), `https://i.ytimg.com/vi/${id}/mqdefault.jpg`);
+    for (const url of ["https://www.youtube.com/", "https://youtube.com.example.org/watch?v=abc", "https://www.youtube.com/watch?v=../a", "nonsense"])
+      assert.equal(art.youTubeThumbnail(url), null, url);
+    // Left half red, right half blue, each made more vivid; see-through pixels don't count.
+    const [red, blue, clear] = [[200, 100, 100, 255], [100, 100, 200, 255], [0, 255, 0, 0]];
+    assert.deepEqual(art.glowOf([red, blue, clear, blue].flat(), 2), ["rgb(240 80 80)", "rgb(80 80 240)"]);
+    assert.deepEqual(art.glowOf([red, clear, red, clear].flat(), 2), ["rgb(240 80 80)", "rgb(240 80 80)"]);
+    assert.equal(art.glowOf([clear, clear].flat(), 2), null);
+  });
+});
+
+test("the media card keeps to the player you listen to", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src-tauri/src/browser/media.rs", import.meta.url), "utf8");
+  const script = source.match(/const PLAYER: &str = r#"([\s\S]*?)"#;/)[1];
+  const player = (elements) => new Function("document", script + "return player();")({ querySelectorAll: () => elements })?.name;
+  const video = (name, state) => ({ name, paused: false, ended: false, muted: false, volume: 1, played: { length: 1 }, duration: 60, ...state });
+  const preview = video("preview", { muted: true, loop: true, duration: 90 });
+  assert.equal(player([preview, video("main")]), "main");
+  assert.equal(player([preview, video("main", { paused: true })]), "main"); // paused, and still the one Play is for
+  assert.equal(player([preview, video("main", { muted: true })]), "main"); // muted, and the one Unmute is for
+  assert.equal(player([{ ...preview, loop: false, defaultMuted: true }, video("main", { muted: true })]), "main");
+  assert.equal(player([video("jingle", { duration: 3 }), video("main")]), "main");
+  assert.equal(player([video("jingle", { duration: 3, ended: true }), video("main", { muted: true })]), "main");
+  assert.equal(player([video("live", { duration: Infinity }), video("main")]), "live");
+  assert.equal(player([video("unplayed", { paused: true, played: { length: 0 } })]), undefined);
+});
