@@ -19,7 +19,6 @@ mod feeds;
 mod frames;
 mod gcal;
 mod gmail;
-mod graph;
 mod history;
 mod http;
 mod ics;

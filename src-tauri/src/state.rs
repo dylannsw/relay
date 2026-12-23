@@ -183,8 +183,8 @@ impl AppState {
             .ok_or(Error::ReauthRequired)?;
         let refresh_token = crypt::unprotect_str(&encrypted)?;
         let cfg = self.config();
-        let tokens = oauth::refresh(&self.http, account.provider, &cfg, &refresh_token).await?;
-        // Microsoft rotates refresh tokens; keep the newest one.
+        let tokens = oauth::refresh(&self.http, &cfg, &refresh_token).await?;
+        // Google may return a new refresh token; keep the newest one.
         if let Some(new_rt) = tokens.refresh_token.as_deref().filter(|t| *t != refresh_token) {
             let enc = crypt::protect_str(new_rt)?;
             self.db(|c| db::set_refresh_token(c, &account.id, &enc))?;

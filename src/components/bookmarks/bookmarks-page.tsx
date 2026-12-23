@@ -29,7 +29,7 @@ import { CaptureCards } from "./capture-cards";
 
 type Editor = { kind: "boards" } | { kind: "move" | "properties"; notes: Bookmark[] };
 
-export function BookmarksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function BookmarksPage({ onOpenSettings, onVaultSettings }: { onOpenSettings: () => void; onVaultSettings: () => void }) {
   const { snapshot, error, config } = useBookmarks();
   const appearance = config ?? DEFAULT_BOOKMARKS_CONFIG;
   const [board, setBoard] = useState<string | null>(null);
@@ -214,7 +214,7 @@ export function BookmarksPage({ onOpenSettings }: { onOpenSettings: () => void }
           </EmptyHeader>
           <EmptyContent className="flex-row justify-center">
             <Button onClick={() => void reloadBookmarks()}>Retry</Button>
-            <Button variant="outline" onClick={onOpenSettings}>Settings</Button>
+            <Button variant="outline" onClick={onVaultSettings}>Settings</Button>
           </EmptyContent>
         </Empty>
       ) : !snapshot ? (

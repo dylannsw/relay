@@ -54,7 +54,7 @@ import { SelectionSlot } from "@/components/selection-slot";
 import { SELECTION_BAR_ROOM, SelectionBar, SelectionBarAction, SelectionBarSeparator } from "@/components/selection-bar";
 import { SenderRows, type SendersProps } from "@/components/sender-list";
 import type { ShortcutId } from "@/shortcuts";
-import type { Account, ComposeMode, Folder, MessageSummary, Provider, SenderGroup } from "@/types";
+import type { Account, ComposeMode, Folder, MessageSummary, SenderGroup } from "@/types";
 import { listDate, senderName } from "@/format";
 import { FOLDERS, folderLabel } from "@/folders";
 import { PageHeader } from "@/components/page-header";
@@ -105,7 +105,7 @@ interface Props {
   onToggleRead: (m: MessageSummary) => void;
   onToggleStar: (m: MessageSummary) => void;
   onLoadMore: () => void;
-  onAddAccount: (p: Provider) => void;
+  onAddAccount: () => void;
   /** The inbox's Messages | Senders toggle and sender groups; absent outside the inbox. */
   senders?: SendersProps;
 }
@@ -711,14 +711,11 @@ function ListEmpty(p: Props) {
           </EmptyMedia>
           <EmptyTitle>No Accounts Yet</EmptyTitle>
           <EmptyDescription>
-            Add your Gmail and Microsoft accounts to bring all your mail into one inbox.
+            Add your Gmail accounts to bring all your mail into one inbox.
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent className="flex-row justify-center">
-          <Button onClick={() => p.onAddAccount("google")}>Add Google</Button>
-          <Button variant="outline" onClick={() => p.onAddAccount("microsoft")}>
-            Add Microsoft
-          </Button>
+          <Button onClick={p.onAddAccount}>Add Google Account</Button>
         </EmptyContent>
       </Empty>
     );
@@ -728,7 +725,7 @@ function ListEmpty(p: Props) {
     : p.filter === "unread"
       ? ["All Caught Up", "You have no unread messages here."]
       : p.filter === "starred"
-        ? ["Nothing Starred", "Starred Gmail and flagged Outlook messages show up here."]
+        ? ["Nothing Starred", "Messages you star show up here."]
         : p.folder === "inbox"
           ? ["Inbox Is Empty", "New mail appears here after the next sync."]
           : [`Nothing in ${folderLabel(p.folder)}`, "Messages in this folder will show up here."];

@@ -17,10 +17,7 @@ pub struct Config {
     /// Google issues a secret for desktop clients. It is not confidential
     /// (Google documents this), but the token endpoint requires it.
     pub google_client_secret: String,
-    /// Application (client) ID of an Entra ID app registration.
-    pub microsoft_client_id: String,
     pub sync_interval_secs: u64,
-    pub messages_per_account: u32,
     /// Keyboard shortcuts the user rebound: action id -> key ("" = unassigned).
     /// Anything not listed uses the app's default.
     pub shortcuts: BTreeMap<String, String>,
@@ -84,9 +81,7 @@ impl Default for Config {
         Self {
             google_client_id: String::new(),
             google_client_secret: String::new(),
-            microsoft_client_id: String::new(),
             sync_interval_secs: 120,
-            messages_per_account: 100,
             shortcuts: BTreeMap::new(),
             tasks: TasksConfig::default(),
             bookmarks: BookmarksConfig::default(),
@@ -106,7 +101,6 @@ impl Config {
         // Environment variables fill in anything not set in the file (handy for dev).
         fill_from_env(&mut cfg.google_client_id, "RELAY_GOOGLE_CLIENT_ID");
         fill_from_env(&mut cfg.google_client_secret, "RELAY_GOOGLE_CLIENT_SECRET");
-        fill_from_env(&mut cfg.microsoft_client_id, "RELAY_MICROSOFT_CLIENT_ID");
         cfg.normalized()
     }
 
@@ -118,9 +112,7 @@ impl Config {
     pub fn normalized(mut self) -> Self {
         self.google_client_id = self.google_client_id.trim().to_string();
         self.google_client_secret = self.google_client_secret.trim().to_string();
-        self.microsoft_client_id = self.microsoft_client_id.trim().to_string();
         self.sync_interval_secs = self.sync_interval_secs.clamp(30, 3600);
-        self.messages_per_account = self.messages_per_account.clamp(10, 500);
         self.tasks.vault_path = self.tasks.vault_path.trim().to_string();
         self.display_name = self.display_name.split_whitespace().collect::<Vec<_>>().join(" ");
         self.history = self.history.normalized();

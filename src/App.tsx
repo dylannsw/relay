@@ -2,7 +2,7 @@ import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useR
 import { toast } from "sonner";
 import { UNDO_DELETE_MS } from "@/lib/undo-delete";
 import { api, errorText, isTauri } from "@/api";
-import type { Account, ComposeMode, Folder, ListQuery, MessageDetail, MessageSummary, Provider, SavedDraft, SenderGroup } from "@/types";
+import type { Account, ComposeMode, Folder, ListQuery, MessageDetail, MessageSummary, SavedDraft, SenderGroup } from "@/types";
 import { addressList, dedupeAddresses, prefixSubject } from "@/format";
 import { folderLabel } from "@/folders";
 import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } from "@/shortcuts";
@@ -102,7 +102,7 @@ export default function App() {
   /** Section Settings opens on next time (cleared when it closes). */
   const [settingsSection, setSettingsSection] = useState<SettingsSection>();
   const [syncing, setSyncing] = useState(false);
-  const [signingIn, setSigningIn] = useState<Provider | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandMode, setCommandMode] = useState<CommandBarMode>("search");
   /** Clean up: the account being tidied (null = every account) and which folder's senders. */
@@ -264,25 +264,25 @@ export default function App() {
   }, [accountKey, folder, bySenders]);
   // Look for a new version of Relay, Claude Code and Codex on launch and every few hours; installing waits for the user.
   useEffect(() => {
-    const view = {
+    const view = (section: SettingsSection) => ({
       label: "View",
       onClick: () => {
-        setSettingsSection("updates");
+        setSettingsSection(section);
         setSettingsOpen(true);
       },
-    };
+    });
     return startAutoCheck(
       (version) =>
         toast(`Relay ${version} is available`, {
           description: "Install it from Settings when you're ready.",
           duration: 15000,
-          action: view,
+          action: view("updates"),
         }),
       (cli, version) =>
         toast(`${CLI_NAMES[cli]} ${version} is available`, {
           description: "Update it from Settings when you're ready.",
           duration: 15000,
-          action: view,
+          action: view("code-agents"),
         }),
     );
   }, []);
@@ -396,9 +396,8 @@ export default function App() {
       const delta = (to === "inbox" ? 1 : 0) - (m.folder === "inbox" ? 1 : 0);
       if (!m.isRead && delta) bumpUnread(m.accountId, delta);
     }
-    let newIds: string[];
     try {
-      newIds = await api.moveMessages(moving.map((m) => m.id), to);
+      await api.moveMessages(moving.map((m) => m.id), to);
     } catch (e) {
       toast.error(errorText(e));
       refreshAll.current();
@@ -407,8 +406,8 @@ export default function App() {
     void refreshGroups();
     const n = moving.length;
     const where = folderLabel(to);
-    // Each message goes back to the folder it came from, under the id it has now.
-    const undo = moving.map((m, i) => ({ id: newIds[i], folder: m.folder }));
+    // Each message goes back to the folder it came from.
+    const undo = moving.map((m) => ({ id: m.id, folder: m.folder }));
     toast.success(
       to === "archive" ? (n === 1 ? "Archived" : `Archived ${n} messages`) : n === 1 ? `Moved to ${where}` : `Moved ${n} messages to ${where}`,
       { duration: 8000, action: { label: "Undo", onClick: () => void undoMoves(undo) } },
@@ -614,10 +613,10 @@ export default function App() {
 
   // ----- accounts & sync -----
 
-  const addAccount = async (provider: Provider) => {
-    setSigningIn(provider);
+  const addAccount = async () => {
+    setSigningIn(true);
     try {
-      const a = await api.addAccount(provider);
+      const a = await api.addAccount();
       toast.success(`Signed in as ${a.email}`, { description: "Fetching your mail…" });
       await refreshAccounts();
     } catch (e) {
@@ -626,7 +625,7 @@ export default function App() {
         toast.error(text, /in Settings/i.test(text) ? { action: { label: "Open Settings", onClick: () => setSettingsOpen(true) } } : undefined);
       }
     } finally {
-      setSigningIn(null);
+      setSigningIn(false);
     }
   };
 
@@ -959,7 +958,7 @@ export default function App() {
     addAccount,
     openSettings: () => openSettings(),
     openSection: (section?: SettingsSection) => openSettings(section),
-    tasksSettings: () => openSettings("tasks"),
+    vaultSettings: () => openSettings("obsidian"),
     calendarSettings: () => openSettings("calendar"),
     bookmarksSettings: () => openSettings("bookmarks"),
     codeSettings: () => openSettings("code"),
@@ -1080,11 +1079,11 @@ export default function App() {
               onTaskAdded={actions.taskAdded}
             />
           ) : shown.kind === "tasks" ? (
-            <TasksPage onOpenSettings={actions.tasksSettings} />
+            <TasksPage onOpenSettings={actions.vaultSettings} />
           ) : shown.kind === "calendar" ? (
             <CalendarPage onOpenSettings={actions.calendarSettings} />
           ) : shown.kind === "bookmarks" ? (
-            <BookmarksPage onOpenSettings={actions.bookmarksSettings} />
+            <BookmarksPage onOpenSettings={actions.bookmarksSettings} onVaultSettings={actions.vaultSettings} />
           ) : shown.kind === "browser" ? (
             <BrowserPage />
           ) : shown.kind === "code" ? (
@@ -1167,14 +1166,14 @@ export default function App() {
           }}
           onAccountsChanged={() => refreshAll.current()}
           signingIn={signingIn}
-          onSignIn={(p) => {
+          onSignIn={() => {
             setSettingsOpen(false);
-            void addAccount(p);
+            void addAccount();
           }}
         />
         </Suspense>
       )}
-      {signingIn &&<SignInDialog provider={signingIn} onCancel={() => void api.cancelSignIn()} />}
+      {signingIn && <SignInDialog onCancel={() => void api.cancelSignIn()} />}
 
       {/* The window-wide shockwave: over the whole app (title bar, sidebar, page) and under toasts. It
           frames itself against this box, takes the window's corners for its edge line, and lights the

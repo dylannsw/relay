@@ -1,38 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::error::{msg, Result};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Google,
-    Microsoft,
-}
-
-impl Provider {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Provider::Google => "google",
-            Provider::Microsoft => "microsoft",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self> {
-        match s {
-            "google" => Ok(Provider::Google),
-            "microsoft" => Ok(Provider::Microsoft),
-            other => Err(msg(format!("Unknown provider '{other}'"))),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Provider::Google => "Google",
-            Provider::Microsoft => "Microsoft",
-        }
-    }
-}
-
 /// Where a message lives. Relay mirrors these four folders for every account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,7 +43,6 @@ pub struct Address {
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: String,
-    pub provider: Provider,
     pub email: String,
     pub display_name: String,
     /// User-chosen group such as "Personal", "Work" or "School".
@@ -85,7 +51,7 @@ pub struct Account {
     pub unread_count: i64,
     pub last_sync: Option<i64>,
     pub last_error: Option<String>,
-    /// Google accounts: whether the sign-in includes the Calendar scopes. Accounts added
+    /// Whether the sign-in includes the Calendar scopes. Accounts added
     /// before Calendar existed need to sign in once more.
     pub calendar_access: bool,
     /// When the calendars last synced without error (ms).

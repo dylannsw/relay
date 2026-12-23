@@ -3,8 +3,6 @@
 //! * Gmail: the first sync mirrors the whole mailbox (every message in each folder);
 //!   after that the History API returns only what changed (new mail, read/star
 //!   changes, moves between folders, deletes), so a typical refresh is one small request.
-//! * Microsoft: one request per folder returns its newest messages with their
-//!   flags, which we reconcile against the cache.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,9 +13,9 @@ use tauri::{AppHandle, Emitter};
 
 use crate::error::{Error, Result};
 use crate::gmail::{self, Change, GMessage};
-use crate::models::{Account, Folder, Provider, SyncReport};
+use crate::models::{Account, Folder, SyncReport};
 use crate::state::AppState;
-use crate::{calendar, db, graph};
+use crate::{calendar, db};
 
 pub const MAIL_UPDATED: &str = "mail-updated";
 
@@ -53,16 +51,6 @@ impl Synced {
     }
 }
 
-/// Microsoft accounts keep their newest messages only; Archive, Trash and Spam fewer than
-/// the inbox.
-fn folder_max(folder: Folder, max: u32) -> u32 {
-    if folder == Folder::Inbox {
-        max
-    } else {
-        max.min(50)
-    }
-}
-
 pub async fn sync_account(state: &AppState, account_id: &str, progress: Progress<'_>) -> Result<Synced> {
     let account = state.db(|c| db::get_account(c, account_id))?;
     let result = sync_inner(state, &account, progress).await;
@@ -81,13 +69,7 @@ pub async fn sync_account(state: &AppState, account_id: &str, progress: Progress
 
 async fn sync_inner(state: &AppState, account: &Account, progress: Progress<'_>) -> Result<Synced> {
     let token = state.access_token(account).await?;
-    match account.provider {
-        Provider::Google => sync_gmail(state, account, &token, progress).await,
-        Provider::Microsoft => {
-            let max = state.config().messages_per_account;
-            sync_graph(state, account, &token, max).await
-        }
-    }
+    sync_gmail(state, account, &token, progress).await
 }
 
 async fn fetch_gmail_many(
@@ -204,31 +186,10 @@ async fn full_sync_gmail(state: &AppState, account: &Account, token: &str, progr
     let keep: HashSet<String> = listed.into_keys().collect();
     let state_value = format!("{GMAIL_FULL}{history_id}");
     out.changed += state.db(|c| {
-        let removed = db::retain_messages(c, &account.id, None, &keep)?;
+        let removed = db::retain_messages(c, &account.id, &keep)?;
         db::set_sync_state(c, &account.id, Some(&state_value))?;
         Ok(removed)
     })?;
-    Ok(out)
-}
-
-async fn sync_graph(state: &AppState, account: &Account, token: &str, max: u32) -> Result<Synced> {
-    let mut out = Synced::default();
-    for folder in Folder::ALL {
-        let msgs = match graph::list_folder(&state.http, token, folder, folder_max(folder, max)).await {
-            Ok(msgs) => msgs,
-            // Some mailboxes have no Archive folder. Only a broken inbox (or an expired
-            // sign-in) fails the sync; otherwise skip the folder and keep its cache as is.
-            Err(e) if folder != Folder::Inbox && e.status() != Some(401) => continue,
-            Err(e) => return Err(e),
-        };
-        let summaries: Vec<_> = msgs.iter().map(|m| graph::to_summary(&account.id, m, folder)).collect();
-        let keep: HashSet<String> = summaries.iter().map(|m| m.remote_id.clone()).collect();
-        out.add(state.db(|c| {
-            let mut done = Synced::from_upsert(db::upsert_messages(c, &summaries)?);
-            done.changed += db::retain_messages(c, &account.id, Some(folder), &keep)?;
-            Ok(done)
-        })?);
-    }
     Ok(out)
 }
 

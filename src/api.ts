@@ -30,7 +30,6 @@ import type {
   MessageSummary,
   NoteKind,
   OutgoingMessage,
-  Provider,
   SenderGroup,
   SyncReport,
   TasksConfig,
@@ -139,7 +138,7 @@ export const api = {
   saveDisplayName: (name: string) => call<Config>("save_display_name", { name }),
 
   listAccounts: () => call<Account[]>("list_accounts"),
-  addAccount: (provider: Provider) => call<Account>("add_account", { provider }),
+  addAccount: () => call<Account>("add_account"),
   cancelSignIn: () => call<void>("cancel_sign_in"),
   removeAccount: (id: string) => call<void>("remove_account", { id }),
   updateAccount: (id: string, label: string, color: string) =>
@@ -158,10 +157,9 @@ export const api = {
 
   setRead: (id: string, read: boolean) => call<void>("set_read", { id, read }),
   setStarred: (id: string, starred: boolean) => call<void>("set_starred", { id, starred }),
-  /** Resolves to the message's id after the move (Outlook gives it a new one). */
-  moveMessage: (id: string, folder: Folder) => call<string>("move_message", { id, folder }),
-  /** Moves many at once; returns each message's id afterwards, in the same order. */
-  moveMessages: (ids: string[], folder: Folder) => call<string[]>("move_messages", { ids, folder }),
+  moveMessage: (id: string, folder: Folder) => call<void>("move_message", { id, folder }),
+  /** Moves many at once. */
+  moveMessages: (ids: string[], folder: Folder) => call<void>("move_messages", { ids, folder }),
   send: (message: OutgoingMessage) => call<void>("send_message", { message }),
   /** Name and size of each file (unreadable ones are left out). */
   fileInfo: (paths: string[]) => call<FileInfo[]>("file_info", { paths }),

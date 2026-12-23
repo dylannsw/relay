@@ -4,7 +4,7 @@
 
 # Relay
 
-**All your Gmail and Microsoft inboxes, in one fast Windows app.**
+**All your Gmail inboxes, in one fast Windows app.**
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=flat-square&logo=windows11&logoColor=white)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)
@@ -32,11 +32,11 @@ it's instant and still works offline.
 
 |  |  |
 | --- | --- |
-| 📥 **One inbox** | Gmail, Outlook.com, and Microsoft work and school accounts in one list, newest first, with a color for each account. |
+| 📥 **One inbox** | Personal, work and school Gmail accounts in one list, newest first, with a color for each account. |
 | 🗂️ **Your way of sorting** | View everything at once, a group (Personal, Work, School), or one account's Inbox, Archived, Deleted and Spam. |
 | ⚡ **Keyboard first** | `j` / `k` to move, `e` archive, `r` reply, a <kbd>Ctrl</kbd> <kbd>K</kbd> command bar, and every shortcut can be changed in Settings. |
-| 🔒 **Private by design** | Your mail goes straight between your PC and Google or Microsoft. Emails open in a locked-down view (no scripts, remote images off until you allow them), and sign-ins are encrypted with Windows' own data protection. |
-| ✉️ **Everything syncs back** | Read, star or flag, archive, delete, reply, reply all, forward and send, all from the right account. |
+| 🔒 **Private by design** | Your mail goes straight between your PC and Google. Emails open in a locked-down view (no scripts, remote images off until you allow them), and sign-ins are encrypted with Windows' own data protection. |
+| ✉️ **Everything syncs back** | Read, star, archive, delete, reply, reply all, forward and send, all from the right account. |
 | 📅 **Calendar** | Google calendars and subscribed calendar feeds in a scrolling day grid: drag to create or move events, RSVP, and color each calendar. |
 | ✅ **Tasks** | Your to-do notes from the Tick plugin in your Obsidian vault, edited in place and synced by Obsidian. |
 | 📌 **Bookmarks** | A board of saved links, pictures and videos, kept as ordinary notes and attachments in the same vault. |
@@ -49,7 +49,7 @@ it's instant and still works offline.
 
 - **[Tauri 2](https://tauri.app):** a small native Windows app using the system WebView2. Rust does all the networking and storage.
 - **React + TypeScript** with Vite, styled with **[Tailwind CSS v4](https://tailwindcss.com)** and **[shadcn/ui](https://ui.shadcn.com)** components.
-- **SQLite** for the local mail cache, **OAuth 2.0 + PKCE** for sign-in, and the **Gmail API** and **Microsoft Graph** for mail.
+- **SQLite** for the local mail cache, **OAuth 2.0 + PKCE** for sign-in, and the **Gmail API** for mail.
 
 ## Running it yourself
 
@@ -66,9 +66,9 @@ Rust keeps a build cache in `src-tauri/target` that it never cleans up. `npm run
 passes 15 GB; `npm run clean:rust` clears it (the next build then takes a few extra minutes). It also
 deletes any installer built there, so copy one out first if you need it.
 
-Relay signs in through **your own** Google and Microsoft app registrations; none are included
-here. **[docs/SETUP.md](docs/SETUP.md)** walks through creating them and pasting their IDs into
-Settings → Connections.
+Relay signs in through **your own** Google app registration; none is included
+here. **[docs/SETUP.md](docs/SETUP.md)** walks through creating it and pasting its ID and secret into
+Settings → Sign-in setup.
 
 <details>
 <summary><b>Building the installer and releasing updates</b></summary>
@@ -109,7 +109,7 @@ src/                     React UI
 src-tauri/src/           Rust backend
   commands.rs            mail, calendar, tasks and bookmarks commands the UI calls
   oauth.rs               browser sign-in (loopback + PKCE), token refresh
-  gmail.rs / graph.rs    Gmail API and Microsoft Graph clients
+  gmail.rs               Gmail API client
   sync.rs                background mail sync
   db.rs                  SQLite cache
   calendar*.rs gcal.rs feeds.rs ics.rs
@@ -127,8 +127,6 @@ src-tauri/src/           Rust backend
 ## Not there yet
 
 - A Sent folder and conversation threading
-- Search covers the mail Relay has downloaded: all of a Gmail account; for a Microsoft one, the newest
-  100 in the inbox (by default) and 50 in each other folder
 - New mail is checked every couple of minutes rather than pushed instantly
 - No desktop notifications yet
 
@@ -140,5 +138,5 @@ offered for reuse, and there's no license attached, so the usual "all rights res
 - **Fonts:** Relay bundles [Geist](https://vercel.com/font) and [Inter](https://rsms.me/inter/) (both SIL Open
   Font License). The *SF Pro Rounded* option in Settings is used only if that font is already
   installed on your PC; no Apple fonts are included in this repository or the app.
-- **Trademarks:** Gmail and Google are trademarks of Google LLC, and Outlook and Microsoft are
-  trademarks of Microsoft Corporation. Relay isn't affiliated with or endorsed by either.
+- **Trademarks:** Gmail and Google are trademarks of Google LLC. Relay isn't affiliated with or endorsed by
+  Google.

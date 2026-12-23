@@ -643,7 +643,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
           id: `go-${a.id}-${f.id}`,
           label: f.label,
           hint: a.email,
-          keywords: `${a.email} ${a.label} ${a.provider === "google" ? "gmail" : "outlook microsoft"} ${f.id}`,
+          keywords: `${a.email} ${a.label} gmail ${f.id}`,
           icon: f.id === "inbox" ? <Dot color={a.color} /> : <f.icon />,
           bareIcon: f.id === "inbox",
           onlyWhenSearching: f.id !== "inbox",

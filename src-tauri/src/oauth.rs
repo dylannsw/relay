@@ -1,8 +1,8 @@
 //! OAuth 2.0 authorization-code flow with PKCE for desktop apps.
 //!
-//! Relay opens the provider's sign-in page in the user's default browser and
-//! listens on a random loopback port for the redirect, the approach Google and
-//! Microsoft recommend for native apps (RFC 8252).
+//! Relay opens Google's sign-in page in the user's default browser and
+//! listens on a random loopback port for the redirect, the approach Google
+//! recommends for native apps (RFC 8252).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -21,7 +21,6 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::error::{msg, Error, Result};
 use crate::mime::escape_html;
-use crate::models::Provider;
 
 const GOOGLE_AUTH: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
@@ -44,11 +43,6 @@ pub fn has_calendar_scopes(granted: &str) -> bool {
     GOOGLE_CALENDAR_SCOPES.iter().all(|s| granted.contains(s))
 }
 
-// "common" accepts personal Microsoft accounts and any work/school (Entra ID) tenant.
-const MS_AUTH: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
-const MS_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-const MS_SCOPES: &str = "offline_access openid profile email User.Read Mail.ReadWrite Mail.Send";
-
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
@@ -68,36 +62,14 @@ struct TokenJson {
     scope: Option<String>,
 }
 
-struct Client {
-    id: String,
-    secret: Option<String>,
-}
-
-fn client(provider: Provider, cfg: &Config) -> Result<Client> {
-    match provider {
-        Provider::Google => {
-            if cfg.google_client_id.is_empty() || cfg.google_client_secret.is_empty() {
-                return Err(msg(
-                    "Add your Google OAuth client ID and secret in Settings before adding a Gmail account.",
-                ));
-            }
-            Ok(Client {
-                id: cfg.google_client_id.clone(),
-                secret: Some(cfg.google_client_secret.clone()),
-            })
-        }
-        Provider::Microsoft => {
-            if cfg.microsoft_client_id.is_empty() {
-                return Err(msg(
-                    "Add your Microsoft application (client) ID in Settings before adding an Outlook account.",
-                ));
-            }
-            Ok(Client {
-                id: cfg.microsoft_client_id.clone(),
-                secret: None,
-            })
-        }
+/// The user's own OAuth client: its ID and secret.
+fn client(cfg: &Config) -> Result<(String, String)> {
+    if cfg.google_client_id.is_empty() || cfg.google_client_secret.is_empty() {
+        return Err(msg(
+            "Add your Google OAuth client ID and secret in Settings before adding a Gmail account.",
+        ));
     }
+    Ok((cfg.google_client_id.clone(), cfg.google_client_secret.clone()))
 }
 
 pub fn pkce_pair() -> (String, String) {
@@ -110,53 +82,35 @@ pub fn pkce_pair() -> (String, String) {
 /// Runs the interactive sign-in. `open` launches the system browser.
 pub async fn authorize(
     http: &reqwest::Client,
-    provider: Provider,
     cfg: &Config,
     login_hint: Option<&str>,
     cancel: oneshot::Receiver<()>,
     open: impl FnOnce(&str) -> Result<()>,
 ) -> Result<Tokens> {
-    let client = client(provider, cfg)?;
+    let (client_id, client_secret) = client(cfg)?;
 
     let v4 = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = v4.local_addr()?.port();
     // Browsers may resolve "localhost" to ::1 first, so listen there too when possible.
     let v6 = TcpListener::bind(("::1", port)).await.ok();
 
-    let redirect_uri = match provider {
-        Provider::Google => format!("http://127.0.0.1:{port}"),
-        // Entra ID accepts any port for a registered "http://localhost" redirect.
-        Provider::Microsoft => format!("http://localhost:{port}"),
-    };
+    let redirect_uri = format!("http://127.0.0.1:{port}");
     let (verifier, challenge) = pkce_pair();
     let state = Uuid::new_v4().simple().to_string();
 
-    let mut url = Url::parse(match provider {
-        Provider::Google => GOOGLE_AUTH,
-        Provider::Microsoft => MS_AUTH,
-    })
-    .expect("static URL");
+    let mut url = Url::parse(GOOGLE_AUTH).expect("static URL");
     {
         let mut q = url.query_pairs_mut();
-        q.append_pair("client_id", &client.id)
+        q.append_pair("client_id", &client_id)
             .append_pair("response_type", "code")
             .append_pair("redirect_uri", &redirect_uri)
             .append_pair("state", &state)
             .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256");
-        match provider {
-            Provider::Google => {
-                q.append_pair("scope", GOOGLE_SCOPES)
-                    .append_pair("access_type", "offline")
-                    // Always show consent so Google returns a refresh token.
-                    .append_pair("prompt", "consent select_account");
-            }
-            Provider::Microsoft => {
-                q.append_pair("scope", MS_SCOPES)
-                    .append_pair("response_mode", "query")
-                    .append_pair("prompt", "select_account");
-            }
-        }
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("scope", GOOGLE_SCOPES)
+            .append_pair("access_type", "offline")
+            // Always show consent so Google returns a refresh token.
+            .append_pair("prompt", "consent select_account");
         if let Some(hint) = login_hint {
             q.append_pair("login_hint", hint);
         }
@@ -172,55 +126,39 @@ pub async fn authorize(
         }
     };
 
-    let mut form = vec![
-        ("client_id", client.id.clone()),
+    let form = vec![
+        ("client_id", client_id),
+        ("client_secret", client_secret),
         ("grant_type", "authorization_code".to_string()),
         ("code", code),
         ("code_verifier", verifier),
         ("redirect_uri", redirect_uri),
     ];
-    if let Some(secret) = client.secret {
-        form.push(("client_secret", secret));
-    }
-    if provider == Provider::Microsoft {
-        form.push(("scope", MS_SCOPES.to_string()));
-    }
-    token_request(http, provider, form, false).await
+    token_request(http, form, false).await
 }
 
 /// Exchanges a refresh token for a fresh access token.
 pub async fn refresh(
     http: &reqwest::Client,
-    provider: Provider,
     cfg: &Config,
     refresh_token: &str,
 ) -> Result<Tokens> {
-    let client = client(provider, cfg)?;
-    let mut form = vec![
-        ("client_id", client.id),
+    let (client_id, client_secret) = client(cfg)?;
+    let form = vec![
+        ("client_id", client_id),
+        ("client_secret", client_secret),
         ("grant_type", "refresh_token".to_string()),
         ("refresh_token", refresh_token.to_string()),
     ];
-    if let Some(secret) = client.secret {
-        form.push(("client_secret", secret));
-    }
-    if provider == Provider::Microsoft {
-        form.push(("scope", MS_SCOPES.to_string()));
-    }
-    token_request(http, provider, form, true).await
+    token_request(http, form, true).await
 }
 
 async fn token_request(
     http: &reqwest::Client,
-    provider: Provider,
     form: Vec<(&str, String)>,
     is_refresh: bool,
 ) -> Result<Tokens> {
-    let endpoint = match provider {
-        Provider::Google => GOOGLE_TOKEN,
-        Provider::Microsoft => MS_TOKEN,
-    };
-    let resp = http.post(endpoint).form(&form).send().await?;
+    let resp = http.post(GOOGLE_TOKEN).form(&form).send().await?;
     let status = resp.status();
     let body = resp.text().await?;
     if !status.is_success() {
@@ -231,7 +169,7 @@ async fn token_request(
         }
         let desc = v["error_description"].as_str().unwrap_or(&body);
         return Err(Error::Api {
-            provider: provider.label(),
+            provider: "Google",
             status: status.as_u16(),
             message: format!("{code}: {desc}"),
         });

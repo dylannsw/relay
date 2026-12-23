@@ -257,14 +257,6 @@ pub fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Plain text typed by the user -> minimal HTML (used for Outlook/Graph sends).
-pub fn text_to_html(s: &str) -> String {
-    format!(
-        "<div style=\"font-family:Segoe UI,Arial,sans-serif;font-size:14px\">{}</div>",
-        escape_html(s).replace("\r\n", "\n").replace('\n', "<br>")
-    )
-}
-
 pub fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();

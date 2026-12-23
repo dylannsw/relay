@@ -54,7 +54,7 @@ pub async fn json<T: DeserializeOwned>(req: RequestBuilder, provider: &'static s
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// Pulls a human-readable message out of Google / Microsoft error JSON.
+/// Pulls a human-readable message out of Google's error JSON.
 pub fn error_message(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let pick = |v: &Value| v.as_str().map(str::to_string);

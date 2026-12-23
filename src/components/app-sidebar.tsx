@@ -57,7 +57,7 @@ import librarySprite from "@/assets/zen/library-sprite.svg?raw";
 import { ColorDot } from "@/components/color-dot";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { FOLD, RowChevron } from "@/components/sidebar-row";
-import type { Account, Folder, Provider } from "@/types";
+import type { Account, Folder } from "@/types";
 import { relativeTime } from "@/format";
 import { FOLDERS } from "@/folders";
 import { useTasks } from "@/tasks/store";
@@ -129,7 +129,7 @@ interface Props {
   view: View;
   onView: (v: View) => void;
   /** Signs an account in again after its sign-in expires. Adding accounts lives in Settings. */
-  onReconnect: (p: Provider) => void;
+  onReconnect: () => void;
   onOpenSettings: () => void;
   /** Saved drafts per account id. */
   draftCounts?: Record<string, number>;
@@ -252,7 +252,7 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
                 <ColorDot color={a.color} />
               </span>
             )}
-            <Tip label={`${a.provider === "google" ? "Gmail" : "Microsoft"} · ${a.label} · synced ${relativeTime(a.lastSync)}`} align="start" className="max-w-48">
+            <Tip label={`Gmail · ${a.label} · synced ${relativeTime(a.lastSync)}`} align="start" className="max-w-48">
               <span className="min-w-0 flex-1 truncate">{a.email}</span>
             </Tip>
             <RowChevron open={open} />
@@ -291,7 +291,7 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
                       </button>
                     </SidebarMenuSubButton>
                   </SidebarMenuSubItem>
-                  {/* Drafts sits under Inbox, as in Gmail and Outlook. */}
+                  {/* Drafts sits under Inbox, as in Gmail. */}
                   {f.id === "inbox" && (
                     <SidebarMenuSubItem>
                       <SidebarMenuSubButton asChild isActive={sameView(view, draftsView)}>
@@ -480,7 +480,7 @@ function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
   accounts: Account[];
   view: View;
   onView: (v: View) => void;
-  onReconnect: (p: Provider) => void;
+  onReconnect: () => void;
   draftCounts?: Record<string, number>;
 }) {
   const inMail = MAIL_KINDS.has(view.kind);
@@ -566,7 +566,7 @@ function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
                 account={a}
                 view={view}
                 onView={onView}
-                onReconnect={() => onReconnect(a.provider)}
+                onReconnect={onReconnect}
                 drafts={draftCounts?.[a.id] ?? 0}
               />
             ))}
@@ -743,6 +743,9 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
   );
 }
 
+/** The sidebar items' own colour (SidebarMenuButton): softened at rest, full while pointed at. */
+const FOOTER_ICON = "text-sidebar-foreground/70 hover:text-sidebar-foreground";
+
 /**
  * The row at the foot of the sidebar: the Library (Zen's icon, which plays as the pointer reaches it and
  * shows the Library in the sidebar) and Settings. While the Library is up, its button is the way back, in
@@ -764,7 +767,7 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
       {library ? (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="Close Library" onClick={() => setLibrary(false)}>
+            <Button variant="ghost" size="icon" aria-label="Close Library" className={FOOTER_ICON} onClick={() => setLibrary(false)}>
               <IconArrowLeft className="size-5" />
             </Button>
           </TooltipTrigger>
@@ -783,9 +786,10 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
               onClick={() => toggleLibrary("history")}
               onPointerEnter={() => next("in")}
               onPointerLeave={() => next("out")}
-              className="dark:[--sprite-glow:white]"
+              className={cn(FOOTER_ICON, "dark:[--sprite-glow:white]")}
             >
-              <Sprite svg={librarySprite} size={20} cue={cue} />
+              {/* ph-icon: lightened with the other icons in light mode (styles.css). */}
+              <Sprite svg={librarySprite} size={20} cue={cue} className="ph-icon" />
             </Button>
           </TooltipTrigger>
           <TooltipContent side="top" align="start">
@@ -795,7 +799,7 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
       )}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon" aria-label="Settings" onClick={onOpenSettings}>
+          <Button variant="ghost" size="icon" aria-label="Settings" className={FOOTER_ICON} onClick={onOpenSettings}>
             <IconSettings className="size-5" />
           </Button>
         </TooltipTrigger>

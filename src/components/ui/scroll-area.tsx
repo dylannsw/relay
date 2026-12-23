@@ -31,8 +31,9 @@ function measure() {
   if (typeof document === "undefined") return
   const probe = document.createElement("div")
   probe.style.cssText = "position:absolute;top:-9999px;width:100px;height:100px;overflow:scroll;visibility:hidden"
-  // Measures the platform's own bar, not Relay's styled one.
-  probe.style.setProperty("scrollbar-width", "auto")
+  // Measures the platform's own bar, not Relay's styled one: with `auto`, the ::-webkit-scrollbar rule in
+  // styles.css still applies and reads as a 6px classic bar. Any other value switches that rule off.
+  probe.style.setProperty("scrollbar-width", "thin")
   document.body.appendChild(probe)
   const next = probe.offsetWidth - probe.clientWidth > 0
   probe.remove()

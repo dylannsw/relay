@@ -17,7 +17,7 @@ use crate::config::CalendarConfig;
 use crate::db::now_ms;
 use crate::error::{Error, Result};
 use crate::gcal::{self, GCalendar, GEvent};
-use crate::models::{local_id, Account, Address, Provider};
+use crate::models::{local_id, Account, Address};
 use crate::state::AppState;
 
 pub const CALENDAR_UPDATED: &str = "calendar-updated";
@@ -490,9 +490,9 @@ fn friendly(e: &Error) -> String {
 }
 
 /// Syncs one Google account's calendars and events. Accounts without the Calendar
-/// scopes (or Microsoft ones) are skipped without any request.
+/// scopes are skipped without any request.
 pub async fn sync_account(state: &AppState, account: &Account) -> Result<()> {
-    if account.provider != Provider::Google || !account.calendar_access {
+    if !account.calendar_access {
         return Ok(());
     }
     let result = sync_inner(state, account).await;

@@ -1,5 +1,5 @@
 // The glow that sweeps up Home when a task is added (src/components/home/shockwave.tsx): its
-// palettes, and which one is used, chosen in Settings > Home. Stored per device.
+// palettes, and which one is used, chosen in Settings > Tasks. Stored per device.
 
 import { useSyncExternalStore } from "react";
 

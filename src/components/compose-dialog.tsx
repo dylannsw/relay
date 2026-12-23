@@ -136,7 +136,6 @@ export function ComposeDialog({ draft, accounts, onChange, onSaved, onSend, onDi
   const [showCc, setShowCc] = useState(!!draft.cc);
   const discarding = useRef(false);
   const [saveState, setSaveState] = useState<SaveState>(draft.id ? "saved" : "idle");
-  const account = accounts.find((a) => a.id === draft.accountId);
   const set = (patch: Partial<Draft>) => onChange({ ...draft, ...patch });
 
   // ----- saving to Drafts -----
@@ -240,9 +239,7 @@ export function ComposeDialog({ draft, accounts, onChange, onSaved, onSend, onDi
     draft.mode === "new"
       ? null
       : draft.mode === "forward"
-        ? account?.provider === "microsoft"
-          ? "Original message and attachments included below"
-          : "Original message text included below"
+        ? "Original message text included below"
         : "Original message quoted below";
 
   const status =

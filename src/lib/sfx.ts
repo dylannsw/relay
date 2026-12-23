@@ -1,4 +1,4 @@
-// Sound effects. Off when Settings → Appearance → Sound effects is off.
+// Sound effects. Off when Settings → Tasks → Sound effects is off.
 
 import { getAppearance } from "@/appearance";
 import shockwaveUrl from "@/assets/sfx/shockwave.mp3";

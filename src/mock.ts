@@ -42,9 +42,7 @@ function mockBookmarkPrefs(): BookmarksConfig {
 let config: Config = {
   googleClientId: "",
   googleClientSecret: "",
-  microsoftClientId: "",
   syncIntervalSecs: 120,
-  messagesPerAccount: 100,
   shortcuts: {},
   tasks: {
     vaultPath: bookmarkFixture === "setup" ? "" : mockVault,
@@ -242,15 +240,15 @@ async function mockBanner(): Promise<ArrayBuffer> {
 }
 
 const accounts: Account[] = [
-  acct("a1", "google", "alex.personal@gmail.com", "Personal", "#008dff"),
-  acct("a2", "google", "alex@studio-work.com", "Work", "#33c759"),
-  acct("a3", "microsoft", "alex@contoso.com", "Work", "#6a42e1"),
-  acct("a4", "microsoft", "alex@university.edu", "School", "#df9147"),
+  acct("a1", "alex.personal@gmail.com", "Personal", "#008dff"),
+  acct("a2", "alex@studio-work.com", "Work", "#33c759"),
+  acct("a3", "alex@contoso.com", "Work", "#6a42e1"),
+  acct("a4", "alex@university.edu", "School", "#df9147"),
 ];
 
-function acct(id: string, provider: Account["provider"], email: string, label: string, color: string): Account {
+function acct(id: string, email: string, label: string, color: string): Account {
   return {
-    id, provider, email, displayName: "Alex Kim", label, color, unreadCount: 0, lastSync: now, lastError: null,
+    id, email, displayName: "Alex Kim", label, color, unreadCount: 0, lastSync: now, lastError: null,
     // The personal Gmail already allows Calendar; the work one was added before Calendar existed.
     calendarAccess: id === "a1", calendarSync: id === "a1" ? now - 2 * 60_000 : null, calendarError: null,
   };
@@ -836,10 +834,10 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return delay(undefined) as Promise<T>;
     case "move_message":
       find(args.id)!.folder = args.folder as Folder;
-      return delay(args.id as string) as Promise<T>;
+      return delay(undefined) as Promise<T>;
     case "move_messages":
       for (const id of args.ids as string[]) find(id)!.folder = args.folder as Folder;
-      return delay(args.ids as string[]) as Promise<T>;
+      return delay(undefined) as Promise<T>;
     case "send_message": {
       const out = args.message as OutgoingMessage;
       console.info("[mock] would send", out);

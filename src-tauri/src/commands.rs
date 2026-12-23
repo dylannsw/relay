@@ -17,13 +17,13 @@ use crate::tasks::{self, Note, TasksSnapshot};
 use crate::error::{msg, Result};
 use crate::mime::{self, OutgoingMime};
 use crate::models::{
-    local_id, Account, Address, ComposeMode, FileInfo, Folder, ListQuery, MessageDetail, MessageSummary,
-    OutgoingMessage, Provider, SavedDraft, SyncReport,
+    Account, Address, ComposeMode, FileInfo, Folder, ListQuery, MessageDetail, MessageSummary,
+    OutgoingMessage, SavedDraft, SyncReport,
 };
 use crate::state::AppState;
 use crate::senders::{self, SenderGroup};
 use crate::sync::{self, MAIL_UPDATED};
-use crate::{crypt, db, feeds, gmail, graph, oauth, places};
+use crate::{crypt, db, feeds, gmail, oauth, places};
 
 type St<'a> = State<'a, Arc<AppState>>;
 
@@ -78,19 +78,16 @@ pub fn list_accounts(state: St<'_>) -> Result<Vec<Account>> {
 }
 
 #[tauri::command]
-pub async fn add_account(app: AppHandle, state: St<'_>, provider: Provider) -> Result<Account> {
-    sign_in(app, &state, provider, None).await
+pub async fn add_account(app: AppHandle, state: St<'_>) -> Result<Account> {
+    sign_in(app, &state, None).await
 }
 
-/// Signs an existing Google account in again with the Calendar scopes, with that
+/// Signs an existing account in again with the Calendar scopes, with that
 /// account already chosen on Google's page.
 #[tauri::command]
 pub async fn grant_calendar_access(app: AppHandle, state: St<'_>, id: String) -> Result<Account> {
     let account = state.db(|c| db::get_account(c, &id))?;
-    if account.provider != Provider::Google {
-        return Err(msg("Calendar works with Google accounts only."));
-    }
-    let signed_in = sign_in(app, &state, Provider::Google, Some(&account.email)).await?;
+    let signed_in = sign_in(app, &state, Some(&account.email)).await?;
     if signed_in.id != account.id {
         return Err(msg(format!(
             "You signed in as {} instead of {}. That account was added; choose Allow access again and pick {}.",
@@ -107,7 +104,7 @@ pub async fn grant_calendar_access(app: AppHandle, state: St<'_>, id: String) ->
 
 /// The interactive sign-in shared by adding an account and signing in again. Adds the
 /// account, or replaces the token of one already in Relay, then syncs it in the background.
-async fn sign_in(app: AppHandle, state: &Arc<AppState>, provider: Provider, login_hint: Option<&str>) -> Result<Account> {
+async fn sign_in(app: AppHandle, state: &Arc<AppState>, login_hint: Option<&str>) -> Result<Account> {
     let cfg = state.config();
     let (tx, rx) = oneshot::channel();
     // Starting a new sign-in cancels any previous one still waiting.
@@ -115,7 +112,7 @@ async fn sign_in(app: AppHandle, state: &Arc<AppState>, provider: Provider, logi
         *slot = Some(tx);
     }
     let opener = app.clone();
-    let tokens = oauth::authorize(&state.http, provider, &cfg, login_hint, rx, move |url| {
+    let tokens = oauth::authorize(&state.http, &cfg, login_hint, rx, move |url| {
         opener
             .opener()
             .open_url(url, None::<&str>)
@@ -128,20 +125,17 @@ async fn sign_in(app: AppHandle, state: &Arc<AppState>, provider: Provider, logi
     let tokens = tokens?;
 
     let refresh = tokens.refresh_token.clone().ok_or_else(|| {
-        msg("The provider didn't return a refresh token, so Relay can't stay signed in. \
+        msg("Google didn't return a refresh token, so Relay can't stay signed in. \
              Remove Relay's access from your account's security settings and try again.")
     })?;
-    let (email, display_name) = match provider {
-        Provider::Google => (gmail::profile(&state.http, &tokens.access_token).await?.0, String::new()),
-        Provider::Microsoft => graph::me(&state.http, &tokens.access_token).await?,
-    };
+    let (email, _) = gmail::profile(&state.http, &tokens.access_token).await?;
     if email.is_empty() {
         return Err(msg("Signed in, but couldn't read the account's email address."));
     }
     let encrypted = crypt::protect_str(&refresh)?;
 
     let id = state.db(|c| {
-        let id = match db::find_account(c, provider, &email)? {
+        let id = match db::find_account(c, &email)? {
             // Re-signing in to an existing account: just replace its token.
             Some(id) => {
                 db::set_refresh_token(c, &id, &encrypted)?;
@@ -152,10 +146,9 @@ async fn sign_in(app: AppHandle, state: &Arc<AppState>, provider: Provider, logi
                 let n = db::account_count(c)?;
                 let account = Account {
                     id: Uuid::new_v4().simple().to_string(),
-                    provider,
                     label: guess_label(&email),
                     email: email.clone(),
-                    display_name: display_name.clone(),
+                    display_name: String::new(),
                     color: PALETTE[n % PALETTE.len()].to_string(),
                     unread_count: 0,
                     last_sync: None,
@@ -255,7 +248,6 @@ pub async fn list_sender_groups(state: St<'_>, query: ListQuery) -> Result<Vec<S
 }
 
 struct Ctx {
-    account: Account,
     message: MessageSummary,
     token: String,
 }
@@ -266,30 +258,17 @@ async fn ctx(state: &AppState, message_id: &str) -> Result<Ctx> {
         Ok((db::get_account(c, &m.account_id)?, m))
     })?;
     let token = state.access_token(&account).await?;
-    Ok(Ctx {
-        account,
-        message,
-        token,
-    })
+    Ok(Ctx { message, token })
 }
 
-/// Loads the body from the provider on first open, then serves it from cache.
+/// Loads the body from Gmail on first open, then serves it from cache.
 async fn ensure_body(state: &AppState, id: &str) -> Result<MessageDetail> {
     let detail = state.db(|c| db::get_detail(c, id))?;
     if detail.has_body() {
         return Ok(detail);
     }
-    let Ctx {
-        account,
-        message,
-        token,
-    } = ctx(state, id).await?;
-    let body = match account.provider {
-        Provider::Google => gmail::get_body(&state.http, &token, &message.remote_id).await?,
-        Provider::Microsoft => {
-            graph::get_body(&state.http, &token, &message.remote_id, message.has_attachments).await?
-        }
-    };
+    let Ctx { message, token } = ctx(state, id).await?;
+    let body = gmail::get_body(&state.http, &token, &message.remote_id).await?;
     state.db(|c| {
         db::set_body(c, id, &body)?;
         db::get_detail(c, id)
@@ -329,19 +308,8 @@ pub async fn download_attachment(
         .find(|a| a.id == attachment_id)
         .ok_or_else(|| msg("Attachment not found"))?
         .clone();
-    let Ctx {
-        account,
-        message,
-        token,
-    } = ctx(&state, &message_id).await?;
-    let bytes = match account.provider {
-        Provider::Google => {
-            gmail::get_attachment(&state.http, &token, &message.remote_id, &att.id).await?
-        }
-        Provider::Microsoft => {
-            graph::get_attachment(&state.http, &token, &message.remote_id, &att.id).await?
-        }
-    };
+    let Ctx { message, token } = ctx(&state, &message_id).await?;
+    let bytes = gmail::get_attachment(&state.http, &token, &message.remote_id, &att.id).await?;
     let dir = app
         .path()
         .download_dir()
@@ -386,64 +354,35 @@ fn unique_path(dir: PathBuf, name: &str) -> PathBuf {
 #[tauri::command]
 pub async fn set_read(state: St<'_>, id: String, read: bool) -> Result<()> {
     let c = ctx(&state, &id).await?;
-    match c.account.provider {
-        Provider::Google => {
-            let (add, remove): (&[&str], &[&str]) =
-                if read { (&[], &["UNREAD"]) } else { (&["UNREAD"], &[]) };
-            gmail::modify(&state.http, &c.token, &c.message.remote_id, add, remove).await?
-        }
-        Provider::Microsoft => graph::set_read(&state.http, &c.token, &c.message.remote_id, read).await?,
-    }
+    let (add, remove): (&[&str], &[&str]) = if read { (&[], &["UNREAD"]) } else { (&["UNREAD"], &[]) };
+    gmail::modify(&state.http, &c.token, &c.message.remote_id, add, remove).await?;
     state.db(|db| db::set_read(db, &id, read))
 }
 
 #[tauri::command]
 pub async fn set_starred(state: St<'_>, id: String, starred: bool) -> Result<()> {
     let c = ctx(&state, &id).await?;
-    match c.account.provider {
-        Provider::Google => {
-            let (add, remove): (&[&str], &[&str]) =
-                if starred { (&["STARRED"], &[]) } else { (&[], &["STARRED"]) };
-            gmail::modify(&state.http, &c.token, &c.message.remote_id, add, remove).await?
-        }
-        Provider::Microsoft => {
-            graph::set_flagged(&state.http, &c.token, &c.message.remote_id, starred).await?
-        }
-    }
+    let (add, remove): (&[&str], &[&str]) = if starred { (&["STARRED"], &[]) } else { (&[], &["STARRED"]) };
+    gmail::modify(&state.http, &c.token, &c.message.remote_id, add, remove).await?;
     state.db(|db| db::set_starred(db, &id, starred))
 }
 
+/// Moves a message to Inbox, Archive, Trash or Spam.
 #[tauri::command]
-/// Moves a message to Inbox, Archive, Trash or Spam. Returns its id afterwards: Outlook
-/// gives a moved message a new one, so moving it back (Undo) has to use that.
-pub async fn move_message(state: St<'_>, id: String, folder: Folder) -> Result<String> {
+pub async fn move_message(state: St<'_>, id: String, folder: Folder) -> Result<()> {
     let c = ctx(&state, &id).await?;
     let from = c.message.folder;
     if from == folder {
-        return Ok(id);
+        return Ok(());
     }
-    let new_remote_id = match c.account.provider {
-        Provider::Google => {
-            gmail::move_to(&state.http, &c.token, &c.message.remote_id, from, folder).await?;
-            None
-        }
-        Provider::Microsoft => {
-            Some(graph::move_to(&state.http, &c.token, &c.message.remote_id, folder).await?)
-        }
-    };
-    state.db(|db| db::set_folder(db, &id, folder, new_remote_id.as_deref()))?;
-    Ok(match new_remote_id {
-        Some(rid) => local_id(&c.account.id, &rid),
-        None => id,
-    })
+    gmail::move_to(&state.http, &c.token, &c.message.remote_id, from, folder).await?;
+    state.db(|db| db::set_folder(db, &id, folder))
 }
 
-/// Moves many messages to one folder: Gmail in batches of up to 1,000, Outlook a few at a
-/// time. Returns each message's id afterwards, in the order given (Outlook renames on move).
+/// Moves many messages to one folder, in batches of up to 1,000.
 #[tauri::command]
-pub async fn move_messages(state: St<'_>, ids: Vec<String>, folder: Folder) -> Result<Vec<String>> {
+pub async fn move_messages(state: St<'_>, ids: Vec<String>, folder: Folder) -> Result<()> {
     let rows = state.db(|c| ids.iter().map(|id| db::get_summary(c, id)).collect::<Result<Vec<_>>>())?;
-    let mut new_ids: HashMap<String, String> = HashMap::new();
     let mut by_account: HashMap<String, Vec<MessageSummary>> = HashMap::new();
     for m in rows.into_iter().filter(|m| m.folder != folder) {
         by_account.entry(m.account_id.clone()).or_default().push(m);
@@ -451,26 +390,11 @@ pub async fn move_messages(state: St<'_>, ids: Vec<String>, folder: Folder) -> R
     for (account_id, msgs) in by_account {
         let account = state.db(|c| db::get_account(c, &account_id))?;
         let token = state.access_token(&account).await?;
-        match account.provider {
-            Provider::Google => {
-                let remote: Vec<String> = msgs.iter().map(|m| m.remote_id.clone()).collect();
-                gmail::batch_move(&state.http, &token, &remote, folder).await?;
-                state.db(|c| msgs.iter().try_for_each(|m| db::set_folder(c, &m.id, folder, None)))?;
-            }
-            Provider::Microsoft => {
-                for chunk in msgs.chunks(4) {
-                    let jobs = chunk.iter().map(|m| graph::move_to(&state.http, &token, &m.remote_id, folder));
-                    let moved = futures::future::join_all(jobs).await;
-                    for (m, rid) in chunk.iter().zip(moved) {
-                        let rid = rid?;
-                        state.db(|c| db::set_folder(c, &m.id, folder, Some(&rid)))?;
-                        new_ids.insert(m.id.clone(), local_id(&account.id, &rid));
-                    }
-                }
-            }
-        }
+        let remote: Vec<String> = msgs.iter().map(|m| m.remote_id.clone()).collect();
+        gmail::batch_move(&state.http, &token, &remote, folder).await?;
+        state.db(|c| msgs.iter().try_for_each(|m| db::set_folder(c, &m.id, folder)))?;
     }
-    Ok(ids.into_iter().map(|id| new_ids.get(&id).cloned().unwrap_or(id)).collect())
+    Ok(())
 }
 
 // ---------- sending ----------
@@ -509,90 +433,68 @@ pub async fn send_message(state: St<'_>, message: OutgoingMessage) -> Result<()>
     let files = tauri::async_runtime::spawn_blocking(move || read_attachments(&paths))
         .await
         .map_err(|e| msg(e.to_string()))??;
-    // Outlook takes attachments inside one request of at most 4 MB (3 MB before base64);
     // Gmail allows 25 MB per message.
     let total: usize = files.iter().map(|f| f.data.len()).sum();
-    let limit_mb = if account.provider == Provider::Microsoft { 3 } else { 25 };
-    if total > limit_mb * 1024 * 1024 {
+    if total > 25 * 1024 * 1024 {
         return Err(msg(format!(
-            "Attachments come to {:.1} MB; {} accounts can send up to {limit_mb} MB from Relay.",
+            "Attachments come to {:.1} MB; Gmail accounts can send up to 25 MB from Relay.",
             total as f64 / 1_048_576.0,
-            if account.provider == Provider::Microsoft { "Microsoft" } else { "Gmail" },
         )));
     }
     let token = state.access_token(&account).await?;
 
-    match account.provider {
-        Provider::Google => {
-            let from = Address {
-                name: account.display_name.clone(),
-                email: account.email.clone(),
-            };
-            let mut text = m.body.clone();
-            let mut in_reply_to = None;
-            let mut references = None;
-            let mut thread_id = None;
-            if let Some(o) = &original {
-                let s = &o.summary;
-                match m.mode {
-                    ComposeMode::Reply | ComposeMode::ReplyAll => {
-                        text = format!(
-                            "{}\n\nOn {}, {} wrote:\n{}",
-                            m.body,
-                            mime::format_date(s.date),
-                            mime::display_address(&s.from),
-                            mime::quote(&original_text(o))
-                        );
-                        in_reply_to = s.message_id_hdr.clone();
-                        references = match (&s.references_hdr, &s.message_id_hdr) {
-                            (Some(r), Some(id)) => Some(format!("{r} {id}")),
-                            (None, Some(id)) => Some(id.clone()),
-                            (r, None) => r.clone(),
-                        };
-                        thread_id = s.thread_id.clone();
-                    }
-                    ComposeMode::Forward => {
-                        text = format!(
-                            "{}\n\n---------- Forwarded message ---------\nFrom: {}\nDate: {}\nSubject: {}\nTo: {}\n\n{}",
-                            m.body,
-                            mime::display_address(&s.from),
-                            mime::format_date(s.date),
-                            s.subject,
-                            join_addrs(&s.to),
-                            original_text(o)
-                        );
-                    }
-                    ComposeMode::New => {}
-                }
+    let from = Address {
+        name: account.display_name.clone(),
+        email: account.email.clone(),
+    };
+    let mut text = m.body.clone();
+    let mut in_reply_to = None;
+    let mut references = None;
+    let mut thread_id = None;
+    if let Some(o) = &original {
+        let s = &o.summary;
+        match m.mode {
+            ComposeMode::Reply | ComposeMode::ReplyAll => {
+                text = format!(
+                    "{}\n\nOn {}, {} wrote:\n{}",
+                    m.body,
+                    mime::format_date(s.date),
+                    mime::display_address(&s.from),
+                    mime::quote(&original_text(o))
+                );
+                in_reply_to = s.message_id_hdr.clone();
+                references = match (&s.references_hdr, &s.message_id_hdr) {
+                    (Some(r), Some(id)) => Some(format!("{r} {id}")),
+                    (None, Some(id)) => Some(id.clone()),
+                    (r, None) => r.clone(),
+                };
+                thread_id = s.thread_id.clone();
             }
-            let raw = mime::build_message(&OutgoingMime {
-                from: &from,
-                to: &to,
-                cc: &cc,
-                subject: &m.subject,
-                text: &text,
-                in_reply_to: in_reply_to.as_deref(),
-                references: references.as_deref(),
-                attachments: &files,
-            });
-            gmail::send(&state.http, &token, &raw, thread_id.as_deref()).await
-        }
-        Provider::Microsoft => {
-            let html = mime::text_to_html(&m.body);
-            match (&original, m.mode) {
-                (Some(o), ComposeMode::Reply) => {
-                    graph::respond(&state.http, &token, &o.summary.remote_id, "reply", &html, &to, &cc, &files).await
-                }
-                (Some(o), ComposeMode::ReplyAll) => {
-                    graph::respond(&state.http, &token, &o.summary.remote_id, "replyAll", &html, &to, &cc, &files).await
-                }
-                (Some(o), ComposeMode::Forward) => {
-                    graph::respond(&state.http, &token, &o.summary.remote_id, "forward", &html, &to, &cc, &files).await
-                }
-                _ => graph::send_mail(&state.http, &token, &m.subject, &html, &to, &cc, &files).await,
+            ComposeMode::Forward => {
+                text = format!(
+                    "{}\n\n---------- Forwarded message ---------\nFrom: {}\nDate: {}\nSubject: {}\nTo: {}\n\n{}",
+                    m.body,
+                    mime::display_address(&s.from),
+                    mime::format_date(s.date),
+                    s.subject,
+                    join_addrs(&s.to),
+                    original_text(o)
+                );
             }
+            ComposeMode::New => {}
         }
     }
+    let raw = mime::build_message(&OutgoingMime {
+        from: &from,
+        to: &to,
+        cc: &cc,
+        subject: &m.subject,
+        text: &text,
+        in_reply_to: in_reply_to.as_deref(),
+        references: references.as_deref(),
+        attachments: &files,
+    });
+    gmail::send(&state.http, &token, &raw, thread_id.as_deref()).await
 }
 
 fn file_name(path: &str) -> String {

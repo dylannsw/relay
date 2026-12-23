@@ -632,7 +632,7 @@
 /* A scrolling list that fades out at whichever edge has more beyond it, instead of being cut off
    (the model list). Like the columns above it follows the list's own scroll: each fade grows in
    over the first stretch of scrolling away from that end, and nothing shows when it doesn't scroll.
-   A mask changes no layout, so padding and position stay as they were. */
+   A mask changes no layout, so padding and position stay as they were. --fade-size sets its length. */
 @property --fade-top {
   syntax: "<length>";
   inherits: false;
@@ -644,10 +644,10 @@
   initial-value: 0px;
 }
 @keyframes scroll-edge-fade {
-  0% { --fade-top: 0px; --fade-bottom: 24px; }
-  15% { --fade-top: 24px; }
-  85% { --fade-bottom: 24px; }
-  100% { --fade-top: 24px; --fade-bottom: 0px; }
+  0% { --fade-top: 0px; --fade-bottom: var(--fade-size, 24px); }
+  15% { --fade-top: var(--fade-size, 24px); }
+  85% { --fade-bottom: var(--fade-size, 24px); }
+  100% { --fade-top: var(--fade-size, 24px); --fade-bottom: 0px; }
 }
 .fade-scroll {
   mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);

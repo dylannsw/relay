@@ -245,7 +245,7 @@ pub struct Answer {
     pub answers: Option<BTreeMap<String, String>>,
 }
 
-/// The CLIs Settings > Updates covers. Antigravity isn't one: it updates itself.
+/// The CLIs Relay checks for updates (Settings > Code > Agents). Antigravity isn't one: it updates itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Cli {
@@ -265,7 +265,7 @@ pub enum UpdatedBy {
     You,
 }
 
-/// Whether a CLI was found, for the Code page's setup state and Settings > Updates.
+/// Whether a CLI was found, for the Code page's setup state and Settings > Code > Agents.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliStatus {

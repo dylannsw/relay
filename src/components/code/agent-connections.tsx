@@ -1,24 +1,28 @@
-// Settings → Code: how Relay reaches Claude, Codex and Gemini (each CLI and the login it uses) and how
-// much of each plan's usage limits is used.
+// Settings > Code > Agents: how Relay reaches Claude, Codex and Gemini (each CLI, its version and updates, and
+// the login it uses) and how much of each plan's usage limits is used.
 import { useCallback, useEffect, useState } from "react";
-import { IconAlertCircle } from "@tabler/icons-react";
+import { IconAlertCircle, IconDownload, IconRefresh } from "@tabler/icons-react";
 import { AGENTS } from "@/agent/model-pick";
 import { ProviderIcon } from "@/agent/provider-icon";
-import type { AgentConnection, AgentUsage } from "@/agent/types";
+import type { AgentCli, AgentConnection, AgentUsage } from "@/agent/types";
 import { api, errorText } from "@/api";
 import { relativeTime } from "@/format";
 import { cn } from "@/lib/utils";
+import { checkCliUpdate, CLI_NAMES, CLIS, installCliUpdate, useUpdater, type CliUpdate } from "@/updater";
+import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { Tip } from "@/components/tip";
+import { UpdateLine } from "@/components/update-line";
 
 const NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini (Antigravity CLI)" } as const;
 /** What to run once to sign in, by agent. */
 const SIGN_IN = { claude: "claude", codex: "codex login", gemini: "agy" } as const;
 
 /** Reads every agent's connection; `reload` asks again (their usage is read fresh each time). */
-export function useAgentConnections() {
+function useAgentConnections() {
   const [list, setList] = useState<AgentConnection[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -37,26 +41,61 @@ export function useAgentConnections() {
   return { list, error, loading, reload };
 }
 
-export function AgentConnections({ list, error }: { list: AgentConnection[] | null; error: string | null }) {
-  if (error) {
-    return (
-      <p className="flex items-start gap-2 text-sm text-destructive">
-        <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
-        {error}
-      </p>
-    );
-  }
+export function AgentConnections() {
+  const { list, error, loading, reload } = useAgentConnections();
+  const { clis } = useUpdater();
+  const checking = loading || CLIS.some((cli) => clis[cli].status.kind === "checking");
   return (
-    <div className="flex flex-col gap-3">
-      {list
-        ? list.map((c) => <ConnectionCard key={c.provider} c={c} />)
-        : (["claude", "codex", "gemini"] as const).map((p) => <Skeleton key={p} className="h-40 rounded-xl" />)}
+    <div className="flex flex-col gap-4">
+      <div className="flex items-start justify-between gap-6">
+        <p className="text-sm text-muted-foreground">
+          Relay runs Claude Code, Codex and Gemini (through Antigravity CLI) on this PC, each with its own sign-in and plan limits.
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          disabled={checking}
+          onClick={() => {
+            void reload();
+            for (const cli of CLIS) void checkCliUpdate(cli);
+          }}
+        >
+          {checking ? <Spinner /> : <IconRefresh />}
+          Refresh
+        </Button>
+      </div>
+      {error ? (
+        <p className="flex items-start gap-2 text-sm text-destructive">
+          <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+          {error}
+        </p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {list
+            ? list.map((c) => <ConnectionCard key={c.provider} c={c} update={c.provider === "gemini" ? null : clis[c.provider]} />)
+            : (["claude", "codex", "gemini"] as const).map((p) => <Skeleton key={p} className="h-40 rounded-xl" />)}
+        </div>
+      )}
     </div>
   );
 }
 
-function ConnectionCard({ c }: { c: AgentConnection }) {
+/** What the version's tooltip says: how it stands against the newest one, when that's known. */
+function versionNote({ status, checkedAt }: CliUpdate) {
+  if (status.kind === "elsewhere") {
+    return status.by === "app" ? "Comes with the Codex app and updates with it" : "Relay can't update this copy. Update it the way you installed it";
+  }
+  if (status.kind === "current") return checkedAt ? `Up to date, checked ${relativeTime(checkedAt)}` : "Up to date";
+  return null;
+}
+
+/** `update`: the CLI's update state, or null for Antigravity, which updates itself. */
+function ConnectionCard({ c, update }: { c: AgentConnection; update: CliUpdate | null }) {
   const installed = !!c.path;
+  // The updater's reading is newer after an update; the connection's is there before any check.
+  const version = update?.installed ?? c.version;
+  const note = update && versionNote(update);
   const state = !installed ? "Not installed" : c.signedIn ? "Connected" : "Signed out";
   const who = c.signedIn ? [c.account, c.plan && `${c.plan} plan`].filter(Boolean).join(" · ") : null;
   return (
@@ -67,8 +106,16 @@ function ConnectionCard({ c }: { c: AgentConnection }) {
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium">{NAMES[c.provider]}</div>
-          <div className="truncate text-sm text-muted-foreground">
-            {who || (installed ? `Run ${SIGN_IN[c.provider]} once to sign in.` : "Relay can't find it on this PC.")}
+          <div className="flex text-sm text-muted-foreground">
+            <span className="truncate">
+              {who || (installed ? `Run ${SIGN_IN[c.provider]} once to sign in.` : "Relay can't find it on this PC.")}
+            </span>
+            {who && version && (
+              <span className="shrink-0 whitespace-pre">
+                {" · "}
+                {note ? <Tip label={note}><span>v{version}</span></Tip> : `v${version}`}
+              </span>
+            )}
           </div>
         </div>
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -76,7 +123,8 @@ function ConnectionCard({ c }: { c: AgentConnection }) {
           {state}
         </span>
       </div>
-      {installed && (
+      {installed && update && c.provider !== "gemini" && <CliUpdateRow cli={c.provider} status={update.status} />}
+      {installed && (c.signedIn || c.error) && (
         <>
           <Separator />
           <div className="flex flex-col gap-4 p-4">
@@ -87,16 +135,35 @@ function ConnectionCard({ c }: { c: AgentConnection }) {
                 {c.error}
               </p>
             )}
-            <Tip label={c.path} align="start">
-              <p className="truncate text-xs text-muted-foreground">
-                {c.version ? `Version ${c.version} · ` : ""}
-                {c.path}
-              </p>
-            </Tip>
           </div>
         </>
       )}
     </div>
+  );
+}
+
+/** A CLI's update, only while there's something to do or wait for. */
+function CliUpdateRow({ cli, status: s }: { cli: AgentCli; status: CliUpdate["status"] }) {
+  if (s.kind !== "available" && s.kind !== "updating" && s.kind !== "error") return null;
+  const name = CLI_NAMES[cli];
+  return (
+    <>
+      <Separator />
+      <div className="flex min-h-16 items-center gap-3 px-4 py-3.5">
+        {s.kind === "available" && (
+          <>
+            <UpdateLine icon={<IconDownload className="text-primary" />} detail="Sessions already open keep the old version until they restart.">
+              {name} {s.latest} is available
+            </UpdateLine>
+            <Button className="shrink-0" onClick={() => void installCliUpdate(cli)}>
+              Update
+            </Button>
+          </>
+        )}
+        {s.kind === "updating" && <UpdateLine icon={<Spinner />}>Updating {name} to {s.latest}…</UpdateLine>}
+        {s.kind === "error" && <UpdateLine icon={<IconAlertCircle className="text-destructive" />}>{s.message}</UpdateLine>}
+      </div>
+    </>
   );
 }
 

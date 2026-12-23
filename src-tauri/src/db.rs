@@ -1,5 +1,5 @@
 //! Local SQLite cache. The UI always reads from here, so the inbox is instant
-//! and works offline; sync keeps it up to date with each provider.
+//! and works offline; sync keeps it up to date with Gmail.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -8,8 +8,8 @@ use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExten
 
 use crate::error::Result;
 use crate::models::{
-    local_id, Account, Address, Attachment, FetchedBody, Folder, ListQuery, MessageDetail, MessageSummary,
-    Provider, SavedDraft,
+    Account, Address, Attachment, FetchedBody, Folder, ListQuery, MessageDetail, MessageSummary,
+    SavedDraft,
 };
 use crate::senders::SenderRow;
 
@@ -158,6 +158,7 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::history::SCHEMA)?;
     conn.execute_batch(crate::browser::downloads::SCHEMA)?;
     migrate_folders(conn)?;
+    remove_microsoft_accounts(conn)?;
     // Accounts still on a color from the original default palette move to the nearest
     // color in the current one. Colors picked by hand in Settings are left alone. Runs once.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -173,6 +174,13 @@ pub fn init(conn: &Connection) -> Result<()> {
              PRAGMA user_version = 1;",
         )?;
     }
+    Ok(())
+}
+
+/// Relay no longer supports Microsoft accounts. Deletes any an older version saved; their mail and
+/// drafts go with them (ON DELETE CASCADE, so foreign keys must be on).
+fn remove_microsoft_accounts(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM accounts WHERE provider = 'microsoft'", [])?;
     Ok(())
 }
 
@@ -229,27 +237,25 @@ pub fn now_ms() -> i64 {
 
 // ---------- accounts ----------
 
-const ACCOUNT_COLS: &str = "a.id, a.provider, a.email, a.display_name, a.label, a.color, a.last_sync, a.last_error,
+const ACCOUNT_COLS: &str = "a.id, a.email, a.display_name, a.label, a.color, a.last_sync, a.last_error,
      (SELECT COUNT(*) FROM messages m WHERE m.account_id = a.id AND m.folder = 'inbox' AND m.is_read = 0),
      a.scopes, a.calendar_sync, a.calendar_error";
 
 fn row_to_account(r: &Row) -> rusqlite::Result<Account> {
-    let provider: String = r.get(1)?;
     Ok(Account {
         id: r.get(0)?,
-        provider: Provider::parse(&provider).unwrap_or(Provider::Google),
-        email: r.get(2)?,
-        display_name: r.get(3)?,
-        label: r.get(4)?,
-        color: r.get(5)?,
-        last_sync: r.get(6)?,
-        last_error: r.get(7)?,
-        unread_count: r.get(8)?,
+        email: r.get(1)?,
+        display_name: r.get(2)?,
+        label: r.get(3)?,
+        color: r.get(4)?,
+        last_sync: r.get(5)?,
+        last_error: r.get(6)?,
+        unread_count: r.get(7)?,
         calendar_access: r
-            .get::<_, Option<String>>(9)?
+            .get::<_, Option<String>>(8)?
             .is_some_and(|s| crate::oauth::has_calendar_scopes(&s)),
-        calendar_sync: r.get(10)?,
-        calendar_error: r.get(11)?,
+        calendar_sync: r.get(9)?,
+        calendar_error: r.get(10)?,
     })
 }
 
@@ -268,10 +274,10 @@ pub fn get_account(c: &Connection, id: &str) -> Result<Account> {
     )?)
 }
 
-pub fn find_account(c: &Connection, provider: Provider, email: &str) -> Result<Option<String>> {
+pub fn find_account(c: &Connection, email: &str) -> Result<Option<String>> {
     Ok(c.query_row(
-        "SELECT id FROM accounts WHERE provider = ?1 AND lower(email) = lower(?2)",
-        params![provider.as_str(), email],
+        "SELECT id FROM accounts WHERE lower(email) = lower(?1)",
+        [email],
         |r| r.get(0),
     )
     .optional()?)
@@ -285,10 +291,9 @@ pub fn account_count(c: &Connection) -> Result<usize> {
 pub fn insert_account(c: &Connection, a: &Account, refresh_token: &[u8]) -> Result<()> {
     c.execute(
         "INSERT INTO accounts (id, provider, email, display_name, label, color, refresh_token, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         VALUES (?1, 'google', ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             a.id,
-            a.provider.as_str(),
             a.email,
             a.display_name,
             a.label,
@@ -466,19 +471,17 @@ pub fn upsert_messages(c: &Connection, msgs: &[MessageSummary]) -> Result<Upsert
     Ok(out)
 }
 
-/// Removes cached messages of an account (optionally only those in one folder) whose
-/// remote id isn't in `keep`.
+/// Removes cached messages of an account whose remote id isn't in `keep`.
 pub fn retain_messages(
     c: &Connection,
     account_id: &str,
-    folder: Option<Folder>,
     keep: &HashSet<String>,
 ) -> Result<usize> {
     let existing: Vec<String> = {
         let mut stmt = c.prepare(
-            "SELECT remote_id FROM messages WHERE account_id = ?1 AND (?2 IS NULL OR folder = ?2)",
+            "SELECT remote_id FROM messages WHERE account_id = ?1",
         )?;
-        let rows = stmt.query_map(params![account_id, folder.map(Folder::as_str)], |r| r.get(0))?;
+        let rows = stmt.query_map([account_id], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let tx = c.unchecked_transaction()?;
@@ -534,22 +537,9 @@ pub fn delete_by_remote(c: &Connection, account_id: &str, remote_id: &str) -> Re
     )?)
 }
 
-/// Records a move to another folder. Outlook assigns a new remote id on move; the row
-/// is re-keyed to it so the next sync recognises the message instead of duplicating it.
-pub fn set_folder(c: &Connection, id: &str, folder: Folder, new_remote_id: Option<&str>) -> Result<()> {
-    match new_remote_id {
-        Some(rid) => {
-            let account_id: String =
-                c.query_row("SELECT account_id FROM messages WHERE id = ?1", [id], |r| r.get(0))?;
-            c.execute(
-                "UPDATE messages SET id = ?2, remote_id = ?3, folder = ?4 WHERE id = ?1",
-                params![id, local_id(&account_id, rid), rid, folder.as_str()],
-            )?;
-        }
-        None => {
-            c.execute("UPDATE messages SET folder = ?2 WHERE id = ?1", params![id, folder.as_str()])?;
-        }
-    }
+/// Records a move to another folder.
+pub fn set_folder(c: &Connection, id: &str, folder: Folder) -> Result<()> {
+    c.execute("UPDATE messages SET folder = ?2 WHERE id = ?1", params![id, folder.as_str()])?;
     Ok(())
 }
 
@@ -762,7 +752,6 @@ mod tests {
     fn account(id: &str, email: &str) -> Account {
         Account {
             id: id.into(),
-            provider: Provider::Google,
             email: email.into(),
             display_name: String::new(),
             label: "Personal".into(),
@@ -862,7 +851,7 @@ mod tests {
         assert_eq!(accts.iter().find(|a| a.id == "a2").unwrap().unread_count, 1);
 
         let keep: HashSet<String> = ["m3".to_string()].into_iter().collect();
-        assert_eq!(retain_messages(&c, "a1", None, &keep).unwrap(), 1);
+        assert_eq!(retain_messages(&c, "a1", &keep).unwrap(), 1);
         assert_eq!(list_messages(&c, &ListQuery::default()).unwrap().len(), 2);
 
         delete_account(&c, "a1").unwrap();
@@ -888,22 +877,33 @@ mod tests {
         assert_eq!(count_messages(&c, &one_row).unwrap(), 2);
         assert_eq!(count_messages(&c, &ListQuery { folder: Folder::Spam, ..Default::default() }).unwrap(), 0);
 
-        // Gmail-style move: same id, new folder. Unread counts only cover the inbox.
-        set_folder(&c, "a1:m1", Folder::Archive, None).unwrap();
+        // A move keeps the id and changes the folder. Unread counts only cover the inbox.
+        set_folder(&c, "a1:m1", Folder::Archive).unwrap();
         assert_eq!(in_folder(Folder::Inbox), vec!["a1:m2"]);
         assert_eq!(in_folder(Folder::Archive), vec!["a1:m1"]);
         assert_eq!(list_accounts(&c).unwrap()[0].unread_count, 1);
 
-        // Outlook-style move: the message comes back with a new remote id.
-        set_folder(&c, "a1:m2", Folder::Trash, Some("m2-moved")).unwrap();
-        assert_eq!(in_folder(Folder::Trash), vec!["a1:m2-moved"]);
-        assert!(remote_exists(&c, "a1", "m2-moved").unwrap());
-        assert!(!remote_exists(&c, "a1", "m2").unwrap());
+    }
 
-        // Retaining one folder leaves the others alone.
-        retain_messages(&c, "a1", Some(Folder::Trash), &HashSet::new()).unwrap();
-        assert!(in_folder(Folder::Trash).is_empty());
-        assert_eq!(in_folder(Folder::Archive), vec!["a1:m1"]);
+    #[test]
+    fn removes_microsoft_accounts_and_their_mail() {
+        let c = test_db();
+        insert_account(&c, &account("a1", "me@gmail.com"), b"x").unwrap();
+        insert_account(&c, &account("a2", "me@outlook.com"), b"x").unwrap();
+        c.execute("UPDATE accounts SET provider = 'microsoft' WHERE id = 'a2'", []).unwrap();
+        upsert_messages(&c, &[msg("a1", "m1", 1, false, "One"), msg("a2", "m2", 2, false, "Two")]).unwrap();
+        c.execute("INSERT INTO drafts (id, account_id, updated_at, data) VALUES ('d1', 'a1', 1, '{}'), ('d2', 'a2', 1, '{}')", [])
+            .unwrap();
+
+        // Twice: it runs at every start.
+        init(&c).unwrap();
+        init(&c).unwrap();
+        let ids = |sql: &str| -> Vec<String> {
+            c.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(ids("SELECT id FROM accounts"), vec!["a1"]);
+        assert_eq!(ids("SELECT id FROM messages"), vec!["a1:m1"]);
+        assert_eq!(ids("SELECT id FROM drafts"), vec!["d1"]);
     }
 
     #[test]

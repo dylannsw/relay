@@ -21,6 +21,7 @@ export function MailWindow({
   footer,
   children,
   className,
+  frameClassName,
   onOpenAutoFocus,
   ...props
 }: Omit<ComponentProps<typeof DialogContent>, "title"> & {
@@ -29,6 +30,8 @@ export function MailWindow({
   title?: ReactNode;
   onClose: () => void;
   footer: ReactNode;
+  /** For the card the content sits on. */
+  frameClassName?: string;
 }) {
   return (
     <DialogContent
@@ -45,22 +48,23 @@ export function MailWindow({
       {...props}
     >
       {title || icon ? (
-        // The 38px close button sits 9px in from the top, so 9px in from the right too.
-        <div className="flex h-14 shrink-0 items-center gap-3 pr-2.25 pl-3.5">
+        // The 38px close button sits 9px in from the top, so 9px in from the right too. Its X is then 19px from
+        // the edge, and so is the icon.
+        <div className="flex h-14 shrink-0 items-center gap-2 pr-2.25 pl-4.75">
           {icon && (
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground [&_svg]:size-4.5">
-              {icon}
-            </span>
+            <span className="flex shrink-0 text-muted-foreground [&_svg]:size-5">{icon}</span>
           )}
           <div className="min-w-0 flex-1">{title}</div>
           <CloseButton onClose={onClose} />
         </div>
       ) : null}
-      {/* Without a header, the content shows its own CloseButton (the email card puts it beside the subject). */}
+      {/* Without a header, the content shows its own CloseButton (the email card puts it beside the subject).
+          Its corners are the window's 18px less the 8px between them, so the curves stay concentric. */}
       <div
         className={cn(
-          "frame mx-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-background text-foreground smooth-shadow-ring-xs",
+          "frame mx-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-control corner-smooth bg-background text-foreground smooth-shadow-ring-xs",
           !(title || icon) && "mt-2",
+          frameClassName,
         )}
       >
         {children}

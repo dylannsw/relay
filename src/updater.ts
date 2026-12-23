@@ -1,5 +1,5 @@
 // App updates: the installed version, checking GitHub Releases for a newer one, and installing it.
-// Settings > Updates shows this state; App runs the automatic check on launch and every few hours.
+// Settings > Updates shows Relay's state and Settings > Code > Agents each CLI's; App runs the automatic check on launch and every few hours.
 //
 // Tauri's updater reads latest.json from the endpoint in tauri.conf.json, checks the download's
 // signature against the public key there, then runs the installer (which closes and reopens Relay).
@@ -24,7 +24,7 @@ export type UpdateStatus =
 
 /** What each CLI is called in Settings and notifications. */
 export const CLI_NAMES: Record<AgentCli, string> = { claude: "Claude Code CLI", codex: "Codex CLI" };
-const CLIS = Object.keys(CLI_NAMES) as AgentCli[];
+export const CLIS = Object.keys(CLI_NAMES) as AgentCli[];
 
 /** A CLI Relay drives: what's installed against the newest published version. */
 export type CliUpdateStatus =

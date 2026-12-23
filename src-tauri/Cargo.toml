@@ -1,7 +1,7 @@
 [package]
 name = "relay"
 version = "0.1.0"
-description = "Unified inbox for Gmail and Microsoft accounts"
+description = "Unified inbox for Gmail accounts"
 edition = "2021"
 default-run = "relay"
 

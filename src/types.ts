@@ -1,6 +1,5 @@
 // Mirrors the Rust models in src-tauri/src/models.rs.
 
-export type Provider = "google" | "microsoft";
 
 export type Folder = "inbox" | "archive" | "trash" | "spam";
 
@@ -11,7 +10,6 @@ export interface Address {
 
 export interface Account {
   id: string;
-  provider: Provider;
   email: string;
   displayName: string;
   label: string;
@@ -62,9 +60,7 @@ export interface MessageDetail extends MessageSummary {
 export interface Config {
   googleClientId: string;
   googleClientSecret: string;
-  microsoftClientId: string;
   syncIntervalSecs: number;
-  messagesPerAccount: number;
   /** Rebound keyboard shortcuts: action id -> key ("" = unassigned). */
   shortcuts: Record<string, string>;
   /** Saved on its own with `saveTasksConfig`; `saveConfig` leaves it unchanged. */
