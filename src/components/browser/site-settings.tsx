@@ -344,7 +344,7 @@ function Tracking() {
       {(Object.keys(TRACKING_LEVELS) as TrackingLevel[]).map(id => (
         <button
           key={id} type="button" role="radio" data-site-row="" aria-checked={level === id} onClick={() => setTrackingLevel(id)}
-          className={cn("flex w-full flex-col rounded-md px-1.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50", level === id && "bg-foreground/10 shadow-[inset_0_0_0_1px_var(--border)]")}
+          className={cn("flex w-full flex-col rounded-md px-1.5 py-1.5 text-left transition-[background-color,box-shadow] duration-150 ease-(--ease-out-soft) outline-none focus-visible:ring-2 focus-visible:ring-ring/50", level === id && "bg-foreground/10 shadow-[inset_0_0_0_1px_var(--border)]")}
         >
           <span className="font-medium">{TRACKING_LEVELS[id].label}</span>
           <span className="text-xs leading-snug text-muted-foreground">{TRACKING_LEVELS[id].detail}</span>

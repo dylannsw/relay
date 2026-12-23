@@ -245,7 +245,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
                 )}
                 <TabsTrigger
                   value={x.id}
-                  className="h-9 flex-none justify-start gap-1.5 px-3 text-foreground/75 transition-colors duration-150 hover:text-foreground data-active:bg-tint-pressed data-active:text-foreground data-active:shadow-none group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-tint-pressed"
+                  className="h-9 flex-none justify-start gap-1.5 px-3 text-foreground/75 transition-colors duration-150 ease-(--ease-out-soft) hover:text-foreground data-active:bg-tint-pressed data-active:text-foreground data-active:shadow-none group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-tint-pressed"
                 >
                   <x.icon />
                   {x.label}

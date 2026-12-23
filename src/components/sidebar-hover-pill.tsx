@@ -34,7 +34,9 @@ function trackInput() {
  *
  * `rows` picks the rows it follows (the app sidebar's menu buttons by default). With `active`, the
  * pill fades out over the selected row instead of stacking on its fill, for translucent fills
- * where the two would add up; it still slides on from there to the next row.
+ * where the two would add up; it still slides on from there to the next row. Give those rows'
+ * fill the pill's own fade (duration-150 ease-(--ease-out-soft)), so one replaces the other evenly.
+ * Following the pointer, it notices `active` through aria-selected, aria-checked or data-selected.
  *
  * `follow="focus"` tracks the focused row instead of the hovered one, for menus: Radix focuses the
  * row under the pointer and the one the arrow keys reach, and focuses the menu itself when the
@@ -67,6 +69,9 @@ export function SidebarHoverPill({
     let row: HTMLElement | null = null;
     trackInput();
 
+    const fade = (el: HTMLElement) => {
+      pill.style.opacity = active && el.matches(active) ? "0" : "1";
+    };
     const place = (el: HTMLElement, slide: boolean) => {
       const h = host.getBoundingClientRect();
       const r = el.getBoundingClientRect();
@@ -80,7 +85,7 @@ export function SidebarHoverPill({
       pill.style.translate = `${(r.left - h.left) / sx + host.scrollLeft}px ${(r.top - h.top) / sy + host.scrollTop}px`;
       pill.style.width = `${r.width / sx}px`;
       pill.style.height = `${r.height / sy}px`;
-      pill.style.opacity = active && el.matches(active) ? "0" : "1";
+      fade(el);
     };
 
     const onLeave = () => {
@@ -106,10 +111,6 @@ export function SidebarHoverPill({
     const onSettle = () => {
       if (row && rowIsVisible()) place(row, true);
       else onLeave();
-    };
-    // Selecting the hovered row: once it shows as selected, the pill gives way to its fill.
-    const onClick = () => {
-      if (active) requestAnimationFrame(() => row?.isConnected && place(row, true));
     };
 
     // Moving the pointer from one row to the next, Radix focuses the menu itself in between (the old
@@ -164,18 +165,20 @@ export function SidebarHoverPill({
     host.addEventListener("pointerover", onOver);
     host.addEventListener("pointerleave", onLeave);
     host.addEventListener("animationend", onSettle);
-    host.addEventListener("click", onClick);
-    // A collapse can hide or remove the hovered row without another pointer event or animation.
+    // A collapse can hide or remove the hovered row without another pointer event or animation. The
+    // hovered row can also become selected (or stop being): the pill gives way in the same frame its
+    // fill starts. Watching the mark rather than clicks covers tabs, which select on press, and the keyboard.
     const rowChanges = new MutationObserver(() => {
-      if (row && !rowIsVisible()) onLeave();
+      if (!row) return;
+      if (rowIsVisible()) fade(row);
+      else onLeave();
     });
-    rowChanges.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+    rowChanges.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "aria-selected", "aria-checked", "data-selected"] });
     return () => {
       rowChanges.disconnect();
       host.removeEventListener("pointerover", onOver);
       host.removeEventListener("pointerleave", onLeave);
       host.removeEventListener("animationend", onSettle);
-      host.removeEventListener("click", onClick);
     };
   }, [rows, active, follow, selected]);
 
