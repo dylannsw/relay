@@ -1,5 +1,4 @@
 import { IconEdit, IconPaperclip, IconTrash } from "@tabler/icons-react";
-import { ShortcutKbd } from "@/components/shortcut-kbd";
 import { cn } from "@/lib/utils";
 import { listDate } from "@/format";
 import { PageHeader, PageTitle } from "@/components/page-header";
@@ -12,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { AccountChip } from "@/components/account-chip";
 import { listCard } from "@/components/list-card";
 import type { Account, SavedDraft } from "@/types";
+import { Tip } from "@/components/tip";
 
 const KIND: Record<SavedDraft["mode"], string | null> = { new: null, reply: "Reply", replyAll: "Reply all", forward: "Forward" };
 
@@ -33,17 +33,12 @@ export function DraftsList({ account, drafts, onOpen, onDelete, onCompose }: {
           )}
           {account && <AccountChip account={account} className="min-w-0" />}
         </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button size="sm" className="ml-auto shrink-0" onClick={onCompose}>
-              <IconEdit />
-              Compose
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            New message <ShortcutKbd id="compose" />
-          </TooltipContent>
-        </Tooltip>
+        <Tip shortcut="compose" align="end">
+          <Button size="sm" className="ml-auto shrink-0" onClick={onCompose}>
+            <IconEdit />
+            Compose
+          </Button>
+        </Tip>
       </PageHeader>
       {drafts.length === 0 ? (
         <Empty>
@@ -104,7 +99,7 @@ function DraftRow({ d, onOpen, onDelete }: { d: SavedDraft; onOpen: () => void; 
                   <span className="sr-only">Delete draft</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Delete draft</TooltipContent>
+              <TooltipContent align="end">Delete draft</TooltipContent>
             </Tooltip>
           </div>
         </div>

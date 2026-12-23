@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tip } from "@/components/tip";
 
 const NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini (Antigravity CLI)" } as const;
 /** What to run once to sign in, by agent. */
@@ -86,10 +87,12 @@ function ConnectionCard({ c }: { c: AgentConnection }) {
                 {c.error}
               </p>
             )}
-            <p className="truncate text-xs text-muted-foreground" title={c.path ?? undefined}>
-              {c.version ? `Version ${c.version} · ` : ""}
-              {c.path}
-            </p>
+            <Tip label={c.path} align="start">
+              <p className="truncate text-xs text-muted-foreground">
+                {c.version ? `Version ${c.version} · ` : ""}
+                {c.path}
+              </p>
+            </Tip>
           </div>
         </>
       )}

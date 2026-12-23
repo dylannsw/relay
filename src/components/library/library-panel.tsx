@@ -27,6 +27,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
+import { Tip } from "@/components/tip";
 
 /** Rows asked for at a time; the list asks for the next page when its end scrolls into view. */
 const PAGE = 50;
@@ -273,11 +274,13 @@ function DownloadRow({ row, act, ask }: { row: BrowserDownload; act: (action: Do
         </svg>
       ) : status === "blocked" ? <IconShieldX className="size-5 shrink-0 text-destructive" />
         : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
-      <button type="button" disabled={!complete} onClick={() => row.risky ? ask() : act("open")} title={row.name}
-        className="flex min-w-0 flex-1 flex-col text-left group-focus-within/row:pr-16 group-hover/row:pr-16">
-        <bdi className="w-full truncate text-sm font-medium">{row.name}</bdi>
-        <span className="w-full truncate text-xs text-muted-foreground" title={detail}>{detail}</span>
-      </button>
+      <Tip label={row.name} cut align="start">
+        <button type="button" disabled={!complete} onClick={() => row.risky ? ask() : act("open")}
+          className="flex min-w-0 flex-1 flex-col text-left group-focus-within/row:pr-16 group-hover/row:pr-16">
+          <bdi className="w-full truncate text-sm font-medium">{row.name}</bdi>
+          <span className="w-full truncate text-xs text-muted-foreground">{detail}</span>
+        </button>
+      </Tip>
       <div className="absolute top-1/2 right-1.5 flex -translate-y-1/2 gap-0.5 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
         {live ? <>
           {active ? <RowAction label="Pause download" onClick={() => act("pause")}><IconPlayerPause /></RowAction>
@@ -443,7 +446,7 @@ function RowAction({ label, onClick, children }: { label: string; onClick: () =>
       <TooltipTrigger asChild>
         <Button variant="ghost" size="icon-xs" aria-label={label} onClick={onClick}>{children}</Button>
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent align="end">{label}</TooltipContent>
     </Tooltip>
   );
 }

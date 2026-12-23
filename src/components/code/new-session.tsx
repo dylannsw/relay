@@ -25,6 +25,7 @@ import type { AgentMode, AgentProvider, AgentSession } from "@/agent/types";
 import { ModeMenu, ModelMenu } from "./conversation";
 import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
+import { Tip } from "@/components/tip";
 
 /**
  * What the mode and model menus show before the session exists: a stand-in that hasn't started,
@@ -64,13 +65,15 @@ function FolderMenu({ projects, current, onPick, onOpen }: {
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" size="sm" className="text-muted-foreground" title={current?.path}>
-          <IconFolder />
-          <span className="max-w-40 truncate">{current?.name ?? "Choose Folder"}</span>
-          <IconChevronDown />
-        </Button>
-      </DropdownMenuTrigger>
+      <Tip label={current?.path} align="start">
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="outline" size="sm" className="text-muted-foreground">
+            <IconFolder />
+            <span className="max-w-40 truncate">{current?.name ?? "Choose Folder"}</span>
+            <IconChevronDown />
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
       <DropdownMenuContent side="top" align="start" className="w-64">
         {projects.length > 0 && (
           <>
@@ -152,25 +155,25 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
             <p className="mb-2 px-1 text-sm text-muted-foreground">Where should it work?</p>
             <div role="listbox" aria-label="Folder" className="flex flex-col gap-1 rounded-[10px] border bg-card p-[3px]">
               {agent.projects.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="option"
-                  aria-selected={p.id === projectId}
-                  title={p.path}
-                  onClick={() => {
-                    setProjectId(p.id);
-                    box.current?.focus();
-                  }}
-                  className={cn(
-                    "flex h-9 items-center gap-2.5 rounded-[7px] px-2.5 text-left text-sm outline-hidden hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring",
-                    p.id === projectId && "bg-muted",
-                  )}
-                >
-                  <IconDeviceLaptop className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  {p.id === projectId && <IconCheck className="size-4 shrink-0" />}
-                </button>
+                <Tip key={p.id} label={p.path} align="start">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={p.id === projectId}
+                    onClick={() => {
+                      setProjectId(p.id);
+                      box.current?.focus();
+                    }}
+                    className={cn(
+                      "flex h-9 items-center gap-2.5 rounded-[7px] px-2.5 text-left text-sm outline-hidden hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring",
+                      p.id === projectId && "bg-muted",
+                    )}
+                  >
+                    <IconDeviceLaptop className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {p.id === projectId && <IconCheck className="size-4 shrink-0" />}
+                  </button>
+                </Tip>
               ))}
               <button
                 type="button"

@@ -25,6 +25,7 @@ import type { Draft } from "./event-editor";
 import { draftStyle, eventStyle, timeRange } from "./event-style";
 import { PromptHost } from "./prompt-host";
 import { PageHeader, PageTitle } from "@/components/page-header";
+import { Tip } from "@/components/tip";
 
 /** Times snap to quarter hours when dragging. */
 const SNAP = 15;
@@ -861,19 +862,14 @@ export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void })
     <div className="relative flex h-full flex-col">
       {/* Out of the way while the picked events are being dragged. */}
       <SelectionBar open={pickedEvents.length > 0 && !moving} label={`${pickedEvents.length} selected`} onClear={() => setPicked(NONE_PICKED)}>
-        <SelectionBarAction label="Delete" text="Delete" icon={<IconTrash />} hint="Delete selected events" fixedKey="Delete" destructive onClick={deletePicked} />
+        <SelectionBarAction label="Delete" text="Delete" icon={<IconTrash />} fixedKey="Delete" destructive onClick={deletePicked} />
       </SelectionBar>
       <CalendarHeader title={<MonthTitle {...rangeTitle(viewFrom, addDays(viewTo, -1))} />}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="outline" size="sm" onClick={() => goTo(todayIdx)}>
-              Today
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            Go to today <Kbd>T</Kbd>
-          </TooltipContent>
-        </Tooltip>
+        <Tip keys="T">
+          <Button variant="outline" size="sm" onClick={() => goTo(todayIdx)}>
+            Today
+          </Button>
+        </Tip>
         <div className="flex">
           <Tooltip>
             <TooltipTrigger asChild>

@@ -16,6 +16,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace";
+import { Tip } from "@/components/tip";
 
 /**
  * The Claude app's inline visuals: its `show_widget` tool takes an SVG or an HTML fragment
@@ -253,17 +254,18 @@ export function Visual({ item }: { item: AgentToolItem }) {
             />
           )}
           <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Visual options"
-                title="Visual options"
-                className="absolute top-2 right-2 bg-background/80 opacity-0 backdrop-blur transition-opacity group-hover/visual:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
-              >
-                <IconDots />
-              </Button>
-            </DropdownMenuTrigger>
+            <Tip label="Visual options" align="end">
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Visual options"
+                  className="absolute top-2 right-2 bg-background/80 opacity-0 backdrop-blur transition-opacity group-hover/visual:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+                >
+                  <IconDots />
+                </Button>
+              </DropdownMenuTrigger>
+            </Tip>
             <DropdownMenuContent side="bottom" align="end" className="w-max">
               <DropdownMenuItem onSelect={copyImage}>
                 <IconCopy /> Copy Image

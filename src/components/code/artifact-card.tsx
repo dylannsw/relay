@@ -2,6 +2,7 @@
 import { IconChevronRight, IconPalette } from "@tabler/icons-react";
 import type { AgentItem, AgentToolItem } from "@/agent/types";
 import { openLink } from "@/browser/links";
+import { Tip } from "@/components/tip";
 
 /**
  * Pages Claude publishes to claude.ai (artifacts), from the Claude app's artifacts server. A
@@ -61,18 +62,19 @@ export function ArtifactCard({ item }: { item: AgentToolItem }) {
   return (
     // The menus' frosted glass, with the icon's purple glowing through from behind it. The icon and
     // the chevron sit the same 16px in from each side; the glow is centred on the icon (16px + half its 20px), so the title reads centred between them.
-    <button
-      type="button"
-      onClick={open}
-      title={a.url}
-      data-variant="glass"
-      className="menu-glass group/artifact relative flex w-full max-w-[420px] items-center gap-3 overflow-hidden rounded-[12px] px-4 py-[18px] text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
-      <span aria-hidden className="pointer-events-none absolute top-1/2 left-[26px] size-6 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#8b7cf6]/45 blur-sm dark:bg-[#8b7cf6]/40" />
-      <IconPalette aria-hidden className="relative size-5 shrink-0 text-[#7a68f0] dark:text-[#a99bff]" />
-      <span className="relative min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</span>
-      <IconChevronRight aria-hidden className="relative size-5 shrink-0 text-muted-foreground transition-transform group-hover/artifact:translate-x-0.5" />
-      <span className="sr-only">Open in your browser</span>
-    </button>
+    <Tip label={a.url} align="start">
+      <button
+        type="button"
+        onClick={open}
+        data-variant="glass"
+        className="menu-glass group/artifact relative flex w-full max-w-[420px] items-center gap-3 overflow-hidden rounded-[12px] px-4 py-[18px] text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <span aria-hidden className="pointer-events-none absolute top-1/2 left-[26px] size-6 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#8b7cf6]/45 blur-sm dark:bg-[#8b7cf6]/40" />
+        <IconPalette aria-hidden className="relative size-5 shrink-0 text-[#7a68f0] dark:text-[#a99bff]" />
+        <span className="relative min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</span>
+        <IconChevronRight aria-hidden className="relative size-5 shrink-0 text-muted-foreground transition-transform group-hover/artifact:translate-x-0.5" />
+        <span className="sr-only">Open in your browser</span>
+      </button>
+    </Tip>
   );
 }

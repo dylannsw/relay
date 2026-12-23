@@ -296,7 +296,7 @@ function ToolbarButton({ label, onClick, active, destructive, children }: {
           <span className="sr-only">{label}</span>
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent align="end">{label}</TooltipContent>
     </Tooltip>
   );
 }

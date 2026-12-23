@@ -74,6 +74,7 @@ import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, C
 import { isTauri, type BrowserTabInfo } from "@/api";
 import { TabHoverCards, tabTitle } from "@/components/browser/tab-hover-card";
 import { BrowserFavicon } from "@/components/browser/favicon";
+import { Tip } from "@/components/tip";
 
 /**
  * Home, or the Tasks list (optionally filtered to a section). Mail: all inboxes and groups show
@@ -242,7 +243,6 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
             isActive={viewing && !open}
             {...stop({ kind: "account", id: a.id, folder: "inbox" })}
             className="relative"
-            title={`${a.provider === "google" ? "Gmail" : "Microsoft"} · ${a.label} · synced ${relativeTime(a.lastSync)}`}
           >
             {a.lastError ? (
               <IconAlertCircle className="text-destructive" />
@@ -252,7 +252,9 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
                 <ColorDot color={a.color} />
               </span>
             )}
-            <span className="min-w-0 flex-1 truncate">{a.email}</span>
+            <Tip label={`${a.provider === "google" ? "Gmail" : "Microsoft"} · ${a.label} · synced ${relativeTime(a.lastSync)}`} align="start" className="max-w-48">
+              <span className="min-w-0 flex-1 truncate">{a.email}</span>
+            </Tip>
             <RowChevron open={open} />
           </SidebarMenuButton>
         </CollapsibleTrigger>
@@ -270,7 +272,7 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
                       </button>
                     </SidebarMenuSubButton>
                   </TooltipTrigger>
-                  <TooltipContent className="max-w-72">
+                  <TooltipContent align="start" className="max-w-48">
                     {a.lastError}
                   </TooltipContent>
                 </Tooltip>
@@ -724,12 +726,13 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
               <span className="relative flex items-center gap-1.5">
                 {m.label}
                 {m.id === "code" && waiting > 0 && (
-                  <span
-                    className="waiting-dot shrink-0"
-                    role="status"
-                    aria-label={`${waiting} session${waiting === 1 ? "" : "s"} waiting for you`}
-                    title={`${waiting} session${waiting === 1 ? "" : "s"} waiting for you`}
-                  />
+                  <Tip label={`${waiting} session${waiting === 1 ? "" : "s"} waiting for you`} align="end">
+                    <span
+                      className="waiting-dot shrink-0"
+                      role="status"
+                      aria-label={`${waiting} session${waiting === 1 ? "" : "s"} waiting for you`}
+                    />
+                  </Tip>
                 )}
               </span>
             </TabsTrigger>

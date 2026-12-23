@@ -2,9 +2,8 @@ import { useRef, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { IconX } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ShortcutKbd } from "@/components/shortcut-kbd";
 import type { ShortcutId } from "@/shortcuts";
+import { Tip } from "@/components/tip";
 
 /** Space to leave at the end of a scrolling list while the bar is up: its height, its 20px lift and a little air. */
 export const SELECTION_BAR_ROOM = 86;
@@ -90,7 +89,7 @@ export function SelectionBarAction(props: {
   icon?: ReactNode;
   /** Visible text; without it the button is icon-only and `label` is its tooltip. */
   text?: string;
-  /** Tooltip text when it should say more than the label. */
+  /** Tooltip text, for a button whose own text doesn't say enough. */
   hint?: string;
   shortcut?: ShortcutId;
   fixedKey?: string;
@@ -100,26 +99,21 @@ export function SelectionBarAction(props: {
 }) {
   const withText = !!props.text;
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          disabled={props.disabled}
-          data-destructive={props.destructive || undefined}
-          onClick={props.onClick}
-          className={cn(
-            "sb-action flex h-9.5 shrink-0 items-center justify-center gap-1.5 rounded-[10px] text-sm font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4.5 [&_svg]:shrink-0",
-            // The icon side gets 4px less padding, so icon and text look evenly spaced.
-            withText ? cn("sb-chip", props.icon ? "pr-3.5 pl-2.5" : "px-3.5") : "w-9.5",
-          )}
-        >
-          {props.icon}
-          {withText ? props.text : <span className="sr-only">{props.label}</span>}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>
-        {props.hint ?? props.label} <ShortcutKbd id={props.shortcut} keys={props.fixedKey} />
-      </TooltipContent>
-    </Tooltip>
+    <Tip label={props.hint ?? (withText ? undefined : props.label)} shortcut={props.shortcut} keys={props.fixedKey}>
+      <button
+        type="button"
+        disabled={props.disabled}
+        data-destructive={props.destructive || undefined}
+        onClick={props.onClick}
+        className={cn(
+          "sb-action flex h-9.5 shrink-0 items-center justify-center gap-1.5 rounded-[10px] text-sm font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4.5 [&_svg]:shrink-0",
+          // The icon side gets 4px less padding, so icon and text look evenly spaced.
+          withText ? cn("sb-chip", props.icon ? "pr-3.5 pl-2.5" : "px-3.5") : "w-9.5",
+        )}
+      >
+        {props.icon}
+        {withText ? props.text : <span className="sr-only">{props.label}</span>}
+      </button>
+    </Tip>
   );
 }

@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { FileIcon } from "./file-icon";
 import { DiffStat, FileDiff, langOf, type DiffRow } from "./code-view";
+import { Tip } from "@/components/tip";
 
 /** One file of a git diff: its path as git names it, what happened to it, and its hunks. */
 export type GitFile = {
@@ -93,21 +94,22 @@ export function FileSection({
   const Chevron = open ? IconChevronDown : IconChevronRight;
   return (
     <section ref={sectionRef} aria-label={path} className="border-b last:border-b-0">
-      <button
-        type="button"
-        onClick={onToggle}
-        disabled={folder}
-        aria-expanded={folder ? undefined : open}
-        title={path}
-        className="sticky top-0 z-10 flex h-10 w-full items-center gap-2 border-b bg-background px-3 text-left text-sm outline-none enabled:hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
-      >
-        <Chevron className={cn("size-4 shrink-0 text-muted-foreground", folder && "invisible")} />
-        {folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={path} />}
-        {/* The folder gives way first, then the name. */}
-        <span className={cn("min-w-0 truncate", isNew && "text-success")}>{baseName(path)}</span>
-        {dirName(path) && <span className="min-w-0 shrink-[100] truncate text-muted-foreground">{dirName(path)}</span>}
-        <span className="ml-auto shrink-0 pl-2 tabular-nums">{note ?? (stat && <DiffStat {...stat} />)}</span>
-      </button>
+      <Tip label={path} cut align="start">
+        <button
+          type="button"
+          onClick={onToggle}
+          disabled={folder}
+          aria-expanded={folder ? undefined : open}
+          className="sticky top-0 z-10 flex h-10 w-full items-center gap-2 border-b bg-background px-3 text-left text-sm outline-none enabled:hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        >
+          <Chevron className={cn("size-4 shrink-0 text-muted-foreground", folder && "invisible")} />
+          {folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={path} />}
+          {/* The folder gives way first, then the name. */}
+          <span className={cn("min-w-0 truncate", isNew && "text-success")}>{baseName(path)}</span>
+          {dirName(path) && <span className="min-w-0 shrink-[100] truncate text-muted-foreground">{dirName(path)}</span>}
+          <span className="ml-auto shrink-0 pl-2 tabular-nums">{note ?? (stat && <DiffStat {...stat} />)}</span>
+        </button>
+      </Tip>
       {open && children}
     </section>
   );
@@ -483,22 +485,28 @@ export function GitDiffPanel({
           <IconArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
           working tree
         </span>
-        <Button variant="ghost" size="icon-sm" title="Refresh" onClick={diff.reload}>
-          <IconRefresh />
-        </Button>
+        <Tip label="Refresh" align="end">
+          <Button variant="ghost" size="icon-sm" aria-label="Refresh" onClick={diff.reload}>
+            <IconRefresh />
+          </Button>
+        </Tip>
         {/* Every file folded while any is open; otherwise every file open. One icon for both. */}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          title={allClosed ? "Expand all" : "Collapse all"}
-          disabled={!canFold}
-          onClick={foldAll}
-        >
-          <IconArrowAutofitHeight />
-        </Button>
-        <Button variant="ghost" size="icon-sm" title={list ? "Hide the file list" : "Show the file list"} aria-pressed={list} onClick={() => setList((l) => !l)}>
-          <IconListDetails />
-        </Button>
+        <Tip label={allClosed ? "Expand all" : "Collapse all"} align="end">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={allClosed ? "Expand all" : "Collapse all"}
+            disabled={!canFold}
+            onClick={foldAll}
+          >
+            <IconArrowAutofitHeight />
+          </Button>
+        </Tip>
+        <Tip label={list ? "Hide the file list" : "Show the file list"} align="end">
+          <Button variant="ghost" size="icon-sm" aria-label={list ? "Hide the file list" : "Show the file list"} aria-pressed={list} onClick={() => setList((l) => !l)}>
+            <IconListDetails />
+          </Button>
+        </Tip>
         <Button variant="ghost" size="icon-sm" onClick={onClose}>
           <IconX />
           <span className="sr-only">Close</span>
@@ -535,23 +543,23 @@ export function GitDiffPanel({
             <div className="no-scrollbar min-h-0 w-60 shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-l">
               <div className="flex flex-col gap-1 p-1.5">
                 {files.map((f) => (
-                  <button
-                    key={f.path}
-                    type="button"
-                    title={f.path}
-                    onClick={() => jump(f.path)}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
-                      active === f.path && "bg-muted",
-                    )}
-                  >
-                    {f.folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={f.path} />}
-                    <span className={cn("min-w-0 truncate", f.status === "added" && "text-success")}>{baseName(f.path)}</span>
-                    {dirName(f.path) && <span className="min-w-0 shrink-[100] truncate text-xs text-muted-foreground">{dirName(f.path)}</span>}
-                    <span className="ml-auto shrink-0 pl-1 text-xs tabular-nums">
-                      {f.folder ? <span className="text-muted-foreground">{f.folder.toLocaleString()} files</span> : f.viewed ? <span className="text-muted-foreground">{viewedNote(f)}</span> : <DiffStat added={f.added} removed={f.removed} />}
-                    </span>
-                  </button>
+                  <Tip key={f.path} label={f.path} align="end">
+                    <button
+                      type="button"
+                      onClick={() => jump(f.path)}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                        active === f.path && "bg-muted",
+                      )}
+                    >
+                      {f.folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={f.path} />}
+                      <span className={cn("min-w-0 truncate", f.status === "added" && "text-success")}>{baseName(f.path)}</span>
+                      {dirName(f.path) && <span className="min-w-0 shrink-[100] truncate text-xs text-muted-foreground">{dirName(f.path)}</span>}
+                      <span className="ml-auto shrink-0 pl-1 text-xs tabular-nums">
+                        {f.folder ? <span className="text-muted-foreground">{f.folder.toLocaleString()} files</span> : f.viewed ? <span className="text-muted-foreground">{viewedNote(f)}</span> : <DiffStat added={f.added} removed={f.removed} />}
+                      </span>
+                    </button>
+                  </Tip>
                 ))}
               </div>
             </div>

@@ -24,11 +24,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { EmailFrame } from "@/components/email-frame";
 import { AccountChip } from "@/components/account-chip";
-import { ShortcutKbd } from "@/components/shortcut-kbd";
 import type { ShortcutId } from "@/shortcuts";
 import { CloseButton, DetailRow, MailWindow, PersonChip } from "@/components/mail-window";
 import type { Account, Folder, MessageDetail } from "@/types";
 import { fileSize, fullDate, senderName } from "@/format";
+import { Tip } from "@/components/tip";
 
 interface Props {
   open: boolean;
@@ -65,25 +65,22 @@ function ToolButton(props: {
   text?: boolean;
   variant?: "ghost" | "outline" | "default" | "tinted" | "mustard";
   destructive?: boolean;
+  /** The tooltip's: `start` or `end` for a button at that end of the window. */
+  align?: "start" | "end";
   children: ReactNode;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant={props.destructive ? "destructive" : (props.variant ?? "ghost")}
-          size={props.text ? "default" : "icon-sm"}
-          disabled={props.disabled}
-          onClick={props.onClick}
-        >
-          {props.children}
-          {props.text ? props.label : <span className="sr-only">{props.label}</span>}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>
-        {props.label} <ShortcutKbd id={props.shortcut} />
-      </TooltipContent>
-    </Tooltip>
+    <Tip label={props.text ? undefined : props.label} shortcut={props.shortcut} align={props.align}>
+      <Button
+        variant={props.destructive ? "destructive" : (props.variant ?? "ghost")}
+        size={props.text ? "default" : "icon-sm"}
+        disabled={props.disabled}
+        onClick={props.onClick}
+      >
+        {props.children}
+        {props.text ? props.label : <span className="sr-only">{props.label}</span>}
+      </Button>
+    </Tip>
   );
 }
 
@@ -111,7 +108,7 @@ export function MailReader(p: Props) {
         onClose={() => p.onClose()}
         footer={
           <>
-            <ToolButton label="Previous" shortcut="prev" disabled={p.position <= 1} onClick={p.onPrev}>
+            <ToolButton align="start" label="Previous" shortcut="prev" disabled={p.position <= 1} onClick={p.onPrev}>
               <IconChevronLeft />
             </ToolButton>
             <span className="min-w-12 text-center text-xs text-muted-foreground tabular-nums">
@@ -150,13 +147,13 @@ export function MailReader(p: Props) {
               <IconStar className={cn("transition-colors", d?.isStarred && "fill-current")} />
             </ToolButton>
             <div className="ml-auto flex items-center gap-2">
-              <ToolButton text variant="outline" label="Reply all" shortcut="replyAll" disabled={off} onClick={p.onReplyAll}>
+              <ToolButton text align="end" variant="outline" label="Reply all" shortcut="replyAll" disabled={off} onClick={p.onReplyAll}>
                 <IconArrowBackUpDouble />
               </ToolButton>
-              <ToolButton text variant="outline" label="Forward" shortcut="forward" disabled={off} onClick={p.onForward}>
+              <ToolButton text align="end" variant="outline" label="Forward" shortcut="forward" disabled={off} onClick={p.onForward}>
                 <IconArrowForwardUp />
               </ToolButton>
-              <ToolButton text variant="default" label="Reply" shortcut="reply" disabled={off} onClick={p.onReply}>
+              <ToolButton text align="end" variant="default" label="Reply" shortcut="reply" disabled={off} onClick={p.onReply}>
                 <IconArrowBackUp />
               </ToolButton>
             </div>

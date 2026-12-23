@@ -40,6 +40,7 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { fileParts } from "./attach";
+import { Tip } from "@/components/tip";
 
 type Icon = ComponentType<{ className?: string; stroke?: number }>;
 
@@ -77,14 +78,16 @@ export function FileTile({ path, className, children }: { path: string; classNam
   const { name, ext } = fileParts(path);
   const Icon = fileIcon(ext);
   return (
-    <div title={path} className={cn("relative flex flex-col items-start justify-between rounded-md corner-smooth border bg-muted p-3 dark:bg-background", className)}>
-      {/* The glyph sits a few px inside its 24px box; pulled out so its edges line up with the text and the 12px padding. */}
-      <Icon className="-mt-1 -ml-1.5 size-9 text-muted-foreground" stroke={1.5} />
-      <div className="w-full min-w-0">
-        {ext && <div className="text-xs font-medium text-foreground">{ext}</div>}
-        <div className="line-clamp-2 break-all text-xs text-muted-foreground">{name}</div>
+    <Tip label={path}>
+      <div className={cn("relative flex flex-col items-start justify-between rounded-md corner-smooth border bg-muted p-3 dark:bg-background", className)}>
+        {/* The glyph sits a few px inside its 24px box; pulled out so its edges line up with the text and the 12px padding. */}
+        <Icon className="-mt-1 -ml-1.5 size-9 text-muted-foreground" stroke={1.5} />
+        <div className="w-full min-w-0">
+          {ext && <div className="text-xs font-medium text-foreground">{ext}</div>}
+          <div className="line-clamp-2 break-all text-xs text-muted-foreground">{name}</div>
+        </div>
+        {children}
       </div>
-      {children}
-    </div>
+    </Tip>
   );
 }

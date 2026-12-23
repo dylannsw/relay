@@ -6,6 +6,7 @@ import { useSidebar } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 import { dismissDownload, useDownloads } from "@/downloads/store";
 import { setLibrary, useLibrary } from "@/library/store";
+import { Tip } from "@/components/tip";
 
 const SETTLED_MS = 10000;
 
@@ -175,30 +176,31 @@ function Card({ row, index, count, expanded, offset, height, paused, onHeight }:
       style={style}
       inert={tucked || hidden || undefined}
     >
-      <button
-        type="button"
-        onClick={() => { if (!live) dismissDownload(row.id); setLibrary(true, "downloads"); }}
-        title={row.name}
-        className={cn("corner-smooth smooth-shadow-ring-xs block w-full min-w-0 overflow-hidden rounded-[10px] bg-background text-left dark:bg-input/40", !isFront && "h-full")}
-      >
-        <div
-          ref={content}
-          className={cn("flex min-w-0 items-center gap-2.5 py-2 pr-8 pl-2.5 transition-opacity duration-400 ease-[ease]", tucked && "opacity-0")}
+      <Tip label={row.name} cut align="start">
+        <button
+          type="button"
+          onClick={() => { if (!live) dismissDownload(row.id); setLibrary(true, "downloads"); }}
+          className={cn("corner-smooth smooth-shadow-ring-xs block w-full min-w-0 overflow-hidden rounded-[10px] bg-background text-left dark:bg-input/40", !isFront && "h-full")}
         >
-          {live ? (
-            <svg viewBox="0 0 24 24" role="progressbar" aria-label={row.name} aria-valuenow={percent}
-              className={cn("size-5 shrink-0 -rotate-90", row.status === "active" ? "text-(--brand)" : "text-muted-foreground", row.status === "active" && percent === undefined && "motion-safe:animate-spin")}>
-              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" />
-              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" pathLength="100" strokeDasharray={`${percent ?? 28} 100`} />
-            </svg>
-          ) : row.status === "blocked" ? <IconShieldX className="size-5 shrink-0 text-destructive" />
-            : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
-          <span className="flex min-w-0 flex-1 flex-col">
-            <bdi className="w-full truncate text-xs font-medium">{row.name}</bdi>
-            <span className="w-full truncate text-[11px] text-muted-foreground">{detail(row)}</span>
-          </span>
-        </div>
-      </button>
+          <div
+            ref={content}
+            className={cn("flex min-w-0 items-center gap-2.5 py-2 pr-8 pl-2.5 transition-opacity duration-400 ease-[ease]", tucked && "opacity-0")}
+          >
+            {live ? (
+              <svg viewBox="0 0 24 24" role="progressbar" aria-label={row.name} aria-valuenow={percent}
+                className={cn("size-5 shrink-0 -rotate-90", row.status === "active" ? "text-(--brand)" : "text-muted-foreground", row.status === "active" && percent === undefined && "motion-safe:animate-spin")}>
+                <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" />
+                <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" pathLength="100" strokeDasharray={`${percent ?? 28} 100`} />
+              </svg>
+            ) : row.status === "blocked" ? <IconShieldX className="size-5 shrink-0 text-destructive" />
+              : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
+            <span className="flex min-w-0 flex-1 flex-col">
+              <bdi className="w-full truncate text-xs font-medium">{row.name}</bdi>
+              <span className="w-full truncate text-[11px] text-muted-foreground">{detail(row)}</span>
+            </span>
+          </div>
+        </button>
+      </Tip>
       {!live && !tucked && (
         <button
           type="button"

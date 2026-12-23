@@ -51,6 +51,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { GlanceHost } from "@/components/chats/glance";
+import { Tip } from "@/components/tip";
 
 /** The modes as the Claude app names them. Supervised is its Manual, Full access its Bypass permissions. */
 export const MODES: { id: AgentMode; label: string; hint: string }[] = [
@@ -373,12 +374,16 @@ function QueueDock({
               Send Now
             </Button>
           )}
-          <Button variant="ghost" size="icon-sm" aria-label="Edit" title="Edit" onClick={() => onEdit(q.id)}>
-            <IconPencil />
-          </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Remove" title="Remove" onClick={() => onRemove(q.id)}>
-            <IconX />
-          </Button>
+          <Tip label="Edit" align="end">
+            <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => onEdit(q.id)}>
+              <IconPencil />
+            </Button>
+          </Tip>
+          <Tip label="Remove" align="end">
+            <Button variant="ghost" size="icon-sm" aria-label="Remove" onClick={() => onRemove(q.id)}>
+              <IconX />
+            </Button>
+          </Tip>
         </div>
       ))}
       </ScrollArea>
@@ -689,19 +694,25 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
           <PageTitle>{session.title || "New session"}</PageTitle>
         )}
         {project && !git.error && (
-          <Button variant="ghost" size="icon" title="Changes since the last commit" aria-pressed={!!gitW} className={cn("size-8", gitW && "bg-muted")} onClick={toggleGit}>
-            <IconFileDiff />
-          </Button>
-        )}
-        <Button variant="ghost" size="icon" title="Session info" aria-pressed={rail} className={cn("size-8", rail && "bg-muted")} onClick={() => setRail((r) => !r)}>
-          <IconLayoutSidebarRight />
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="size-8" title="Session">
-              <IconDots />
+          <Tip label="Changes since the last commit" align="end">
+            <Button variant="ghost" size="icon" aria-label="Changes since the last commit" aria-pressed={!!gitW} className={cn("size-8", gitW && "bg-muted")} onClick={toggleGit}>
+              <IconFileDiff />
             </Button>
-          </DropdownMenuTrigger>
+          </Tip>
+        )}
+        <Tip label="Session info" align="end">
+          <Button variant="ghost" size="icon" aria-label="Session info" aria-pressed={rail} className={cn("size-8", rail && "bg-muted")} onClick={() => setRail((r) => !r)}>
+            <IconLayoutSidebarRight />
+          </Button>
+        </Tip>
+        <DropdownMenu>
+          <Tip label="Session" align="end">
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="size-8" aria-label="Session">
+                <IconDots />
+              </Button>
+            </DropdownMenuTrigger>
+          </Tip>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => setRenaming(true)}>
               <IconPencil />

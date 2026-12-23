@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tip } from "@/components/tip";
 
 const BOARD_ICONS = {
   bookmark: { label: "Bookmark", icon: IconBookmark },
@@ -155,8 +156,9 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
             <div className="relative justify-self-start">
               {preview ? <img src={preview} alt="" className="max-h-40 max-w-full rounded-md border object-contain" />
                 : <span className="block p-3 pr-10 text-muted-foreground">{preview === null ? "Preview unavailable" : "Loading preview..."}</span>}
-              <Button type="button" variant="secondary" size="icon-xs" className="absolute top-1.5 right-1.5" aria-label="Save the page instead"
-                title="Save the page instead" onClick={() => setImage(undefined)}><IconX /></Button>
+              <Tip label="Save the page instead">
+                <Button type="button" variant="secondary" size="icon-xs" className="absolute top-1.5 right-1.5" aria-label="Save the page instead" onClick={() => setImage(undefined)}><IconX /></Button>
+              </Tip>
             </div>
           )}
           <Label htmlFor="bookmark-url">{image ? "Source" : "Link"}</Label>
@@ -175,7 +177,9 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
               <ul className="grid gap-1">
                 {files.map((file) => (
                   <li key={file} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm">
-                    <span className="min-w-0 flex-1 truncate" title={file}>{file.split(/[\\/]/).at(-1)}</span>
+                    <Tip label={file} align="start">
+                      <span className="min-w-0 flex-1 truncate">{file.split(/[\\/]/).at(-1)}</span>
+                    </Tip>
                     <Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${file.split(/[\\/]/).at(-1)}`}
                       onClick={() => setFiles((current) => current.filter((item) => item !== file))}><IconX /></Button>
                   </li>
@@ -293,12 +297,20 @@ export function BoardManager({ snapshot, onClose, onSelect }: EditorProps & { on
             {snapshot.boards.map((board, index) => (
               <li className="flex items-center gap-1 px-1 py-2" key={board.id}>
                 <BoardIcon icon={board.icon} /><span className="min-w-0 flex-1 truncate">{board.name}</span>
-                <Button variant="ghost" size="icon-sm" disabled={busy || index === 0} aria-label={`Move ${board.name} up`} onClick={() => reorder(index, -1)}><IconArrowUp /></Button>
-                <Button variant="ghost" size="icon-sm" disabled={busy || index === snapshot.boards.length - 1} aria-label={`Move ${board.name} down`} onClick={() => reorder(index, 1)}><IconArrowDown /></Button>
-                <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={`Edit ${board.name}`} onClick={() => {
-                  setMode({ kind: "edit", board }); setName(board.name); setIcon(board.icon in BOARD_ICONS ? board.icon : "bookmark");
-                }}><IconPencil /></Button>
-                <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={`Remove ${board.name}`} onClick={() => setMode({ kind: "delete", board })}><IconTrash /></Button>
+                <Tip label="Move up">
+                  <Button variant="ghost" size="icon-sm" disabled={busy || index === 0} aria-label={`Move ${board.name} up`} onClick={() => reorder(index, -1)}><IconArrowUp /></Button>
+                </Tip>
+                <Tip label="Move down">
+                  <Button variant="ghost" size="icon-sm" disabled={busy || index === snapshot.boards.length - 1} aria-label={`Move ${board.name} down`} onClick={() => reorder(index, 1)}><IconArrowDown /></Button>
+                </Tip>
+                <Tip label="Edit">
+                  <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={`Edit ${board.name}`} onClick={() => {
+                    setMode({ kind: "edit", board }); setName(board.name); setIcon(board.icon in BOARD_ICONS ? board.icon : "bookmark");
+                  }}><IconPencil /></Button>
+                </Tip>
+                <Tip label="Remove" align="end">
+                  <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={`Remove ${board.name}`} onClick={() => setMode({ kind: "delete", board })}><IconTrash /></Button>
+                </Tip>
               </li>
             ))}
           </ul>
@@ -484,7 +496,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
               <Button type="button" variant="ghost" size="sm" onClick={() => setCustom((edits) => edits.filter((item) => item.name !== edit.name))}>Clear</Button>
             </li>)}</ul>}
           </div>
-          {source && <p className="truncate text-xs text-muted-foreground" title={source.href}>Source · {source.href}</p>}
+          {source && <Tip label={source.href} cut align="start"><p className="truncate text-xs text-muted-foreground">Source · {source.href}</p></Tip>}
         </ScrollArea>
         <EditorFooter busy={busy} disabled={!changed} onClose={onClose} />
       </form>

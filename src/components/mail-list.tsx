@@ -59,6 +59,7 @@ import { listDate, senderName } from "@/format";
 import { FOLDERS, folderLabel } from "@/folders";
 import { PageHeader } from "@/components/page-header";
 import { listCard, listCardSelected } from "@/components/list-card";
+import { Tip } from "@/components/tip";
 
 export type Filter = "all" | "unread" | "starred";
 
@@ -262,17 +263,12 @@ export function MailList(p: Props) {
           ) : (
             <PillTabs id="mail-filter" value={p.filter} items={FILTERS} onChange={p.onFilter} />
           )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button size="sm" onClick={p.onCompose}>
-                <IconEdit />
-                Compose
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              New message <ShortcutKbd id="compose" />
-            </TooltipContent>
-          </Tooltip>
+          <Tip shortcut="compose" align="end">
+            <Button size="sm" onClick={p.onCompose}>
+              <IconEdit />
+              Compose
+            </Button>
+          </Tip>
         </div>
       </PageHeader>
 
@@ -651,10 +647,12 @@ function RowMenu({ m, ...p }: Props & { m: MessageSummary }) {
 function GroupTitle({ s }: { s: SendersProps & { group: SenderGroup } }) {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-      <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={s.onBack}>
-        <IconArrowLeft />
-        <span className="sr-only">Back to senders</span>
-      </Button>
+      <Tip label="Back to senders" align="start">
+        <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={s.onBack}>
+          <IconArrowLeft />
+          <span className="sr-only">Back to senders</span>
+        </Button>
+      </Tip>
       <PageTitle className="flex-initial">{s.group.name}</PageTitle>
       <Badge variant="secondary">
         {s.group.count}

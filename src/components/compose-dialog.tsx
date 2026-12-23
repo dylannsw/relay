@@ -19,7 +19,6 @@ import { api, errorText } from "@/api";
 import { fileSize } from "@/format";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,6 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { DetailRow, MailWindow } from "@/components/mail-window";
 import { ColorDot } from "@/components/color-dot";
 import type { Account, ComposeMode, FileInfo, SavedDraft } from "@/types";
+import { Tip } from "@/components/tip";
 
 export interface Draft {
   /** Set once the draft has been saved to Drafts. */
@@ -109,22 +109,23 @@ function FileIcon({ name }: { name: string }) {
 
 function AttachmentChip({ file, onRemove }: { file: FileInfo; onRemove: () => void }) {
   return (
-    <div
-      title={file.path}
-      className="group/file flex max-w-60 min-w-0 items-center gap-3 rounded-xl border p-2 pr-2.5"
-    >
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted [&_svg]:size-5">
-        <FileIcon name={file.name} />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium">{file.name}</span>
-        <span className="block text-xs text-muted-foreground">{fileSize(file.size)}</span>
-      </span>
-      <Button variant="ghost" size="icon-2xs" className="shrink-0 text-muted-foreground" onClick={onRemove}>
-        <IconX />
-        <span className="sr-only">Remove {file.name}</span>
-      </Button>
-    </div>
+    <Tip label={file.path} align="start">
+      <div
+        className="group/file flex max-w-60 min-w-0 items-center gap-3 rounded-xl border p-2 pr-2.5"
+      >
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted [&_svg]:size-5">
+          <FileIcon name={file.name} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{file.name}</span>
+          <span className="block text-xs text-muted-foreground">{fileSize(file.size)}</span>
+        </span>
+        <Button variant="ghost" size="icon-2xs" className="shrink-0 text-muted-foreground" onClick={onRemove}>
+          <IconX />
+          <span className="sr-only">Remove {file.name}</span>
+        </Button>
+      </div>
+    </Tip>
   );
 }
 
@@ -278,7 +279,7 @@ export function ComposeDialog({ draft, accounts, onChange, onSaved, onSend, onDi
                     <span className="sr-only">Attach files</span>
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>Attach files</TooltipContent>
+                <TooltipContent align="start">Attach files</TooltipContent>
               </Tooltip>
               {/* Same divider as the email card's toolbar: 20px, centred, not the full footer height. */}
               <Separator orientation="vertical" className="mx-1 data-vertical:h-5 data-vertical:self-center" />
@@ -303,21 +304,12 @@ export function ComposeDialog({ draft, accounts, onChange, onSaved, onSend, onDi
               </span>
               <div className="ml-auto flex min-w-0 items-center gap-3">
                 {note && <span className="truncate text-xs text-muted-foreground">{note}</span>}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button onClick={() => void send()} disabled={sending}>
-                      {sending ? <Spinner /> : <IconSend />}
-                      {sending ? "Sending…" : "Send"}
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    Send{" "}
-                    <KbdGroup>
-                      <Kbd>Ctrl</Kbd>
-                      <Kbd>Enter</Kbd>
-                    </KbdGroup>
-                  </TooltipContent>
-                </Tooltip>
+                <Tip keys="ctrl+Enter" align="end">
+                  <Button onClick={() => void send()} disabled={sending}>
+                    {sending ? <Spinner /> : <IconSend />}
+                    {sending ? "Sending…" : "Send"}
+                  </Button>
+                </Tip>
               </div>
             </>
           }

@@ -7,6 +7,7 @@ import { DialogContent } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Address } from "@/types";
+import { Tip } from "@/components/tip";
 
 /**
  * Shared shell for the email card, Compose and Settings: a sidebar-grey frame with a
@@ -79,7 +80,7 @@ export function CloseButton({ onClose, className }: { onClose: () => void; class
           <span className="sr-only">Close</span>
         </Button>
       </TooltipTrigger>
-      <TooltipContent>
+      <TooltipContent align="end">
         Close <Kbd>Esc</Kbd>
       </TooltipContent>
     </Tooltip>
@@ -113,17 +114,18 @@ export function initials(name: string, email: string): string {
 /** A person as a rounded chip with their initials; hover shows the full address. */
 export function PersonChip({ person, className }: { person: Address; className?: string }) {
   return (
-    <span
-      title={person.name ? `${person.name} <${person.email}>` : person.email}
-      className={cn(
-        "inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border bg-background py-0.5 pr-2.5 pl-0.5 text-sm",
-        className,
-      )}
-    >
-      <Avatar size="sm" className="size-5.5">
-        <AvatarFallback className="text-2xs">{initials(person.name, person.email)}</AvatarFallback>
-      </Avatar>
-      <span className="truncate">{person.name || person.email}</span>
-    </span>
+    <Tip label={person.name ? `${person.name} <${person.email}>` : person.email}>
+      <span
+        className={cn(
+          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border bg-background py-0.5 pr-2.5 pl-0.5 text-sm",
+          className,
+        )}
+      >
+        <Avatar size="sm" className="size-5.5">
+          <AvatarFallback className="text-2xs">{initials(person.name, person.email)}</AvatarFallback>
+        </Avatar>
+        <span className="truncate">{person.name || person.email}</span>
+      </span>
+    </Tip>
   );
 }

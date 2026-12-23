@@ -111,6 +111,7 @@ import { PageHeader } from "@/components/page-header";
 import { ForwardPicker } from "./forward-picker";
 import { RichBox, type RichBoxHandle } from "./rich-box";
 import { MentionPicker, matchMembers, mentionTrigger, mentionsFor, tagRanges, tagText, useMembers, type NameTag } from "./mention-picker";
+import { Tip } from "@/components/tip";
 
 const FORMAT_ICONS: Record<TgFormatKind, typeof IconBold> = {
   bold: IconBold,
@@ -2157,15 +2158,19 @@ function Composer(props: {
             before={
               recording ? (
                 // The mic turns into the bin while recording, in the same spot.
-                <InputGroupButton type="button" size="icon-sm" variant="ghost" className="rounded-lg text-muted-foreground" tabIndex={-1} onClick={() => recorder.current?.cancel()}>
-                  <IconTrash />
-                  <span className="sr-only">Discard recording</span>
-                </InputGroupButton>
+                <Tip label="Discard recording" align="end">
+                  <InputGroupButton type="button" size="icon-sm" variant="ghost" className="rounded-lg text-muted-foreground" tabIndex={-1} onClick={() => recorder.current?.cancel()}>
+                    <IconTrash />
+                    <span className="sr-only">Discard recording</span>
+                  </InputGroupButton>
+                </Tip>
               ) : !editing && !text.trim() && !files.length ? (
-                <InputGroupButton type="button" size="icon-sm" variant="ghost" className="rounded-lg text-muted-foreground" tabIndex={-1} onClick={() => setRecording(true)}>
-                  <IconMicrophone />
-                  <span className="sr-only">Record a voice message</span>
-                </InputGroupButton>
+                <Tip label="Record a voice message" align="end">
+                  <InputGroupButton type="button" size="icon-sm" variant="ghost" className="rounded-lg text-muted-foreground" tabIndex={-1} onClick={() => setRecording(true)}>
+                    <IconMicrophone />
+                    <span className="sr-only">Record a voice message</span>
+                  </InputGroupButton>
+                </Tip>
               ) : undefined
             }
           />
@@ -2207,14 +2212,16 @@ function AttachedFile({ path, onRemove }: { path: string; onRemove: () => void }
   const name = path.split(/[\\/]/).pop() ?? path;
   const Icon = PICTURE.test(name) ? IconPhoto : IconFile;
   return (
-    <span className="flex h-8 max-w-60 items-center gap-1.5 rounded-lg border bg-muted pr-0.5 pl-2 text-sm text-foreground dark:bg-sidebar" title={path}>
-      <Icon className="size-4 shrink-0 text-muted-foreground" />
-      <span className="truncate">{name}</span>
-      <Button type="button" variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" onClick={onRemove}>
-        <IconX />
-        <span className="sr-only">Remove {name}</span>
-      </Button>
-    </span>
+    <Tip label={path} align="start">
+      <span className="flex h-8 max-w-60 items-center gap-1.5 rounded-lg border bg-muted pr-0.5 pl-2 text-sm text-foreground dark:bg-sidebar">
+        <Icon className="size-4 shrink-0 text-muted-foreground" />
+        <span className="truncate">{name}</span>
+        <Button type="button" variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" onClick={onRemove}>
+          <IconX />
+          <span className="sr-only">Remove {name}</span>
+        </Button>
+      </span>
+    </Tip>
   );
 }
 

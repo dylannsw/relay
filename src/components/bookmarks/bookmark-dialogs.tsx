@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { AddBookmarkDialog, NewBoardDialog } from "./bookmark-editors";
+import { Tip } from "@/components/tip";
 
 /** Add bookmark and New board, opened from any page, the command bar or a Raycast link. */
 export function BookmarkDialogs() {
@@ -36,7 +37,7 @@ export function BookmarkDialogs() {
             {loading ? "Loading your bookmark boards." : failure ?? "Tasks and Bookmarks use the same vault. Choose it to save bookmarks."}
           </DialogDescription>
         </DialogHeader>
-        {dialog.kind === "add" && dialog.url && <p className="truncate text-xs text-muted-foreground" title={dialog.url}>{dialog.url}</p>}
+        {dialog.kind === "add" && dialog.url && <Tip label={dialog.url} cut align="start"><p className="truncate text-xs text-muted-foreground">{dialog.url}</p></Tip>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={choosing} onClick={closeBookmarkDialog}>Cancel</Button>
           {loading ? <Spinner /> : <Button type="button" disabled={choosing} onClick={() => {

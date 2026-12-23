@@ -44,6 +44,7 @@ import { ImportDialog } from "./import-dialog";
 import { RowChevron } from "@/components/sidebar-row";
 import { ease } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { Tip } from "@/components/tip";
 
 /** What's waiting for you to confirm deleting: one session, or every session in a project. */
 type Deleting = { sessions: AgentSession[]; project?: AgentProject } | null;
@@ -81,7 +82,6 @@ export function ArchivedMenu() {
           list.map((s) => (
             <DropdownMenuItem
               key={s.id}
-              title="Restore and open it"
               onSelect={() => restoreSession(s.id).catch((e) => toast.error(errorText(e)))}
               className="gap-2.5"
             >
@@ -106,15 +106,15 @@ export function ArchivedMenu() {
 function SessionStatus({ s, done }: { s: AgentSession; done: boolean }) {
   const state =
     s.waiting > 0
-      ? { icon: <IconCircleDotted className="size-3.5" />, label: "Waiting", className: "text-star", title: "Waiting for you" }
+      ? { icon: <IconCircleDotted className="size-3.5" />, label: "Waiting", className: "text-star" }
       : s.running || s.busyElsewhere
-        ? { icon: <Spinner className="size-3" />, label: "Working", className: "text-muted-foreground", title: undefined }
+        ? { icon: <Spinner className="size-3" />, label: "Working", className: "text-muted-foreground" }
         : done
-          ? { icon: <IconCircleCheck className="size-3.5" />, label: "Done", className: "text-success", title: undefined }
+          ? { icon: <IconCircleCheck className="size-3.5" />, label: "Done", className: "text-success" }
           : null;
   if (!state) return <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>;
   return (
-    <span title={state.title} className={cn("inline-flex shrink-0 items-center gap-1 text-xs font-medium", state.className)}>
+    <span className={cn("inline-flex shrink-0 items-center gap-1 text-xs font-medium", state.className)}>
       {state.icon}
       {state.label}
     </span>
@@ -340,11 +340,13 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
         <ContextMenu>
           <ContextMenuTrigger asChild>
             {/* Normal right padding: the plus sits over the chevron rather than beside it. */}
-            <SidebarMenuButton title={project.path} aria-expanded={open} onClick={() => setOpen((o) => !o)} className="pr-2!">
-              <FolderIcon open={open} />
-              <span className="min-w-0 flex-1 truncate">{project.name}</span>
-              <RowChevron open={open} className="group-has-[:focus-visible]/project:opacity-0 group-hover/project:opacity-0" />
-            </SidebarMenuButton>
+            <Tip label={project.path} align="start">
+              <SidebarMenuButton aria-expanded={open} onClick={() => setOpen((o) => !o)} className="pr-2!">
+                <FolderIcon open={open} />
+                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                <RowChevron open={open} className="group-has-[:focus-visible]/project:opacity-0 group-hover/project:opacity-0" />
+              </SidebarMenuButton>
+            </Tip>
           </ContextMenuTrigger>
           <ContextMenuContent className="min-w-52">
             <ContextMenuItem onSelect={startHere}>
@@ -373,16 +375,17 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
-        <SidebarMenuAction
-          onClick={startHere}
-          title={`New session in ${project.name}`}
-          aria-label={`New session in ${project.name}`}
-          // Centred on the chevron it replaces (8px padding + half its 16px), at the same size.
-          className="top-1/2! right-1.5 -translate-y-1/2 opacity-0 group-has-[:focus-visible]/project:opacity-100 group-hover/project:opacity-100 [&>svg]:size-4"
-        >
-          {/* A little heavier than the row's icons (2), so the small plus holds its own on hover. */}
-          <IconPlus stroke={2.5} />
-        </SidebarMenuAction>
+        <Tip label={`New session in ${project.name}`} align="end">
+          <SidebarMenuAction
+            onClick={startHere}
+            aria-label={`New session in ${project.name}`}
+            // Centred on the chevron it replaces (8px padding + half its 16px), at the same size.
+            className="top-1/2! right-1.5 -translate-y-1/2 opacity-0 group-has-[:focus-visible]/project:opacity-100 group-hover/project:opacity-100 [&>svg]:size-4"
+          >
+            {/* A little heavier than the row's icons (2), so the small plus holds its own on hover. */}
+            <IconPlus stroke={2.5} />
+          </SidebarMenuAction>
+        </Tip>
       </div>
       {/* No gap or top padding of its own: each row carries its 4px, so a folding row takes it along. */}
       {/* No indent: the cards run as wide as the project row above them. */}

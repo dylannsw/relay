@@ -240,7 +240,7 @@ export function SaveButton({ chatId, messageId, compact = false }: {
           <span className="sr-only">Save to Downloads</span>
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="bottom">Save to Downloads</TooltipContent>
+      <TooltipContent align="end">Save to Downloads</TooltipContent>
     </Tooltip>
   );
 }

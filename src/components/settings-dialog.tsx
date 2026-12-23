@@ -162,6 +162,7 @@ import { VaultPathField } from "@/components/obsidian-vault";
 import { chooseOrikoSource, importOriko, previewOriko, saveBookmarksAppearance, useBookmarks } from "@/bookmarks/store";
 import { BOOKMARK_TILE_SIZES, type BookmarksConfig, type OrikoPreview } from "@/bookmarks/types";
 import { chooseBanner } from "@/components/home/home-banner";
+import { Tip } from "@/components/tip";
 
 interface Props {
   accounts: Account[];
@@ -452,7 +453,7 @@ function HaloSwatches() {
             <IconBan />
           </button>
         </TooltipTrigger>
-        <TooltipContent>Off</TooltipContent>
+        <TooltipContent align="end">Off</TooltipContent>
       </Tooltip>
     </div>
   );
@@ -931,7 +932,7 @@ function FeedActions({ calendar: c }: { calendar: CalendarInfo }) {
             </Button>
           </TooltipTrigger>
         </FeedDialog>
-        <TooltipContent>Rename or change address</TooltipContent>
+        <TooltipContent align="end">Rename or change address</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger asChild>
@@ -939,7 +940,7 @@ function FeedActions({ calendar: c }: { calendar: CalendarInfo }) {
             <IconTrash />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Unsubscribe</TooltipContent>
+        <TooltipContent align="end">Unsubscribe</TooltipContent>
       </Tooltip>
     </>
   );
@@ -1090,7 +1091,7 @@ function CalendarRow({ calendar: c, actions }: { calendar: CalendarInfo; actions
                   <span className="sr-only">{c.isFeed ? "Use the original color" : "Use Google's color"}</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{c.isFeed ? "Use the original color" : "Use Google's color"}</TooltipContent>
+              <TooltipContent align="end">{c.isFeed ? "Use the original color" : "Use Google's color"}</TooltipContent>
             </Tooltip>
           )}
           {actions}
@@ -1686,12 +1687,14 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
         Sign in again
       </Button>
       <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button variant="destructive" size="icon-sm">
-            <IconTrash />
-            <span className="sr-only">Remove account</span>
-          </Button>
-        </AlertDialogTrigger>
+        <Tip label="Remove account" align="end">
+          <AlertDialogTrigger asChild>
+            <Button variant="destructive" size="icon-sm">
+              <IconTrash />
+              <span className="sr-only">Remove account</span>
+            </Button>
+          </AlertDialogTrigger>
+        </Tip>
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {a.email}?</AlertDialogTitle>
@@ -2080,7 +2083,7 @@ function AppearanceTab() {
         description="Shown in the title bar and on the taskbar. The installer and shortcuts always use the Terminal icon."
       >
         <div className="flex shrink-0 items-center gap-1">
-          {APP_ICONS.map((icon) => {
+          {APP_ICONS.map((icon, i) => {
             const selected = prefs.appIcon === icon.id;
             return (
               <Tooltip key={icon.id}>
@@ -2099,7 +2102,7 @@ function AppearanceTab() {
                     </svg>
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>{icon.label}</TooltipContent>
+                <TooltipContent align={i === APP_ICONS.length - 1 ? "end" : "center"}>{icon.label}</TooltipContent>
               </Tooltip>
             );
           })}
@@ -2114,7 +2117,7 @@ function AppearanceTab() {
         }
       >
         <div className="flex shrink-0 items-center gap-1">
-          {FONTS.map((font) => {
+          {FONTS.map((font, i) => {
             const selected = prefs.font === font.id;
             return (
               <Tooltip key={font.id}>
@@ -2135,7 +2138,7 @@ function AppearanceTab() {
                     Ag
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{font.label}</TooltipContent>
+                <TooltipContent align={i === FONTS.length - 1 ? "end" : "center"}>{font.label}</TooltipContent>
               </Tooltip>
             );
           })}
@@ -2208,7 +2211,7 @@ function CustomAccentSwatch({ value, selected, dark }: { value: string; selected
           />
         </span>
       </TooltipTrigger>
-      <TooltipContent>Custom</TooltipContent>
+      <TooltipContent align="end">Custom</TooltipContent>
     </Tooltip>
   );
 }

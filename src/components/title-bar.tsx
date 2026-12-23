@@ -60,7 +60,7 @@ export function WindowStrip({ center, left, browsing = false }: {
       )}
     >
       <div className="flex items-center gap-1.5">
-        <SidebarTrigger data-strip-button="" className={stripButton()} />
+        <SidebarTrigger title="Toggle sidebar (Alt+D)" data-strip-button="" className={stripButton()} />
         {left}
       </div>
       {/* The search field, centred on the frame whatever the two ends measure. */}

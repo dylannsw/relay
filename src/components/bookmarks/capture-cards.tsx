@@ -3,6 +3,7 @@ import { dismissCapture, retryCapture, STAGE_TEXT, useCaptures } from "@/bookmar
 import type { BookmarkBoard } from "@/bookmarks/types";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Tip } from "@/components/tip";
 
 /** One stable card per capture in flight, above the wall, until it saves or is dismissed. */
 export function CaptureCards({ boards, activeBoard }: { boards: BookmarkBoard[]; activeBoard: string | null }) {
@@ -20,7 +21,9 @@ export function CaptureCards({ boards, activeBoard }: { boards: BookmarkBoard[];
               {failed ? <IconAlertCircle className="size-4 text-destructive" /> : <Spinner />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium" title={capture.request.url ?? capture.request.files[0]}>{capture.label}</span>
+              <Tip label={capture.request.url ?? capture.request.files[0]} align="start">
+                <span className="block truncate text-sm font-medium">{capture.label}</span>
+              </Tip>
               <span className={failed ? "block text-xs text-destructive" : "block text-xs text-muted-foreground"}>
                 {failed ? capture.message : STAGE_TEXT[capture.stage as Exclude<typeof capture.stage, "failed">]}
                 {!failed && elsewhere && ` · to ${boardName(capture.request.boardId)}`}
@@ -29,9 +32,13 @@ export function CaptureCards({ boards, activeBoard }: { boards: BookmarkBoard[];
             {failed && (
               <span className="flex shrink-0 gap-0.5">
                 {capture.retry && (
-                  <Button variant="ghost" size="icon-xs" aria-label={`Retry saving ${capture.label}`} title="Retry" onClick={() => retryCapture(capture.id)}><IconRefresh /></Button>
+                  <Tip label="Retry" align="end">
+                    <Button variant="ghost" size="icon-xs" aria-label={`Retry saving ${capture.label}`} onClick={() => retryCapture(capture.id)}><IconRefresh /></Button>
+                  </Tip>
                 )}
-                <Button variant="ghost" size="icon-xs" aria-label={`Dismiss ${capture.label}`} title="Dismiss" onClick={() => dismissCapture(capture.id)}><IconX /></Button>
+                <Tip label="Dismiss" align="end">
+                  <Button variant="ghost" size="icon-xs" aria-label={`Dismiss ${capture.label}`} onClick={() => dismissCapture(capture.id)}><IconX /></Button>
+                </Tip>
               </span>
             )}
           </li>

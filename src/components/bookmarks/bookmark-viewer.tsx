@@ -16,6 +16,7 @@ import { VideoPlayer } from "@/components/ui/video-player";
 import { useBookmarkStill, useBookmarkSwatches } from "./bookmark-art";
 import { useBookmarkGesture, useBookmarkViewport } from "./bookmark-gestures";
 import { openLink } from "@/browser/links";
+import { Tip } from "@/components/tip";
 
 interface ViewerProps {
   bookmark: Bookmark;
@@ -87,10 +88,12 @@ function ViewerContents({ bookmark, hasPrevious, hasNext, step, onClose, onEdit,
           {bookmark.media.length > 1 && (
             <ScrollArea scrollX aria-label="Bookmark media" role="toolbar" className="shrink-0" viewportClassName="flex gap-2 p-3">
               {bookmark.media.map((asset, index) => (
-                <Button key={`${index}:${asset.reference}`} variant={index === selected ? "default" : "outline"} size="sm"
-                  aria-pressed={index === selected} onClick={() => setSelected(index)} title={mediaName(asset)} className="max-w-52 shrink-0">
-                  {!asset.mediaPath && <IconPhotoOff />} <span className="truncate">{mediaName(asset)}</span>
-                </Button>
+                <Tip key={`${index}:${asset.reference}`} label={mediaName(asset)} cut>
+                  <Button variant={index === selected ? "default" : "outline"} size="sm"
+                    aria-pressed={index === selected} onClick={() => setSelected(index)} className="max-w-52 shrink-0">
+                    {!asset.mediaPath && <IconPhotoOff />} <span className="truncate">{mediaName(asset)}</span>
+                  </Button>
+                </Tip>
               ))}
             </ScrollArea>
           )}
@@ -98,8 +101,12 @@ function ViewerContents({ bookmark, hasPrevious, hasNext, step, onClose, onEdit,
         <aside className="menu-glass flex w-full min-w-0 shrink-0 flex-col overflow-hidden rounded-[14px] corner-smooth md:w-80">
           {/* 38px buttons in a 56px row sit 9px in from the top, so 9px in from the sides too. */}
           <div className="flex h-14 shrink-0 items-center gap-1 px-2.25">
-            <Button variant="ghost" size="icon-sm" onClick={() => step(-1)} disabled={!hasPrevious} aria-label="Previous bookmark"><IconArrowLeft /></Button>
-            <Button variant="ghost" size="icon-sm" onClick={() => step(1)} disabled={!hasNext} aria-label="Next bookmark"><IconArrowRight /></Button>
+            <Tip label="Previous bookmark" align="start">
+              <Button variant="ghost" size="icon-sm" onClick={() => step(-1)} disabled={!hasPrevious} aria-label="Previous bookmark"><IconArrowLeft /></Button>
+            </Tip>
+            <Tip label="Next bookmark">
+              <Button variant="ghost" size="icon-sm" onClick={() => step(1)} disabled={!hasNext} aria-label="Next bookmark"><IconArrowRight /></Button>
+            </Tip>
             <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close viewer" className="ml-auto"><IconX /></Button>
           </div>
           <div aria-hidden className="menu-divider shrink-0" />
@@ -206,15 +213,19 @@ function BookmarkDetails({ bookmark, media, dimensions, onEdit }: { bookmark: Bo
     <div className="grid gap-4 p-4">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">Details</h2>
-        <Button size="icon-sm" variant="ghost" aria-label="Edit bookmark properties" onClick={onEdit}><IconPencil /></Button>
+        <Tip label="Edit properties" align="end">
+          <Button size="icon-sm" variant="ghost" aria-label="Edit bookmark properties" onClick={onEdit}><IconPencil /></Button>
+        </Tip>
       </div>
       <dl className="grid gap-3">
         {media && <DetailsRow label="Filename">{mediaName(media)}</DetailsRow>}
         {dimensions && <DetailsRow label="Dimensions">{dimensions.width} × {dimensions.height}</DetailsRow>}
         {date && <DetailsRow label="Clipped">{date}</DetailsRow>}
         {source && <DetailsRow label="Source">
-          <button type="button" title={source.href} className="max-w-full break-all text-left text-primary underline underline-offset-2"
-            onClick={() => void openLink(source.href).catch((error) => toast.error(errorText(error)))}>{source.hostname}</button>
+          <Tip label={source.href} align="start">
+            <button type="button" className="max-w-full break-all text-left text-primary underline underline-offset-2"
+              onClick={() => void openLink(source.href).catch((error) => toast.error(errorText(error)))}>{source.hostname}</button>
+          </Tip>
         </DetailsRow>}
         {bookmark.description && <DetailsRow label="Description">{bookmark.description}</DetailsRow>}
         {bookmark.author && <DetailsRow label="Author">{bookmark.author}</DetailsRow>}
@@ -228,11 +239,13 @@ function BookmarkDetails({ bookmark, media, dimensions, onEdit }: { bookmark: Bo
           <h3 className="text-xs font-medium text-muted-foreground">Colours</h3>
           <div className="flex flex-wrap gap-2">
             {swatches.map((color) => (
-              <button type="button" key={color} aria-label={`Copy colour ${color}`} title={color}
-                className="size-8 rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                style={{ backgroundColor: color }} onClick={() => {
-                  void navigator.clipboard.writeText(color).then(() => toast.success(`Copied ${color}`), (error) => toast.error(errorText(error)));
-                }} />
+              <Tip key={color} label={color}>
+                <button type="button" aria-label={`Copy colour ${color}`}
+                  className="size-8 rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  style={{ backgroundColor: color }} onClick={() => {
+                    void navigator.clipboard.writeText(color).then(() => toast.success(`Copied ${color}`), (error) => toast.error(errorText(error)));
+                  }} />
+              </Tip>
             ))}
           </div>
         </section>

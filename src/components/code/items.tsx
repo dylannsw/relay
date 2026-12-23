@@ -62,6 +62,7 @@ import { Markdown } from "./markdown";
 import { Visual, isVisual } from "./visual";
 import { ArtifactCard, ArtifactCards, artifactCards } from "./artifact-card";
 import { actionLabel, appLabel, batchActions, shortName, summarize, type Segment } from "./tool-labels";
+import { Tip } from "@/components/tip";
 
 const TOOL_ICONS: Record<string, Icon> = {
   Bash: IconTerminal2,
@@ -593,16 +594,18 @@ function ChangedFiles({ files }: { files: TurnFile[] }) {
       <div className="border-b px-3.5 py-3">{files.length === 1 ? "Edited 1 file" : `Edited ${files.length} files`}</div>
       <div className="flex flex-col gap-1 p-1.5">
         {shown.map((f) => (
-          <button key={f.path} type="button" className={row} title={shorten(f.path)} onClick={() => openChange?.(f.path)}>
-            <FileIcon path={f.path} />
-            <span className={cn("min-w-0 truncate", f.created && "text-success")}>{f.path.split(/[\\/]/).pop()}</span>
-            {(f.stat || f.created) && (
-              <span className="ml-auto flex shrink-0 gap-2 pl-2 tabular-nums">
-                {f.created && <span className="text-success" title="New file">A</span>}
-                {f.stat && <DiffStat {...f.stat} />}
-              </span>
-            )}
-          </button>
+          <Tip key={f.path} label={f.created ? `${shorten(f.path)} · New file` : shorten(f.path)} align="start">
+            <button type="button" className={row} onClick={() => openChange?.(f.path)}>
+              <FileIcon path={f.path} />
+              <span className={cn("min-w-0 truncate", f.created && "text-success")}>{f.path.split(/[\\/]/).pop()}</span>
+              {(f.stat || f.created) && (
+                <span className="ml-auto flex shrink-0 gap-2 pl-2 tabular-nums">
+                  {f.created && <span className="text-success">A</span>}
+                  {f.stat && <DiffStat {...f.stat} />}
+                </span>
+              )}
+            </button>
+          </Tip>
         ))}
         {!more && files.length > FILES_SHOWN && (
           <button type="button" className={cn(row, "pl-[34px] text-muted-foreground hover:text-foreground")} onClick={() => setMore(true)}>
@@ -642,7 +645,7 @@ function FollowUp({ item, onReply }: { item: AgentToolItem; onReply?: (text: str
   if (closed || !ask) return null;
   return (
     <div className={cn(PANEL, "relative space-y-3 py-3 pr-11 pl-3.5 text-sm")} aria-label="Next step">
-      <Button variant="ghost" size="icon-sm" aria-label="Dismiss" title="Dismiss" className="absolute top-2 right-2" onClick={() => setClosed(true)}>
+      <Button variant="ghost" size="icon-sm" aria-label="Dismiss" className="absolute top-2 right-2" onClick={() => setClosed(true)}>
         <IconX />
       </Button>
       {recap && <p className="text-muted-foreground">{recap}</p>}
@@ -1223,18 +1226,22 @@ function UserMessage({ item }: { item: UserItem }) {
           )}
         >
           {!!item.createdAt && (
-            <time className="mr-1 text-xs text-muted-foreground tabular-nums" dateTime={new Date(item.createdAt).toISOString()} title={fullDate(item.createdAt)}>
-              {messageTime(item.createdAt)}
-            </time>
+            <Tip label={fullDate(item.createdAt)} align="end">
+              <time className="mr-1 text-xs text-muted-foreground tabular-nums" dateTime={new Date(item.createdAt).toISOString()}>
+                {messageTime(item.createdAt)}
+              </time>
+            </Tip>
           )}
           {actions && (
             <>
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" aria-label="Rewind to here" title="Rewind to here" disabled={busy}>
-                    {busy ? <Spinner /> : <IconArrowBackUp />}
-                  </Button>
-                </DropdownMenuTrigger>
+                <Tip label="Rewind to here" align="end">
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" aria-label="Rewind to here" disabled={busy}>
+                      {busy ? <Spinner /> : <IconArrowBackUp />}
+                    </Button>
+                  </DropdownMenuTrigger>
+                </Tip>
                 <DropdownMenuContent side="bottom" align="end" className="w-max">
                   {(Object.keys(REWIND_LABELS) as RewindHow[]).map((how) => (
                     <DropdownMenuItem key={how} onSelect={() => void rewind(how)}>
@@ -1243,12 +1250,14 @@ function UserMessage({ item }: { item: UserItem }) {
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button variant="ghost" size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" aria-label="Edit" title="Edit" disabled={busy} onClick={() => setEditing(true)}>
-                <IconPencil />
-              </Button>
+              <Tip label="Edit" align="end">
+                <Button variant="ghost" size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" aria-label="Edit" disabled={busy} onClick={() => setEditing(true)}>
+                  <IconPencil />
+                </Button>
+              </Tip>
             </>
           )}
-          <CodeBlockCopyButton value={text} size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" title="Copy" />
+          <CodeBlockCopyButton value={text} size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" />
         </div>
       )}
     </Message>
@@ -1684,11 +1693,13 @@ function AcceptSplit({ onAccept }: { onAccept: (mode: PlanAccept) => void }) {
         {PLAN_ACCEPT[mode]}
       </Button>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button size="icon-sm" className="w-10 rounded-l-none border-l-0 aria-expanded:bg-primary/80" aria-label="More ways to accept">
-            <IconChevronDown />
-          </Button>
-        </DropdownMenuTrigger>
+        <Tip label="More ways to accept" align="end">
+          <DropdownMenuTrigger asChild>
+            <Button size="icon-sm" className="w-10 rounded-l-none border-l-0 aria-expanded:bg-primary/80" aria-label="More ways to accept">
+              <IconChevronDown />
+            </Button>
+          </DropdownMenuTrigger>
+        </Tip>
         {/* Above, as in the Claude app, so it doesn't cover the message box. The chevron half runs to
             the button's edges, so end-aligned the menu lines up with the button's right edge, with
             the menus' usual 4px gap above it. */}
@@ -1784,9 +1795,11 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
                 </Button>
               </>
             )}
-            <Button variant="ghost" size="icon-xs" aria-label="Set the questions aside" title="Set aside (Esc)" onClick={dismiss}>
-              <IconX />
-            </Button>
+            <Tip label="Set aside" keys="Escape" align="end">
+              <Button variant="ghost" size="icon-xs" aria-label="Set the questions aside" onClick={dismiss}>
+                <IconX />
+              </Button>
+            </Tip>
           </>
         }
       >

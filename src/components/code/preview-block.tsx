@@ -5,6 +5,7 @@ import { useIsCodeFenceIncomplete } from "streamdown";
 import { Button } from "@/components/ui/button";
 import { framePage } from "@/lib/frame-page";
 import { CodeSection } from "./code-view";
+import { Tip } from "@/components/tip";
 
 /**
  * Fenced code Relay can show as what it draws: a page (```html), a picture (```svg) or a diagram
@@ -42,15 +43,16 @@ export function PreviewBlock({ code, language }: { code: string; language: strin
         body={body}
         actions={
           !incomplete && !error && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={showing === "code" ? "Show preview" : "Show code"}
-              title={showing === "code" ? "Show preview" : "Show code"}
-              onClick={() => setPicked(showing === "code" ? "preview" : "code")}
-            >
-              {showing === "code" ? <IconEye /> : <IconCode />}
-            </Button>
+            <Tip label={showing === "code" ? "Show preview" : "Show code"} align="end">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={showing === "code" ? "Show preview" : "Show code"}
+                onClick={() => setPicked(showing === "code" ? "preview" : "code")}
+              >
+                {showing === "code" ? <IconEye /> : <IconCode />}
+              </Button>
+            </Tip>
           )
         }
       />

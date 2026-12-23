@@ -528,14 +528,12 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
           label="Copy as Prompt"
           text="Copy as Prompt"
           icon={<IconBrandOpenai />}
-          hint="Copy selected tasks as a prompt"
           shortcut="copyTasks"
           onClick={() => copyForClaude()}
         />
         <SelectionBarSeparator />
         <SelectionBarAction
           label="Delete"
-          hint="Delete selected tasks"
           icon={<IconTrash />}
           destructive
           onClick={() => remove(picked)}
