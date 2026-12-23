@@ -1269,10 +1269,10 @@ function BrowserTab() {
           </SelectContent>
         </Select>
       </SettingRow>
-      <SettingRow title="Put tabs to sleep after" description="Relay asks inactive tabs to pause and release memory. The pin in the browser toolbar keeps a tab awake.">
+      <SettingRow title="Put tabs to sleep after" description="Relay asks inactive tabs to pause and release memory.">
         <MinutesSelect label="Put tabs to sleep after" value={times.sleep} options={SLEEP_OPTIONS} onChange={(sleep) => setSleepTimes({ sleep })} />
       </SettingRow>
-      <SettingRow title="Unload tabs after" description="Unloading keeps only the address. History and unsaved work can be lost. Pin important tabs to keep them loaded.">
+      <SettingRow title="Unload tabs after" description="Unloading keeps only the address. History and unsaved work can be lost.">
         <MinutesSelect label="Unload tabs after" value={times.unload} options={UNLOAD_OPTIONS} onChange={(unload) => setSleepTimes({ unload })} />
       </SettingRow>
       <SettingRow title="Tracking prevention" description={`${TRACKING_LEVELS[tracking].detail} Applies to every site.`}>

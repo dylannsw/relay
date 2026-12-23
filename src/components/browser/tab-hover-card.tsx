@@ -3,16 +3,19 @@ import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri, type BrowserTabInfo } from "@/api";
-import { browserState, keepLoaded } from "@/browser/store";
+import { browserState } from "@/browser/store";
 import { GAP, TabCard, type Card, type CardEvent } from "./tab-card";
 
-const SHOW_DELAY = 100;
+/** How long the pointer must rest on a tab before the first card shows. Matches the chat list's cards (chat-hover-card.tsx). */
+const SHOW_DELAY = 500;
+/** Movement within this many pixels still counts as resting. */
+const REST_JITTER = 3;
 const HIDE_GRACE = 120;
 
 
 export const tabTitle = (t: BrowserTabInfo) => t.title || t.url.replace(/^https?:\/\//, "") || "New Tab";
 
-/** One card for all normal tabs. The first waits briefly; subsequent rows swap and glide immediately. */
+/** One card for all normal tabs. The first waits for the pointer to rest on a tab; subsequent rows swap and glide immediately. */
 export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement | null; enabled: boolean; activeId: number | null }) {
   // Only an active native page needs the detached overlay; Hub views can use Relay's own DOM.
   const nativeLayer = isTauri && activeId !== null;
@@ -24,6 +27,8 @@ export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement |
     if (!host || !enabled) return;
     let showTimer = 0, hideTimer = 0;
     let row: HTMLElement | null = null, pending: HTMLElement | null = null;
+    /** Where the pointer settled while waiting to show the first card. */
+    let rest = { x: 0, y: 0 };
     let hoveredCard = false;
     let publishedX: number | null = null;
     let disposed = false;
@@ -85,7 +90,7 @@ export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement |
       const x = Math.max(GAP, Math.min(edge + inset, window.innerWidth - width - GAP));
       if (sameRow && settled && publishedX !== null && Math.abs(x - publishedX) < 0.1) return;
       publishedX = x;
-      publish({ id: tab.id, title: tabTitle(tab), url: tab.url, keepLoaded: !!tab.keepLoaded, failed: !!tab.failed,
+      publish({ id: tab.id, title: tabTitle(tab), url: tab.url,
         x, edge, center: r.top + r.height / 2, width, dpr: window.devicePixelRatio });
     };
     const scaleSettled = (e: TransitionEvent) => {
@@ -97,25 +102,24 @@ export function TabHoverCards({ host, enabled, activeId }: { host: HTMLElement |
       const el = pick(e.target);
       if (!el || !host.contains(el)) { if (e.type !== "pointermove") hideSoon(); return; }
       clearTimeout(hideTimer);
-      if (el === row || el === pending) return;
+      if (el === row) return;
+      // Any real movement starts the wait again.
+      if (el === pending && Math.hypot(e.clientX - rest.x, e.clientY - rest.y) <= REST_JITTER) return;
       cancelShow();
       if (row) show(el);
       else {
         pending = el;
+        rest = { x: e.clientX, y: e.clientY };
         showTimer = window.setTimeout(() => { if (pending !== el) return; pending = null; if (el.isConnected) show(el); }, SHOW_DELAY);
       }
     };
     const out = (e: PointerEvent) => {
       if (pick(e.target) !== pick(e.relatedTarget)) hideSoon();
     };
-    const event = ({ id, action, keep }: CardEvent) => {
+    const event = ({ id, action }: CardEvent) => {
       if (disposed || !row || Number(row.dataset.browserTab) !== id) return;
       if (action === "enter") { hoveredCard = true; clearTimeout(hideTimer); }
       if (action === "leave") { hoveredCard = false; hideSoon(); }
-      if (action === "pin") {
-        const tab = browserState().tabs.find(t => t.id === id);
-        if (tab && !tab.failed && typeof keep === "boolean") keepLoaded(id, keep);
-      }
     };
     localEvents.current = event;
     const unlisten = nativeLayer ? listen<CardEvent>("relay-tab-hover-event", e => event(e.payload)) : null;

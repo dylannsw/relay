@@ -51,7 +51,6 @@ export interface BrowserTabInfo {
   /** Unloaded after a long time out of sight: only the address is kept, and showing it loads the page again. */
   unloaded?: boolean;
   failed?: boolean;
-  keepLoaded?: boolean;
   /** The page's zoom (1 = 100%), remembered for its site; unset until the page has reported it. */
   zoom?: number;
 }
@@ -326,7 +325,6 @@ export const api = {
     /** A sidebar tab's menu in the layer, at physical pixels of the window's client area; false when the layer can't show it. */
     sidebarMenu: (tab: number, x: number, y: number, rows: { id: number; name: string; label: string; enabled: boolean; separator?: boolean }[]) =>
       invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
-    keepLoaded: (id: number, keep: boolean) => invoke<void>("browser_keep_loaded", { id, keep }),
     /** Steps a page's zoom; its site remembers it. */
     zoom: (id: number, action: "in" | "out" | "reset") => invoke<void>("browser_zoom", { id, action }),
     /** A page's zoom changed (or it took its site's): a fraction, 1 for 100%. */

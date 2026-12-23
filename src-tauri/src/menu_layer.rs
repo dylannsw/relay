@@ -178,12 +178,12 @@ pub async fn browser_layer_closed(app: tauri::AppHandle, surface: String) -> Res
     app.emit_to("main", "relay-layer-closed", surface).map_err(|e| crate::error::msg(e.to_string()))
 }
 
-/// Only the hover card's three interaction events go back to the main interface.
+/// Only the hover card's two interaction events go back to the main interface.
 #[tauri::command]
-pub async fn browser_hover_card_event(app: tauri::AppHandle, id: u32, action: String, keep: Option<bool>) -> Result<()> {
+pub async fn browser_hover_card_event(app: tauri::AppHandle, id: u32, action: String) -> Result<()> {
     use tauri::Emitter;
-    if !matches!(action.as_str(), "enter" | "leave" | "pin") { return Err(crate::error::msg("Invalid hover card action")); }
-    app.emit_to("main", "relay-tab-hover-event", serde_json::json!({ "id": id, "action": action, "keep": keep }))
+    if !matches!(action.as_str(), "enter" | "leave") { return Err(crate::error::msg("Invalid hover card action")); }
+    app.emit_to("main", "relay-tab-hover-event", serde_json::json!({ "id": id, "action": action }))
         .map_err(|e| crate::error::msg(e.to_string()))
 }
 

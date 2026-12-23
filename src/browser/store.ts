@@ -319,7 +319,7 @@ export function tabMenuRows(id: number): TabMenuRow[] {
   const t = state.tabs.find(x => x.id === id);
   return [
     { id: 1, name: "reload", label: "Reload", enabled: !!t },
-    { id: 2, name: "unload", label: "Unload", enabled: !!t && id !== state.activeId && !t.keepLoaded && !t.loading && !t.unloaded },
+    { id: 2, name: "unload", label: "Unload", enabled: !!t && id !== state.activeId && !t.loading && !t.unloaded },
     { id: 3, name: "duplicate", label: "Duplicate", enabled: !!t && validSessionUrl(t.url) },
     { id: 0, name: "", label: "", enabled: true, separator: true },
     { id: 4, name: "closeTab", label: "Close Tab", enabled: !!t },
@@ -401,13 +401,6 @@ export function onReloadKey(e: KeyboardEvent, browserShowing: boolean) {
   if (browserShowing && !e.repeat && pageInFront(state)) command("reload");
 }
 
-export function keepLoaded(id: number, keep: boolean) {
-  void ordered(async () => {
-    await api.browser.keepLoaded(id, keep);
-    set({ tabs: state.tabs.map(t => t.id === id ? { ...t, keepLoaded: keep } : t) });
-  });
-}
-
 /** Settings > Browser: how long a tab out of sight waits to be put to sleep and to be unloaded. Per device. */
 export const SLEEP_OPTIONS = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes", 0: "Never" } as const;
 export const UNLOAD_OPTIONS = { 15: "15 minutes", 30: "30 minutes", 60: "1 hour", 120: "2 hours", 0: "Never" } as const;
@@ -470,7 +463,7 @@ function start() {
     const was = state.tabs.find((t) => t.id === info.id);
     if (!was) return;
     const reportedUrl = info.url;
-    info = { ...info, keepLoaded: was.keepLoaded, zoom: was.zoom, url: validSessionUrl(info.url) ? info.url : was.url };
+    info = { ...info, zoom: was.zoom, url: validSessionUrl(info.url) ? info.url : was.url };
     // A tab loading again after being unloaded keeps its title and icon until the page has its own.
     // It is no longer faded: that ended when it was shown.
     if (was.unloaded || waking.has(info.id)) {

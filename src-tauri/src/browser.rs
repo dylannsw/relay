@@ -416,11 +416,6 @@ pub async fn browser_cover(app: AppHandle, covered: bool) -> Result<()> {
     imp::run_wait(&app, move |app| imp::cover(app, covered)).await
 }
 
-#[tauri::command]
-pub async fn browser_keep_loaded(app: AppHandle, id: u32, keep: bool) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::keep_loaded(id, keep)).await
-}
-
 /// How long a tab out of sight waits before it's put to sleep (suspended) and before it's unloaded,
 /// in minutes; `None` for never (Settings > Browser).
 #[tauri::command]
@@ -659,7 +654,6 @@ mod imp {
         instances: HashMap<u32, Instance>,
         active: Option<u32>,
         focus: Option<u32>,
-        protected: std::collections::HashSet<u32>,
         bounds: Option<Bounds>,
         layout_sequence: u64,
         /// Something of Relay's is over the page: it sits beneath Relay's webview (`cover`).
@@ -701,7 +695,6 @@ mod imp {
                 self.active = None;
                 self.focus = None;
             }
-            self.protected.remove(&id);
             self.instances.remove(&id);
             self.unloaded.remove(&id);
             self.tabs.remove(&id)
@@ -2921,20 +2914,6 @@ mod imp {
         webview.cast::<ICoreWebView2_8>().is_ok_and(|w| unsafe { w.IsDocumentPlayingAudio(&mut playing) }.is_ok() && playing.as_bool())
     }
 
-    pub fn keep_loaded(id: u32, keep: bool) -> Result<()> {
-        with(|b| {
-            if !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id) {
-                return Err(msg("That tab is closed."));
-            }
-            if keep {
-                b.protected.insert(id);
-            } else {
-                b.protected.remove(&id);
-            }
-            Ok(())
-        })
-    }
-
     // Only a boolean crosses the page boundary. Treat unknown or inaccessible
     // editing surfaces conservatively. No general test can recognize every SPA draft.
     const SAFE_TO_DISCARD: &str = r#"(() => {
@@ -2974,7 +2953,6 @@ mod imp {
     impl Idle {
         fn valid(self, b: &Browser) -> bool {
             b.current(self.id, self.generation)
-                && !b.protected.contains(&self.id)
                 && b.instances[&self.id].navigation.is_none()
                 && b.tabs.get(&self.id).is_some_and(|t| !t.visible && t.hidden_since == Some(self.since))
         }
@@ -3134,7 +3112,7 @@ mod imp {
                 .filter_map(|(&id, t)| {
                     let since = t.hidden_since?;
                     let i = b.instances.get(&id)?;
-                    if t.checking || b.protected.contains(&id) || i.navigation.is_some() {
+                    if t.checking || i.navigation.is_some() {
                         return None;
                     }
                     let discard = b.active != Some(id) && unload.is_some_and(|d| since.elapsed() >= d);
@@ -3256,7 +3234,6 @@ mod imp {
                 assert_eq!(b.tabs.values().filter(|t| t.visible).count(), 1);
                 assert!(b.tabs[&1].visible);
             });
-            keep_loaded(3, true).unwrap();
             set_sleep(Some(1), None).unwrap();
             with(|b| {
                 for tab in b.tabs.values_mut().filter(|t| !t.visible) {
@@ -3271,8 +3248,9 @@ mod imp {
                     // A navigation may still be finishing on the first pass.
                     sleep_idle(&handle).unwrap();
                 }
-                with(|b| b.tabs.values().filter(|t| t.asleep).count() == 8)
+                with(|b| b.tabs.values().filter(|t| t.asleep).count() == 9)
             });
+            activate(&handle, 3, false).unwrap();
             assert!(!with(|b| b.tabs[&3].asleep));
             activate(&handle, 4, false).unwrap();
             assert!(with(|b| b.tabs[&4].visible && !b.tabs[&4].asleep));
@@ -3454,14 +3432,13 @@ mod imp {
             assert!(!canceled.exists());
 
             // Manual unload (the tab menu, Unload Other Tabs) with the timers off: a duplicate id is
-            // tried once; the tab in front, a pinned tab and a missing one are skipped.
+            // tried once; the tab in front and a missing one are skipped.
             set_sleep(None, None).unwrap();
             for id in [20, 21, 22] {
                 create_tab(&handle, id, site.url.clone(), None).unwrap();
                 activate(&handle, id, false).unwrap();
                 pump(&mut app, &|| with(|b| b.tabs.get(&id).is_some_and(|t| t.visible) && b.instances[&id].navigation.is_none()));
             }
-            keep_loaded(21, true).unwrap();
             // (A tab still navigating is skipped by design: wait until all three are idle.)
             pump(&mut app, &|| with(|b| [20, 21, 22].iter().all(|id| b.instances[id].navigation.is_none())));
             let manual = |app: &mut tauri::App, ids: Vec<u32>| {
@@ -3479,17 +3456,17 @@ mod imp {
                 });
                 result.into_inner().unwrap().unwrap()
             };
-            assert_eq!(manual(&mut app, vec![20, 20, 21, 22, 99]), vec![20]);
+            assert_eq!(manual(&mut app, vec![20, 20, 21, 22, 99]), vec![20, 21]);
             with(|b| {
                 assert!(!b.tabs.contains_key(&20) && !b.instances.contains_key(&20));
                 assert!(b.unloaded.get(&20).is_some_and(|u| u.starts_with(site.url.trim_end_matches('/'))), "keeps the same id and address");
-                assert!(b.tabs.contains_key(&21) && b.tabs.contains_key(&22));
+                assert!(!b.tabs.contains_key(&21) && b.tabs.contains_key(&22));
             });
             assert_eq!(manual(&mut app, vec![20]), Vec::<u32>::new(), "already unloaded");
             // Selecting it loads it again under the same id.
             activate(&handle, 20, false).unwrap();
             pump(&mut app, &|| with(|b| b.tabs.get(&20).is_some_and(|t| t.visible) && !b.unloaded.contains_key(&20)));
-            println!("Manual unload: 1 of 5 requests unloaded, reloaded under the same id");
+            println!("Manual unload: 2 of 5 requests unloaded, one reloaded under the same id");
             for id in [20, 21, 22] {
                 close(id).unwrap();
             }
@@ -3665,9 +3642,6 @@ mod imp {
     pub fn set_loading_background(_: [u8; 3]) {}
     pub fn reset() {}
     pub fn zoom(_: &AppHandle, _: u32, _: &str) -> Result<()> {
-        Ok(())
-    }
-    pub fn keep_loaded(_: u32, _: bool) -> Result<()> {
         Ok(())
     }
     pub fn set_sleep(_: Option<u32>, _: Option<u32>) -> Result<()> {

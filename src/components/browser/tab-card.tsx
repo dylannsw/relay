@@ -1,15 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { IconAlertCircle, IconCheck, IconCopy, IconPin } from "@tabler/icons-react";
-import { Button } from "@/components/ui/button";
+import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { modalShowing, onShow } from "@/browser/layer";
 
 export const GAP = 8;
 const CLOSE_MS = 120;
 /** `edge`: where Relay's sidebar ends (the card's shadow in the layer stops there, never covering a tab row). */
-export type Card = { id: number; title: string; url: string; keepLoaded: boolean; failed: boolean; x: number; edge: number; center: number; width: number; dpr: number };
-export type CardEvent = { id: number; action: "enter" | "leave" | "pin"; keep?: boolean };
+export type Card = { id: number; title: string; url: string; x: number; edge: number; center: number; width: number; dpr: number };
+export type CardEvent = { id: number; action: "enter" | "leave" };
 function domain(url: string) {
   try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; }
 }
@@ -17,9 +16,6 @@ function domain(url: string) {
 /** Shared card content and motion. Native: drawn in the layer, a surface that follows the card's own box as it animates. */
 export function TabCard({ value, onEvent, native = false, instant = false }: { value: Card | null; onEvent: (event: CardEvent) => void; native?: boolean; instant?: boolean }) {
   const [shown, setShown] = useState<Card | null>(value);
-  const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
-  const [pinned, setPinned] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const prior = useRef<number | null>(null);
   useLayoutEffect(() => {
@@ -27,7 +23,6 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
       const ratio = value.dpr / window.devicePixelRatio;
       const width = Math.min(value.width * ratio, window.innerWidth - 2 * GAP);
       setShown({ ...value, width, x: Math.max(GAP, Math.min(value.x * ratio, window.innerWidth - width - GAP)), center: value.center * ratio });
-      setCopied(false); setCopyFailed(false); setPinned(value.keepLoaded);
     }
     else if (shown) {
       if (instant) { setShown(null); prior.current = null; return; }
@@ -60,12 +55,9 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
       <div className="line-clamp-2 break-words font-medium leading-snug" dir="auto">{shown.title}</div>
       {host && <div className="mt-1 truncate text-xs text-muted-foreground" dir="ltr">{host}</div>}
     </div>
-    {host && <><div className="menu-divider -mx-2 my-1" /><div className="flex items-center gap-1 px-1">
-      <Button variant="ghost" size="icon-xs" aria-label={pinned ? "Allow tab to sleep" : "Keep tab loaded"} title={pinned ? "Allow tab to sleep" : "Keep tab loaded"} aria-pressed={pinned} disabled={shown.failed}
-        onClick={() => { setPinned(!pinned); onEvent({ id: shown.id, action: "pin", keep: !pinned }); }}><IconPin fill={pinned ? "currentColor" : "none"} /></Button>
-      <Button variant="ghost" size="icon-xs" aria-label={copyFailed ? "Could not copy link" : copied ? "Link copied" : "Copy link"} title={copyFailed ? "Could not copy link" : copied ? "Copied" : "Copy link"} onClick={() => {
-        void navigator.clipboard.writeText(shown.url).then(() => { setCopied(true); setCopyFailed(false); }).catch(() => setCopyFailed(true));
-      }}>{copyFailed ? <IconAlertCircle /> : copied ? <IconCheck /> : <IconCopy />}</Button>
+    {host && <><div className="menu-divider -mx-2 mt-1 mb-2" /><div className="flex items-center gap-1 px-1">
+      {/* Keyed by tab: the tick after copying one tab's link never carries over to the next. */}
+      <CodeBlockCopyButton key={shown.id} value={shown.url} aria-label="Copy link" />
     </div></>}
   </div>;
 }
