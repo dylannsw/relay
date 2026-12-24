@@ -220,22 +220,17 @@ function UsageWindows({ provider, usage }: { provider: AgentConnection["provider
     );
   }
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-4">
-        {usage.windows.map((w) => (
-          <div key={w.label} className="min-w-0">
-            <div className="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
-              <span className="truncate">{w.label}</span>
-              <span className={cn("shrink-0 font-medium tabular-nums", tone(w.used).text)}>{Math.round(w.used)}% used</span>
-            </div>
-            <Progress value={Math.min(w.used, 100)} className={cn("h-1.5", tone(w.used).bar)} />
-            {w.resetsAt && <p className="mt-1.5 text-xs text-muted-foreground">{resets(w.resetsAt)}</p>}
+    <div className="flex flex-col gap-4">
+      {usage.windows.map((w) => (
+        <div key={w.label} className="min-w-0">
+          <div className="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
+            <span className="truncate">{w.label}</span>
+            <span className={cn("shrink-0 font-medium tabular-nums", tone(w.used).text)}>{Math.round(w.used)}% used</span>
           </div>
-        ))}
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Read from {provider === "gemini" ? "Antigravity CLI" : NAMES[provider]} {relativeTime(usage.at)}
-      </p>
+          <Progress value={Math.min(w.used, 100)} className={cn("h-1.5", tone(w.used).bar)} />
+          {w.resetsAt && <p className="mt-1.5 text-xs text-muted-foreground">{resets(w.resetsAt)}</p>}
+        </div>
+      ))}
     </div>
   );
 }

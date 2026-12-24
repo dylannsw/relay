@@ -29,6 +29,7 @@ import { IconSwap } from "@/components/icon-swap";
 import { PageTitle } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { GradientButton } from "@/components/ui/gradient-button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ContextMenu,
@@ -265,10 +266,10 @@ export function MailList(p: Props) {
             <PillTabs id="mail-filter" value={p.filter} items={FILTERS} onChange={p.onFilter} />
           )}
           <Tip shortcut="compose" align="end">
-            <Button size="sm" onClick={p.onCompose}>
+            <GradientButton size="sm" onClick={p.onCompose}>
               <IconEdit />
               Compose
-            </Button>
+            </GradientButton>
           </Tip>
         </div>
       </PageHeader>

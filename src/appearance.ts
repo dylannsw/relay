@@ -128,7 +128,7 @@ export interface AppearancePrefs {
   toastPosition: ToastPosition;
   /** The icon shown in the title bar and on the taskbar. */
   appIcon: AppIconId;
-  /** How gradient buttons (Add Bookmark) look. */
+  /** How gradient buttons (Compose, Add Bookmark) look. */
   gradientLook: GradientLook;
   /** Play sound effects (the shockwave's). */
   sounds: boolean;

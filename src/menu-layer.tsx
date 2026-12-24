@@ -12,6 +12,7 @@ import { PermissionCard } from "@/components/browser/permission-card";
 import { SiteSettings } from "@/components/browser/site-settings";
 import { LayerToasts } from "@/components/browser/layer-toasts";
 import { initAppearance } from "./appearance";
+import { LayerTip } from "@/components/strip-tip";
 import "./styles.css";
 
 initAppearance();
@@ -30,6 +31,7 @@ createRoot(document.getElementById("root")!).render(
       <PermissionCard />
       <SiteSettings />
       <LayerToasts />
+      <LayerTip />
     </ThemeProvider>
   </StrictMode>,
 );

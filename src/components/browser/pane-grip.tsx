@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { motion, motionValue } from "motion/react";
 import { IconGripHorizontal } from "@tabler/icons-react";
 import { api, isTauri } from "@/api";
+import { StripTip } from "@/components/strip-tip";
 import { THRESHOLD } from "@/components/browser/tab-drag";
 import { sideOf, type Side } from "@/browser/split";
 import { browserState, dragPane, endPaneDrag, splitInFront, useBrowserSelect } from "@/browser/store";
@@ -218,11 +219,12 @@ export function PaneGrip({ tab, side }: { tab: number; side: Side }) {
   };
 
   return (
-    <div ref={grip} aria-hidden data-shown={shown || undefined} data-held={drag || undefined} className="pane-grip"
-      style={{ left: place.left, top: place.top, width: place.width, height: place.height }}
-      title="Drag to rearrange" onPointerDown={onPointerDown}>
-      <GripShape bottom={place.bottom} />
-      <IconGripHorizontal className="size-4" stroke={2.25} />
-    </div>
+    <StripTip label="Drag to rearrange">
+      <div ref={grip} aria-hidden data-shown={shown || undefined} data-held={drag || undefined} className="pane-grip"
+        style={{ left: place.left, top: place.top, width: place.width, height: place.height }} onPointerDown={onPointerDown}>
+        <GripShape bottom={place.bottom} />
+        <IconGripHorizontal className="size-4" stroke={2.25} />
+      </div>
+    </StripTip>
   );
 }

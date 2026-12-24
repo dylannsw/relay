@@ -46,12 +46,13 @@ import { Kbd, keyChip } from "@/components/ui/kbd";
 import { LoadingGlow } from "@/components/browser/loading-glow";
 import { useSidebar } from "@/components/ui/sidebar";
 import { ShortcutKbd } from "@/components/shortcut-kbd";
+import { StripTip } from "@/components/strip-tip";
 import { initials } from "@/components/mail-window";
 import { labelIcon, sortedLabels, type View } from "@/components/app-sidebar";
 import type { Filter } from "@/components/mail-list";
 import { FOLDERS } from "@/folders";
 import { listDate, senderName } from "@/format";
-import { bindingOf, keyParts, matchShortcut, useShortcutBindings, type ShortcutId } from "@/shortcuts";
+import { matchShortcut, type ShortcutId } from "@/shortcuts";
 import { api, errorText, isTauri } from "@/api";
 import { addTask, lastTask, useTasks } from "@/tasks/store";
 import { sectionKey, splitStatus, type TaskStatus } from "@/tasks/tick";
@@ -1055,21 +1056,21 @@ export function CommandBar(p: Props) {
 
 /** Copies the page's address, at the left end of the docked address: shown on hover, then a tick for as long as it says so. */
 function CopyLinkButton({ tab }: { tab: number }) {
-  useShortcutBindings();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 2000);
     return () => clearTimeout(timer);
   }, [copied]);
-  const key = keyParts(bindingOf("copyLink")).join("+");
   return (
     <span className="absolute top-1/2 left-[5px] flex -translate-y-1/2">
-      <Button type="button" variant="ghost" size="icon-2xs" aria-label={copied ? "Link copied" : "Copy link"} title={key ? `Copy link (${key})` : "Copy link"} data-strip-chip=""
-        onClick={() => void copyLink(tab).then(setCopied)}
-        className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", copied ? "opacity-100" : "opacity-0 group-hover/bar:opacity-100")}>
-        {copied ? <IconCheck /> : <IconLink />}
-      </Button>
+      <StripTip label="Copy link" shortcut="copyLink">
+        <Button type="button" variant="ghost" size="icon-2xs" aria-label={copied ? "Link copied" : "Copy link"} data-strip-chip=""
+          onClick={() => void copyLink(tab).then(setCopied)}
+          className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", copied ? "opacity-100" : "opacity-0 group-hover/bar:opacity-100")}>
+          {copied ? <IconCheck /> : <IconLink />}
+        </Button>
+      </StripTip>
     </span>
   );
 }
@@ -1158,28 +1159,32 @@ export function AddressBar({ tab, onOpen, ...p }: Pick<Props, "search" | "onSear
           // and the site's settings, its permissions.
           <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2 items-center gap-1">
             {page.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
-              <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset", page.id)}
-                className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
-                {Math.round(page.zoom * 100)}%
-              </button>
+              <StripTip label="Reset zoom" keys="ctrl+0">
+                <button type="button" data-strip-chip="" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset", page.id)}
+                  className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
+                  {Math.round(page.zoom * 100)}%
+                </button>
+              </StripTip>
             )}
             {page.url.startsWith("https://") && (
-              <Button type="button" variant="ghost" size="icon-2xs" aria-label="Site settings" title="Site settings" data-strip-chip=""
-                aria-expanded={siteSettingsOpen}
-                onPointerDown={() => { siteSettingsPress.current = { at: Date.now(), wasOpen: siteSettingsOpenRef.current }; }}
-                onClick={(e) => {
-                  const press = siteSettingsPress.current;
-                  if (press.wasOpen || siteSettingsClosed.current >= press.at - 150) return;
-                  // The card hangs below the title bar, as far under it as the address bar sits above its bottom edge,
-                  // and ends where the address bar does.
-                  const at = cardAnchor(e.currentTarget);
-                  if (!at) return;
-                  void api.browser.showSiteSettings({ tab: page.id, ...at })
-                    .then(shown => setSiteSettingsOpen(shown)).catch(() => {});
-                }}
-                className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", siteSettingsOpen ? "bg-black/7 text-foreground opacity-100 dark:bg-white/10" : "opacity-0 group-hover/bar:opacity-100")}>
-                <IconAdjustmentsHorizontal />
-              </Button>
+              <StripTip label="Site settings">
+                <Button type="button" variant="ghost" size="icon-2xs" aria-label="Site settings" data-strip-chip=""
+                  aria-expanded={siteSettingsOpen}
+                  onPointerDown={() => { siteSettingsPress.current = { at: Date.now(), wasOpen: siteSettingsOpenRef.current }; }}
+                  onClick={(e) => {
+                    const press = siteSettingsPress.current;
+                    if (press.wasOpen || siteSettingsClosed.current >= press.at - 150) return;
+                    // The card hangs below the title bar, as far under it as the address bar sits above its bottom edge,
+                    // and ends where the address bar does.
+                    const at = cardAnchor(e.currentTarget);
+                    if (!at) return;
+                    void api.browser.showSiteSettings({ tab: page.id, ...at })
+                      .then(shown => setSiteSettingsOpen(shown)).catch(() => {});
+                  }}
+                  className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", siteSettingsOpen ? "bg-black/7 text-foreground opacity-100 dark:bg-white/10" : "opacity-0 group-hover/bar:opacity-100")}>
+                  <IconAdjustmentsHorizontal />
+                </Button>
+              </StripTip>
             )}
           </span>
         )}

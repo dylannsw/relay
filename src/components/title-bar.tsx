@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { isTauri } from "@/api";
+import { StripTip } from "@/components/strip-tip";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useAppIcon } from "@/app-icon";
 
@@ -72,7 +73,11 @@ export function WindowStrip({ center, left, under, browsing = false, pane }: {
       )}
     >
       <div className="flex items-center gap-1.5">
-        {pane?.side !== "right" && pane?.side !== "bottom" && <SidebarTrigger title="Toggle sidebar (Alt+D)" data-strip-button="" className={stripButton()} />}
+        {pane?.side !== "right" && pane?.side !== "bottom" && (
+          <StripTip label="Toggle sidebar" keys="alt+d">
+            <SidebarTrigger data-strip-button="" className={stripButton()} />
+          </StripTip>
+        )}
         {left}
       </div>
       {/* The search field, centred on the frame whatever the two ends measure. */}

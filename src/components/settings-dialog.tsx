@@ -273,9 +273,10 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
           </ScrollArea>
           <div aria-hidden className="menu-divider-upright menu-divider-strong shrink-0 self-stretch" />
           {/* Radix wraps the content in a `display: table` box that grows to fit unbroken text
-              (a long path) instead of truncating it; a block keeps it to the pane's width. */}
-          <ScrollArea className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
-          <div className="px-8 py-6">
+              (a long path) instead of truncating it; a block keeps it to the pane's width.
+              Fades at its top and bottom like the section list, with the same padding that stays put. */}
+          <ScrollArea className="min-h-0 min-w-0 flex-1 py-1 [&_[data-slot=scroll-area-viewport]>div]:!block" viewportClassName="fade-scroll [--fade-size:--spacing(4)]">
+          <div className="px-8 py-5">
             <TabsContent value="home">
               <SectionTitle>{SECTIONS.find((x) => x.id === "home")!.label}</SectionTitle>
               <HomeTab accounts={accounts} />
@@ -2097,7 +2098,7 @@ function AppearanceTab() {
           })}
         </div>
       </SettingRow>
-      <SettingRow title="Gradient buttons" description="How Add Bookmark and Done in Settings look: white text on a deeper blue, or navy text on a paler one.">
+      <SettingRow title="Gradient buttons" description="How Compose, Add Bookmark and Done in Settings look: white text on a deeper blue, or navy text on a paler one.">
         <PillTabs id="gradient-look" value={prefs.gradientLook} items={GRADIENT_LOOKS} onChange={(gradientLook) => setAppearance({ gradientLook })} />
       </SettingRow>
       <SettingRow title="Notification position" description="Where Relay's pop-up notifications appear.">

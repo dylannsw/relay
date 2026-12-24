@@ -12,7 +12,7 @@
 //   card snapping between rows, a sliding toast).
 // - `data-layer-clear`: no frost (a flying download icon). `data-layer-reach="fly"`: a wider margin round it.
 // - `data-layer-edge`: a left edge, in CSS pixels, its shadow stops at (the sidebar's, so it never takes a tab
-//   row's clicks).
+//   row's clicks). `data-layer-top`: the same for its top edge (a title bar button's bottom, for its tooltip).
 // Sonner's toasts are surfaces as they are.
 //
 // Relay's window sends things to show with `api.browser.layer.show(surface, data)`; `onShow` hears them here.
@@ -71,9 +71,13 @@ const restOf = (el: HTMLElement) =>
 
 function reachOf(el: HTMLElement, box: Element): Reach {
   const reach = REACHES[el.dataset.layerReach ?? ""] ?? SHADOW_REACH;
-  const edge = parseFloat(el.dataset.layerEdge ?? "");
-  if (!Number.isFinite(edge)) return reach;
-  return { ...reach, left: Math.max(0, Math.min(reach.left, box.getBoundingClientRect().left - edge)) };
+  const { left, top } = box.getBoundingClientRect();
+  /** The reach towards an edge it stops at, if it has one. */
+  const upTo = (edge: string | undefined, from: number, far: number) => {
+    const at = parseFloat(edge ?? "");
+    return Number.isFinite(at) ? Math.max(0, Math.min(far, from - at)) : far;
+  };
+  return { ...reach, left: upTo(el.dataset.layerEdge, left, reach.left), top: upTo(el.dataset.layerTop, top, reach.top) };
 }
 
 /** A Radix menu is on screen once it's placed (it has a side). */

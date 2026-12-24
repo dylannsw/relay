@@ -4,6 +4,7 @@ import { listDate } from "@/format";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { GradientButton } from "@/components/ui/gradient-button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FilingCabinetArt } from "@/components/iso/filing-cabinet-art";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -34,10 +35,10 @@ export function DraftsList({ account, drafts, onOpen, onDelete, onCompose }: {
           {account && <AccountChip account={account} className="min-w-0" />}
         </div>
         <Tip shortcut="compose" align="end">
-          <Button size="sm" className="ml-auto shrink-0" onClick={onCompose}>
+          <GradientButton size="sm" className="ml-auto shrink-0" onClick={onCompose}>
             <IconEdit />
             Compose
-          </Button>
+          </GradientButton>
         </Tip>
       </PageHeader>
       {drafts.length === 0 ? (
