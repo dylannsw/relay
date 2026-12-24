@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { AgentProject } from "@/agent/types";
 import { addProject, newSession, useAgent } from "@/agent/store";
-import { lastProvider, pickFor, rememberProvider } from "@/agent/model-pick";
+import { lastProvider, pickFor, rememberProvider, usePickVersion } from "@/agent/model-pick";
 import type { AgentMode, AgentProvider, AgentSession } from "@/agent/types";
 import { ModeMenu, ModelMenu } from "./conversation";
 import { cn } from "@/lib/utils";
@@ -111,7 +111,9 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
   // Starts in your last session's mode, with the agent you picked last.
   const [mode, setMode] = useState<AgentMode>(() => agent.sessions[0]?.mode ?? "supervised");
   const [plan, setPlan] = useState(false);
-  const [provider, setProvider] = useState<AgentProvider>(lastProvider);
+  // Read on every render: it moves on if Settings switches off all of that agent's models.
+  usePickVersion();
+  const provider = lastProvider();
   const draft = standIn(projectId ?? "", mode, plan && provider === "claude", provider);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), []);
@@ -215,10 +217,7 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
                 />
                 <ModelMenu
                   session={draft}
-                  onProvider={(p) => {
-                    rememberProvider(p);
-                    setProvider(p);
-                  }}
+                  onProvider={rememberProvider}
                 />
                 <ModeMenu
                   session={draft}

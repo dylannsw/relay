@@ -1,5 +1,5 @@
 // App updates: the installed version, checking GitHub Releases for a newer one, and installing it.
-// Settings > Updates shows Relay's state and Settings > Code > Agents each CLI's; App runs the automatic check on launch and every few hours.
+// Settings > Updates shows Relay's state and Settings > Code > Providers each CLI's; App runs the automatic check on launch and every few hours.
 //
 // Tauri's updater reads latest.json from the endpoint in tauri.conf.json, checks the download's
 // signature against the public key there, then runs the installer (which closes and reopens Relay).

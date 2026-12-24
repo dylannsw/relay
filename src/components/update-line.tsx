@@ -1,4 +1,4 @@
-// One line about an update (up to date, available, failed): Settings > Updates and Settings > Code > Agents.
+// One line about an update (up to date, available, failed): Settings > Updates and Settings > Code > Providers.
 
 import { cn } from "@/lib/utils";
 

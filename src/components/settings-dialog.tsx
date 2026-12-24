@@ -107,7 +107,7 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { playShockwave } from "@/lib/sfx";
 import { checkForUpdates, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
-import { AgentConnections } from "@/components/code/agent-connections";
+import { ProviderConnections } from "@/components/code/provider-connections";
 import { UpdateLine } from "@/components/update-line";
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
@@ -194,7 +194,7 @@ const SECTIONS = [
   { id: "browser-privacy", group: "Browser", label: "Privacy", icon: IconShieldLock },
   { id: "browser-history", group: "Browser", label: "History", icon: IconHistory },
   { id: "code", group: "Code", label: "General", icon: IconTerminal2 },
-  { id: "code-agents", group: "Code", label: "Agents", icon: IconRobot },
+  { id: "code-providers", group: "Code", label: "Providers", icon: IconRobot },
   { id: "appearance", group: "Relay", label: "Appearance", icon: IconPalette },
   { id: "shortcuts", group: "Relay", label: "Shortcuts", icon: IconKeyboard },
   { id: "updates", group: "Relay", label: "Updates", icon: IconRefreshDot },
@@ -316,9 +316,9 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               <SectionTitle>{SECTIONS.find((x) => x.id === "chats")!.label}</SectionTitle>
               <ChatsTab />
             </TabsContent>
-            <TabsContent value="code-agents">
-              <SectionTitle>{SECTIONS.find((x) => x.id === "code-agents")!.label}</SectionTitle>
-              <AgentConnections />
+            <TabsContent value="code-providers">
+              <SectionTitle>{SECTIONS.find((x) => x.id === "code-providers")!.label}</SectionTitle>
+              <ProviderConnections />
             </TabsContent>
             <TabsContent value="code">
               <SectionTitle>{SECTIONS.find((x) => x.id === "code")!.label}</SectionTitle>

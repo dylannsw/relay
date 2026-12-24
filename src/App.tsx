@@ -284,7 +284,7 @@ export default function App() {
         toast(`${CLI_NAMES[cli]} ${version} is available`, {
           description: "Update it from Settings when you're ready.",
           duration: 15000,
-          action: view("code-agents"),
+          action: view("code-providers"),
         }),
     );
   }, []);

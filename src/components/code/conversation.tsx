@@ -36,7 +36,7 @@ import { cn } from "@/lib/utils";
 import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { clearSuggestion, deleteSession, isImported, justStepped, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
-import { EFFORTS, effortsFor, AGENTS, AGENT_ORDER, loadModels, modelFor, modelsFor, pickFor, setSessionPick, usePickVersion, type Effort } from "@/agent/model-pick";
+import { EFFORTS, effortsFor, AGENTS, AGENT_ORDER, loadModels, modelFor, pickFor, setSessionPick, shownModels, usePickVersion, type Effort } from "@/agent/model-pick";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
@@ -247,11 +247,11 @@ export function ModelMenu({ session, onProvider }: {
   const { model, effort } = pickFor(session);
   const current = modelFor(model, provider);
   // One list: Claude's models, then Codex's and Gemini's under dividers (only the session's own once it has started;
-  // an agent that isn't installed lists nothing, so it has no section).
-  // A model the saved file names that isn't in its list still shows, checked, at the top; also while
-  // Codex's list is empty (not loaded yet, or Codex unavailable).
+  // an agent that isn't installed, or has every model switched off in Settings, lists nothing, so it has no section).
+  // The session's own model still shows, checked, at the top when it isn't in the list: an older one its saved
+  // file names, one switched off since, or any while Codex's list is empty (not loaded yet, or Codex unavailable).
   const section = (p: AgentSession["provider"]) => {
-    const list = modelsFor(p);
+    const list = shownModels(p);
     return p !== provider || !model || list.some((m) => m.id === model) ? list : [current, ...list];
   };
   const sections = (canSwitch ? AGENT_ORDER : [provider]).map((p) => ({ p, models: section(p) })).filter((s) => s.models.length > 0);

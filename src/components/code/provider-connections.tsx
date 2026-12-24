@@ -1,8 +1,8 @@
-// Settings > Code > Agents: how Relay reaches Claude, Codex and Gemini (each CLI, its version and updates, and
-// the login it uses) and how much of each plan's usage limits is used.
+// Settings > Code > Providers: how Relay reaches Claude, Codex and Gemini (each CLI, its version and updates, and
+// the login it uses), how much of each plan's usage limits is used, and which of its models the model menu offers.
 import { useCallback, useEffect, useState } from "react";
 import { IconAlertCircle, IconDownload, IconRefresh } from "@tabler/icons-react";
-import { AGENTS } from "@/agent/model-pick";
+import { AGENT_ORDER, AGENTS, isModelOn, loadModels, modelsFor, setModelOn, shownModels, usePickVersion } from "@/agent/model-pick";
 import { ProviderIcon } from "@/agent/provider-icon";
 import type { AgentCli, AgentConnection, AgentUsage } from "@/agent/types";
 import { api, errorText } from "@/api";
@@ -11,10 +11,13 @@ import { cn } from "@/lib/utils";
 import { checkCliUpdate, CLI_NAMES, CLIS, installCliUpdate, useUpdater, type CliUpdate } from "@/updater";
 import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { FOLD, RowChevron } from "@/components/sidebar-row";
 import { Tip } from "@/components/tip";
 import { UpdateLine } from "@/components/update-line";
 
@@ -42,9 +45,13 @@ function useAgentConnections() {
   return { list, error, loading, reload };
 }
 
-export function AgentConnections() {
+/** Asks for each provider's models; one that already answered isn't asked again. */
+const loadAllModels = () => AGENT_ORDER.forEach((p) => void loadModels(p));
+
+export function ProviderConnections() {
   const { list, error, loading, reload } = useAgentConnections();
   const { clis } = useUpdater();
+  useEffect(loadAllModels, []);
   const checking = loading || CLIS.some((cli) => clis[cli].status.kind === "checking");
   return (
     <div className="flex flex-col gap-4">
@@ -59,6 +66,7 @@ export function AgentConnections() {
           disabled={checking}
           onClick={() => {
             void reload();
+            loadAllModels();
             for (const cli of CLIS) void checkCliUpdate(cli);
           }}
         >
@@ -139,7 +147,42 @@ function ConnectionCard({ c, update }: { c: AgentConnection; update: CliUpdate |
           </div>
         </>
       )}
+      {installed && <ProviderModels provider={c.provider} />}
     </div>
+  );
+}
+
+/** The provider's models, folded away, each with a switch for whether the model menu offers it. */
+function ProviderModels({ provider }: { provider: AgentConnection["provider"] }) {
+  usePickVersion();
+  const [open, setOpen] = useState(false);
+  const models = modelsFor(provider);
+  if (!models.length) return null;
+  const on = shownModels(provider).length;
+  return (
+    <>
+      <Separator />
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-b-xl px-4 py-3.5 text-left text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring">
+          <span className="flex-1 font-medium">Models</span>
+          <span className="text-muted-foreground tabular-nums">{on} of {models.length}</span>
+          <RowChevron open={open} />
+        </CollapsibleTrigger>
+        <CollapsibleContent className={FOLD}>
+          <div className="px-4 pb-3">
+            <p className="pb-2 text-xs text-muted-foreground">
+              Models you turn off leave the model menu. Sessions already using one keep it.
+            </p>
+            {models.map((m) => (
+              <label key={m.id} className="flex min-h-10 items-center justify-between gap-4 text-sm">
+                <span className="min-w-0 truncate">{m.label}</span>
+                <Switch size="sm" checked={isModelOn(provider, m.id)} onCheckedChange={(v) => setModelOn(provider, m.id, v)} aria-label={m.label} />
+              </label>
+            ))}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </>
   );
 }
 

@@ -85,9 +85,49 @@ export function loadModels(provider: AgentProvider, again = false) {
   return loading[provider];
 }
 
-/** The models the menu lists for a provider. */
+/** Every model a provider has, those switched off included. */
 export function modelsFor(provider: AgentProvider): AgentModel[] {
   return listed[provider];
+}
+
+const HIDDEN_KEY = "code-hidden-models";
+/**
+ * Models switched off in Settings > Code > Providers. The ones that are off are what's saved, so
+ * a model that comes out later starts on.
+ */
+const hidden = readHidden();
+
+function readHidden(): Record<AgentProvider, Set<string>> {
+  let saved: Partial<Record<AgentProvider, unknown>> | null = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "null");
+  } catch {
+    // Unreadable: every model is on.
+  }
+  const ids = (p: AgentProvider) => {
+    const v = saved?.[p];
+    return new Set(Array.isArray(v) ? v.filter((id): id is string => typeof id === "string") : []);
+  };
+  return { claude: ids("claude"), codex: ids("codex"), gemini: ids("gemini") };
+}
+
+export const isModelOn = (provider: AgentProvider, id: string) => !hidden[provider].has(id);
+
+/** Switches a model on or off in the model menu. A session already running on it keeps it. */
+export function setModelOn(provider: AgentProvider, id: string, on: boolean) {
+  if (on) hidden[provider].delete(id);
+  else hidden[provider].add(id);
+  try {
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify(Object.fromEntries(AGENT_ORDER.map((p) => [p, [...hidden[p]]]))));
+  } catch {
+    // Storage unavailable: it lasts until the app closes.
+  }
+  notify();
+}
+
+/** The models the menu offers for a provider: the ones switched on. */
+export function shownModels(provider: AgentProvider): AgentModel[] {
+  return listed[provider].filter((m) => isModelOn(provider, m.id));
 }
 
 /** The effort steps a model offers, low to high. */
@@ -126,14 +166,18 @@ const asEffort = (v: unknown): Effort | null => EFFORTS.find((e) => e.id === v)?
 const lastBy: Record<AgentProvider, ModelPick> = { claude: readLast("claude"), codex: readLast("codex"), gemini: readLast("gemini") };
 
 const PROVIDER_KEY = "code-provider";
-/** The agent a new session starts with: the one picked last. */
+/** The agent a new session starts with: the one picked last, or another if all of its models are switched off. */
 export function lastProvider(): AgentProvider {
+  let last: AgentProvider = "claude";
   try {
     const p = localStorage.getItem(PROVIDER_KEY);
-    return p === "codex" || p === "gemini" ? p : "claude";
+    if (p === "codex" || p === "gemini") last = p;
   } catch {
-    return "claude";
+    // Storage unavailable.
   }
+  // An empty list hasn't loaded yet, which isn't the same as switched off.
+  if (!modelsFor(last).length || shownModels(last).length) return last;
+  return AGENT_ORDER.find((p) => shownModels(p).length) ?? last;
 }
 export function rememberProvider(p: AgentProvider) {
   try {
@@ -141,9 +185,10 @@ export function rememberProvider(p: AgentProvider) {
   } catch {
     // Storage unavailable.
   }
+  notify();
 }
-/** Picks made in a session that its saved file doesn't show yet, with what the file said when made. */
-const overrides = new Map<string, { pick: Partial<ModelPick>; base: Pick<AgentSession, "model" | "effort"> }>();
+/** Picks made in a session that its saved file doesn't show yet, with what the file said when made and the agent they're for. */
+const overrides = new Map<string, { pick: Partial<ModelPick>; provider: AgentProvider; base: Pick<AgentSession, "model" | "effort"> }>();
 let version = 0;
 const listeners = new Set<() => void>();
 const notify = () => {
@@ -154,23 +199,29 @@ const notify = () => {
 /**
  * What a session is running on, which the picker shows and the next message asks for. Claude Code's
  * saved file is the truth, because the Claude app and the CLI write to it too: a turn there changes
- * it here. A pick made here wins only until the file says something different.
+ * it here. A pick made here wins only until the file says something different. A model switched off in
+ * Settings is never a session's starting point, but one that already runs on it stays on it.
  */
 export function pickFor(session: PickSession): ModelPick {
   const o = overrides.get(session.id);
-  const live = o && o.base.model === session.model && o.base.effort === session.effort ? o.pick : undefined;
+  const live = o && o.provider === session.provider && o.base.model === session.model && o.base.effort === session.effort ? o.pick : undefined;
   const last = lastBy[session.provider];
+  const ifOn = (id = "") => (isModelOn(session.provider, id) ? id : "");
+  // With every model switched off there's still one to run: the first the provider has.
+  const first = shownModels(session.provider)[0] ?? modelsFor(session.provider)[0];
   return {
     // No "Default" entry: a session with nothing saved takes the last chat's model, else the first listed.
-    model: live?.model || session.model || last.model || modelsFor(session.provider)[0]?.id || "",
+    model: ifOn(live?.model) || session.model || ifOn(last.model) || first?.id || "",
     effort: live?.effort ?? asEffort(session.effort) ?? last.effort,
   };
 }
 
 export function setSessionPick(session: PickSession, next: Partial<ModelPick>) {
   const was = overrides.get(session.id);
-  const keep = was && was.base.model === session.model && was.base.effort === session.effort ? was.pick : {};
-  overrides.set(session.id, { pick: { ...keep, ...next }, base: { model: session.model, effort: session.effort } });
+  const kept = was && was.base.model === session.model && was.base.effort === session.effort ? was.pick : {};
+  // On to another agent, the effort carries over but the model can't.
+  const keep = was?.provider === session.provider ? kept : { effort: kept.effort };
+  overrides.set(session.id, { pick: { ...keep, ...next }, provider: session.provider, base: { model: session.model, effort: session.effort } });
   const last = (lastBy[session.provider] = { ...lastBy[session.provider], ...next });
   try {
     localStorage.setItem(KEYS[session.provider], JSON.stringify(last));
@@ -180,7 +231,7 @@ export function setSessionPick(session: PickSession, next: Partial<ModelPick>) {
   notify();
 }
 
-/** Re-renders when any pick is made. */
+/** Re-renders when any pick is made, a list loads, or a model is switched on or off. */
 export function usePickVersion() {
   return useSyncExternalStore(
     (l) => {

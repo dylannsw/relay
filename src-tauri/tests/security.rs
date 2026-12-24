@@ -99,8 +99,20 @@ fn browser_layer_has_no_click_replay_or_general_event_emission() {
     let layer = read("src/menu_layer.rs");
     assert!(!layer.contains("PostMessageW"));
     let browser = read("src/browser.rs");
-    assert!(!browser.contains("Input.dispatchMouseEvent"));
-    assert!(!browser.contains("GetCursorPos"));
+    // Nothing sends input, or moves the pointer.
+    for api in ["SendInput", "mouse_event", "keybd_event", "SetCursorPos", "PostMessageW", "SendMessageW", "SendMouseInput", "SendPointerInput", "Input.dispatch"] {
+        assert!(!browser.contains(api), "browser.rs must not use {api}: input to pages stays the user's own");
+    }
+    // The pointer is read in one place, to show a split page's grip. Never for a menu, which opens where its
+    // event says: the pointer may have moved since.
+    let (before, rest) = browser.split_once("pub fn watch_near_strip(app: &AppHandle").expect("the grip's watch in browser.rs");
+    let (watch, after) = rest.split_once("\n    pub fn ").expect("the end of the grip's watch");
+    for api in ["GetCursorPos", "GetAsyncKeyState"] {
+        assert!(!before.contains(api) && !after.contains(api), "only the grip's watch may use {api}");
+        assert_eq!(watch.matches(&format!("{api}(")).count(), 1, "the grip's watch calls {api} once");
+    }
+    // The one key it may ask about is the left mouse button.
+    assert!(watch.contains("GetAsyncKeyState(VK_LBUTTON.into())"));
     assert!(!browser.contains("UNSENT"));
     assert!(browser.contains("SetAreHostObjectsAllowed(false)"));
     assert!(browser.contains("SetIsWebMessageEnabled(false)"));

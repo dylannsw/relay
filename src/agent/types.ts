@@ -178,7 +178,7 @@ export interface AgentUsage {
   at: number;
 }
 
-/** The CLIs Relay checks for updates (Settings > Code > Agents). Antigravity isn't one: it updates itself. */
+/** The CLIs Relay checks for updates (Settings > Code > Providers). Antigravity isn't one: it updates itself. */
 export type AgentCli = "claude" | "codex";
 
 export interface AgentCliStatus {
