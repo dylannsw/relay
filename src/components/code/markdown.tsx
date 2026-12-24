@@ -125,9 +125,9 @@ export function Markdown({ text, streaming = false, className }: { text: string;
       className={cn(
         // Headings stay close to body size: a reply isn't a document.
         "text-sm leading-relaxed break-words [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_h4]:text-sm [&_h4]:font-semibold",
-        // Chat spacing for lists, and numbered lists indented like bullets.
-        "[&_li]:my-0.5 [&_li]:py-0 [&_ol]:my-2 [&_ol]:pl-5 [&_ul]:my-2 [&_ul]:pl-5 [&_li>p]:my-0",
-        // Block rhythm (styles.css); tables are ReplyTable.
+        // Chat spacing for lists.
+        "[&_li]:my-0.5 [&_li]:py-0 [&_ol]:my-2 [&_ul]:my-2 [&_li>p]:my-0",
+        // Block rhythm and list markers (styles.css); tables are ReplyTable.
         "reply-md",
         className,
       )}

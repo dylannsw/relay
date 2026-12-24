@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { IconFile, IconShieldX, IconX } from "@tabler/icons-react";
 import type { BrowserDownload } from "@/api";
 import { bytes, clockTime } from "@/format";
+import { IconSwap } from "@/components/icon-swap";
 import { useSidebar } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 import { dismissDownload, useDownloads } from "@/downloads/store";
@@ -186,14 +187,14 @@ function Card({ row, index, count, expanded, offset, height, paused, onHeight }:
             ref={content}
             className={cn("flex min-w-0 items-center gap-2.5 py-2 pr-8 pl-2.5 transition-opacity duration-400 ease-[ease]", tucked && "opacity-0")}
           >
-            {live ? (
+            <IconSwap>{live ? (
               <svg viewBox="0 0 24 24" role="progressbar" aria-label={row.name} aria-valuenow={percent}
                 className={cn("size-5 shrink-0 -rotate-90", row.status === "active" ? "text-(--brand)" : "text-muted-foreground", row.status === "active" && percent === undefined && "motion-safe:animate-spin")}>
                 <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" />
                 <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" pathLength="100" strokeDasharray={`${percent ?? 28} 100`} />
               </svg>
             ) : row.status === "blocked" ? <IconShieldX className="size-5 shrink-0 text-destructive" />
-              : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
+              : <IconFile className="size-5 shrink-0 text-muted-foreground" />}</IconSwap>
             <span className="flex min-w-0 flex-1 flex-col">
               <bdi className="w-full truncate text-xs font-medium">{row.name}</bdi>
               <span className="w-full truncate text-[11px] text-muted-foreground">{detail(row)}</span>

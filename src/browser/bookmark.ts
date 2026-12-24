@@ -1,8 +1,7 @@
-// Saving from a tab to Bookmarks: the page (the bookmark button, Ctrl+D) or a picture on it (its
-// right-click menu). Both open Add bookmark, so the board is picked as usual.
+// Saving a picture on a web page to Bookmarks, from its right-click menu. It opens Add bookmark, so the board is
+// picked as usual.
 
 import { openBookmarkDialog } from "@/bookmarks/ui";
-import { browserState, pageInFront } from "./store";
 
 /** A post on a site Relay saves its own way (full-size media, video, the post's text). */
 const POST = [
@@ -14,12 +13,6 @@ const POST = [
   /^https?:\/\/youtu\.be\//i,
 ];
 const isPost = (url: string) => POST.some((p) => p.test(url));
-
-/** The page in front, as a bookmark. */
-export function bookmarkPage() {
-  const page = pageInFront(browserState());
-  if (page?.url.startsWith("http")) openBookmarkDialog({ kind: "add", url: page.url });
-}
 
 /**
  * A picture chosen with Save Image to Bookmarks. One that links to a post (a pin in Pinterest's grid,

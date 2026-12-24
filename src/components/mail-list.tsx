@@ -25,6 +25,7 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { glide, quick, smooth } from "@/lib/motion";
+import { IconSwap } from "@/components/icon-swap";
 import { PageTitle } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -242,7 +243,7 @@ export function MailList(p: Props) {
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={p.onSync} disabled={p.syncing}>
-                      {p.syncing ? <Spinner /> : <IconRefresh />}
+                      <IconSwap>{p.syncing ? <Spinner /> : <IconRefresh />}</IconSwap>
                       <span className="sr-only">Check for new mail</span>
                     </Button>
                   </TooltipTrigger>

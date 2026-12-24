@@ -74,6 +74,8 @@ export function CodeComposer({
       if (e.key.length !== 1 || e.key === " ") return;
       const t = e.target as HTMLElement | null;
       if (t?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true'], [role=menu], [role=listbox]")) return;
+      // A number picks an option while a question has the keys; anything else still types.
+      if (/^[1-9]$/.test(e.key) && t?.closest?.('[data-slot="question-dock"]')) return;
       if (document.querySelector("[role=dialog], [role=alertdialog], [role=menu], [role=listbox]")) return;
       const el = boxRef.current;
       if (!el || el.disabled || !el.offsetParent) return;

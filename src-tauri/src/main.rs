@@ -106,12 +106,13 @@ fn main() {
             browser::spawn_sleeper(app.handle().clone());
             browser::spawn_blank(app.handle().clone());
             browser::spawn_scroll_watch(app.handle().clone());
+            browser::spawn_near_strip_watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
-                window.on_window_event(move |e| {
-                    if let tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) = e {
-                        browser::window_moved(&handle);
-                    }
+                window.on_window_event(move |e| match e {
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => browser::window_moved(&handle),
+                    tauri::WindowEvent::CloseRequested { api, .. } if browser::close_after_fullscreen(&handle) => api.prevent_close(),
+                    _ => {}
                 });
             }
             Ok(())
@@ -125,8 +126,10 @@ fn main() {
             browser::browser_navigate,
             browser::browser_command,
             browser::browser_activate,
+            browser::browser_wake,
             browser::browser_close,
             browser::browser_layout,
+            browser::browser_notch,
             browser::browser_zoom,
             browser::browser_set_sleep,
             browser::browser_unload,
@@ -254,6 +257,7 @@ fn main() {
             telegram::telegram_save_media,
             telegram::telegram_send_file,
             clipboard::clipboard_file_paths,
+            clipboard::clipboard_write_text,
             clipboard::stage_pasted_file,
             telegram::telegram_send_voice,
             telegram::stickers::telegram_sticker_sets,

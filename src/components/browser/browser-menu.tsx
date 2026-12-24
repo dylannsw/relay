@@ -49,6 +49,8 @@ import {
   IconX,
   IconZoomIn,
   IconZzz,
+  IconLayoutColumns,
+  IconUnlink,
 } from "@tabler/icons-react";
 import type { BrowserMenu, BrowserMenuItem } from "@/api";
 import {
@@ -152,7 +154,10 @@ const ICONS: Record<string, ComponentType> = {
   // A sidebar tab's own rows
   unload: IconZzz,
   duplicate: IconCopy,
+  splittabs: IconLayoutColumns,
+  unsplittabs: IconUnlink,
   closetab: IconX,
+  reopentab: IconArrowBackUp,
 };
 
 const iconKey = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");

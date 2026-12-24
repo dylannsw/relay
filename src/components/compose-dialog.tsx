@@ -17,6 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 import { api, errorText } from "@/api";
 import { fileSize } from "@/format";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -303,7 +304,7 @@ export function ComposeDialog({ draft, accounts, onChange, onSaved, onSend, onDi
                 {note && <span className="truncate text-xs text-muted-foreground">{note}</span>}
                 <Tip keys="ctrl+Enter" align="end">
                   <Button onClick={() => void send()} disabled={sending}>
-                    {sending ? <Spinner /> : <IconSend />}
+                    <IconSwap>{sending ? <Spinner /> : <IconSend />}</IconSwap>
                     {sending ? "Sending…" : "Send"}
                   </Button>
                 </Tip>

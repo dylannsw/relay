@@ -1,6 +1,7 @@
 import { IconAlertCircle, IconRefresh, IconX } from "@tabler/icons-react";
 import { dismissCapture, retryCapture, STAGE_TEXT, useCaptures } from "@/bookmarks/capture";
 import type { BookmarkBoard } from "@/bookmarks/types";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tip } from "@/components/tip";
@@ -18,7 +19,7 @@ export function CaptureCards({ boards, activeBoard }: { boards: BookmarkBoard[];
         return (
           <li key={capture.id} className="flex w-72 shrink-0 items-start gap-2.5 rounded-[10px] border bg-card p-2.5" aria-live="polite">
             <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-              {failed ? <IconAlertCircle className="size-4 text-destructive" /> : <Spinner />}
+              <IconSwap>{failed ? <IconAlertCircle className="size-4 text-destructive" /> : <Spinner />}</IconSwap>
             </span>
             <span className="min-w-0 flex-1">
               <Tip label={capture.request.url ?? capture.request.files[0]} align="start">

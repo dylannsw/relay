@@ -87,7 +87,7 @@ function visible(n: ChildNode): boolean {
 function markIconEnds(el: HTMLElement | null) {
   if (!el) return
   const parts = [...el.childNodes].filter(visible)
-  const isIcon = (n: ChildNode | undefined) => n?.nodeName.toLowerCase() === "svg"
+  const isIcon = (n: ChildNode | undefined) => n instanceof Element && n.matches("svg, [data-icon-swap]")
   const labelled = parts.some((n) => !isIcon(n))
   el.toggleAttribute("data-icon-start", labelled && isIcon(parts[0]))
   el.toggleAttribute("data-icon-end", labelled && isIcon(parts[parts.length - 1]))

@@ -120,7 +120,7 @@ export type AgentItem = ItemBase &
     /** `images`: pictures attached to it, as data URLs. */
     | { kind: "user"; text: string; images?: string[] | null }
     | { kind: "text"; text: string; streaming: boolean }
-    /** Claude's thinking. The backend doesn't send these yet; the browser preview's sample does. */
+    /** Claude's thinking. `durationMs` is null when it isn't known (a saved conversation doesn't say). */
     | { kind: "thinking"; text: string; streaming: boolean; durationMs: number | null }
     | {
         kind: "tool";
@@ -134,6 +134,8 @@ export type AgentItem = ItemBase &
         patch?: AgentHunk[] | null;
         /** Pictures the tool sent back (a screenshot), as data URLs. */
         images?: string[] | null;
+        /** The files a shell command changed; `patch` is missing where Claude Code left the lines out. */
+        files?: (ChangedFile & { patch?: AgentHunk[] | null })[] | null;
       }
     | { kind: "turnEnd"; outcome: TurnOutcome; costUsd: number; durationMs: number; detail: string | null }
     | { kind: "notice"; text: string; error: boolean }
@@ -145,6 +147,7 @@ export type AgentItem = ItemBase &
 export type ChangedFile = { path: string; added: number | null; removed: number | null; created?: boolean };
 
 export type AgentToolItem = Extract<AgentItem, { kind: "tool" }>;
+export type AgentThinkingItem = Extract<AgentItem, { kind: "thinking" }>;
 
 /** One hunk of a file change: where it starts on each side, and its lines, each starting " ", "+" or "-". */
 export type AgentHunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] };

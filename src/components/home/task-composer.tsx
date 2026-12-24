@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconCheck, IconChevronDown, IconFolder, IconFolderOpen } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -219,7 +220,7 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button type="button" variant="outline" size="sm" className="text-muted-foreground">
-                  <StatusIcon status={status} />
+                  <IconSwap><StatusIcon key={status} status={status} /></IconSwap>
                   <span>{STATUS_META[status].label}</span>
                   <IconChevronDown />
                 </Button>

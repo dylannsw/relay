@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { IconPlayerPauseFilled, IconPlayerPlayFilled } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { api, errorText } from "@/api";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { TgMedia } from "@/telegram/types";
@@ -118,7 +119,7 @@ export function VoiceMessage({ chatId, messageId, media, src, onPlay }: { chatId
         // Round; it shrinks when pressed like every Button.
         className="rounded-full"
       >
-        {state === "loading" ? <Spinner className="size-3" /> : state === "playing" ? <IconPlayerPauseFilled className="size-3" /> : <IconPlayerPlayFilled className="size-3" />}
+        <IconSwap>{state === "loading" ? <Spinner className="size-3" /> : state === "playing" ? <IconPlayerPauseFilled className="size-3" /> : <IconPlayerPlayFilled className="size-3" />}</IconSwap>
       </Button>
       <div role="slider" aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(length)} aria-valuenow={Math.round(pos)} tabIndex={-1} onPointerDown={(e) => void seek(e)} className="flex h-5 min-w-36 flex-1 cursor-pointer items-center gap-[1.5px]">
         {levels.map((v, i) => (

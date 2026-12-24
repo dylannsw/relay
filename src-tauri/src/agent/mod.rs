@@ -2603,7 +2603,7 @@ mod tests {
         agent.remember(&Item {
             id: "tu1".into(), session_id: id.into(), seq: 0, created_at: 0,
             body: ItemBody::Tool {
-                name: "Bash".into(), input: Value::Null, summary: String::new(), output: None, is_error: false, patch: None, images: None,
+                name: "Bash".into(), input: Value::Null, summary: String::new(), output: None, is_error: false, patch: None, images: None, files: None,
                 approval: Some(Approval { request_id: "r1".into(), state: types::ApprovalState::Allowed, answers: None, message: None }),
             },
         });
@@ -2783,7 +2783,7 @@ mod tests {
         assert!(work.path().join("hi.txt").exists());
 
         let kinds = |items: &[Item]| -> Vec<&'static str> { items.iter().map(|i| match i.body {
-            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
+            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Thinking { .. } => "thinking", ItemBody::Tool { .. } => "tool",
             ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::Changes { .. } => "changes",
         }).collect() };
         let live = kinds(&agent.items(&s.id).unwrap());
@@ -2858,7 +2858,7 @@ mod tests {
         assert!(work.path().join("hi.txt").exists());
 
         let kinds = |items: &[Item]| -> Vec<&'static str> { items.iter().map(|i| match i.body {
-            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
+            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Thinking { .. } => "thinking", ItemBody::Tool { .. } => "tool",
             ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::Changes { .. } => "changes",
         }).collect() };
         let live = kinds(&agent.items(&s.id).unwrap());
@@ -2929,7 +2929,7 @@ mod tests {
 
         let items = agent.items(&s.id).unwrap();
         let kinds: Vec<&str> = items.iter().map(|i| match i.body {
-            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Tool { .. } => "tool",
+            ItemBody::User { .. } => "user", ItemBody::Text { .. } => "text", ItemBody::Thinking { .. } => "thinking", ItemBody::Tool { .. } => "tool",
             ItemBody::TurnEnd { .. } => "turnEnd", ItemBody::Notice { .. } => "notice", ItemBody::Changes { .. } => "changes",
         }).collect();
         println!("{kinds:?}");

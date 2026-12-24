@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { IconSwap } from "@/components/icon-swap";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { AnimatePresence, motion } from "motion/react";
 import { IconAlertCircle, IconArrowLeft, IconBrandTelegram, IconExternalLink, IconRefresh } from "@tabler/icons-react";
@@ -271,7 +272,7 @@ function OfflineStep({ error, busy, onRetry }: { error: string | null; busy: boo
     <div className="flex flex-col gap-5">
       <ErrorLine error={error ?? "Couldn't reach Telegram."} />
       <Button variant="outline" className="self-start" disabled={busy} onClick={onRetry}>
-        {busy ? <Spinner /> : <IconRefresh />}
+        <IconSwap>{busy ? <Spinner /> : <IconRefresh />}</IconSwap>
         {busy ? "Connecting…" : "Try again"}
       </Button>
     </div>

@@ -283,11 +283,11 @@ export function appLabel(item: AgentToolItem): Label | null {
 }
 
 /**
- * One kind of step in a group's summary: its words ("ran 3 commands", "edited"), the one file it
- * touched when there's only one (named in place of "a file"), how many times it was done when its
+ * One kind of step in a group's summary: its words ("ran 3 commands", "edited"), the files it
+ * touched when they're few enough to name (in place of "2 files"), how many times it was done when its
  * words don't count (repeats say "N times"), the steps it covers, and how many failed.
  */
-export type Part = { words: string; file?: string; times: number; n: number; failed: number };
+export type Part = { words: string; files?: string[]; times: number; n: number; failed: number };
 
 /** A piece of a summary; a file's name shows brighter, as in the Claude app. */
 export type Segment = { text: string; file?: boolean };
@@ -315,7 +315,7 @@ const more = (rest: Part[]) => {
 
 function phrase(p: Part): Segment[] {
   const tail = (p.times > 1 ? ` ${p.times} times` : "") + (p.failed ? ` (${p.failed} failed)` : "");
-  return p.file
-    ? [{ text: `${p.words} ` }, { text: p.file, file: true }, ...(tail ? [{ text: tail }] : [])]
+  return p.files
+    ? [{ text: `${p.words} ` }, ...p.files.flatMap((f, i) => [...(i ? [{ text: " and " }] : []), { text: f, file: true }]), ...(tail ? [{ text: tail }] : [])]
     : [{ text: p.words + tail }];
 }

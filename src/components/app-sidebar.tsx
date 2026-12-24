@@ -1,3 +1,4 @@
+import { IconSwap } from "@/components/icon-swap";
 import { SidebarBrand } from "@/components/title-bar";
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import {
@@ -70,6 +71,8 @@ import { AnimatePresence, LayoutGroup, motion, useIsPresent, useReducedMotion } 
 import { glide, tabClose, tabSlide } from "@/lib/motion";
 import { activate as activateTab, closeTab, newTab, openTabMenu, reorderTabs, runTabMenu, tabMenuRows, useBrowserSelect } from "@/browser/store";
 import { TabDragCard, useTabDrag } from "@/components/browser/tab-drag";
+import { SplitCards } from "@/components/browser/split-drop";
+import { settleSplits, splitOf } from "@/browser/split";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { isTauri, type BrowserTabInfo } from "@/api";
 import { TabHoverCards, tabTitle } from "@/components/browser/tab-hover-card";
@@ -244,14 +247,16 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
             {...stop({ kind: "account", id: a.id, folder: "inbox" })}
             className="relative"
           >
-            {a.lastError ? (
-              <IconAlertCircle className="text-destructive" />
-            ) : (
-              // The dot sits in an icon-sized slot so the address lines up with the labels above.
-              <span className="flex size-4.5 shrink-0 items-center justify-center">
-                <ColorDot color={a.color} />
-              </span>
-            )}
+            <IconSwap>
+              {a.lastError ? (
+                <IconAlertCircle className="text-destructive" />
+              ) : (
+                // The dot sits in an icon-sized slot so the address lines up with the labels above.
+                <span className="flex size-4.5 shrink-0 items-center justify-center">
+                  <ColorDot color={a.color} />
+                </span>
+              )}
+            </IconSwap>
             <Tip label={`Gmail · ${a.label} · synced ${relativeTime(a.lastSync)}`} align="start" className="max-w-48">
               <span className="min-w-0 flex-1 truncate">{a.email}</span>
             </Tip>
@@ -532,7 +537,9 @@ function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
         >
           <IconInbox />
           <span className="min-w-0 flex-1 truncate">Mail</span>
-          {!open && totalUnread > 0 ? <SidebarCount>{totalUnread}</SidebarCount> : <RowChevron open={open} />}
+          <IconSwap className="justify-items-end">
+            {!open && totalUnread > 0 ? <SidebarCount>{totalUnread}</SidebarCount> : <RowChevron open={open} />}
+          </IconSwap>
         </SidebarMenuButton>
         <CollapsibleContent className={FOLD}>
           <SidebarMenuSub className="pl-3">
@@ -636,12 +643,14 @@ const TabMenuItems = ({ id }: { id: number }) =>
 /**
  * `held`: it's being dragged as a card, so its row is an empty gap. `order`: every tab in turn. The rows
  * slide when it changes; a row redraws for that or for its own tab, not for what another page is doing.
+ * `split`: which of a split's two it is, in the split's box (SplitBox).
  */
-const BrowserTabRow = memo(function BrowserTabRow({ tab: t, active, held, order, onOpen, onMenu }: { tab: BrowserTabInfo; active: boolean; held: boolean; order: string; onOpen: (id: number) => void; onMenu: (open: boolean) => void }) {
+const BrowserTabRow = memo(function BrowserTabRow({ tab: t, active, held, order, split, onOpen, onMenu }: { tab: BrowserTabInfo; active: boolean; held: boolean; order: string; split?: "first" | "second"; onOpen: (id: number) => void; onMenu: (open: boolean) => void }) {
   const present = useIsPresent();
   const reduce = useReducedMotion();
   return (
     <ContextMenu onOpenChange={onMenu}><ContextMenuTrigger asChild onContextMenu={(e) => onTabMenu(e, t.id)}><MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
+      data-split={split}
       layout="position" layoutDependency={order} initial={{ opacity: 0, scale: 0.85, marginBottom: "0rem" }} animate={{ opacity: 1, scale: 1, marginBottom: "0rem" }}
       exit={reduce ? TAB_EXIT_REDUCED : TAB_EXIT} transition={TAB_TRANSITION} data-tab-held={held || undefined}>
       <TabRowContents tab={t} active={active} onOpen={() => onOpen(t.id)} />
@@ -652,19 +661,30 @@ const BrowserTabRow = memo(function BrowserTabRow({ tab: t, active, held, order,
   );
 });
 
+/** The box round a split's two tabs: a row of no height just above them, so growing it leaves the tabs their own hover. */
+const SplitBox = memo(function SplitBox({ order }: { order: string }) {
+  return (
+    <motion.li role="presentation" className="split-box" layout="position" layoutDependency={order}
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={TAB_TRANSITION}><div /></motion.li>
+  );
+});
+
 /** `browsing`: the Browser page is showing. `coding`: Code's sidebar is, with this one hidden. */
 const TabItems = memo(function TabItems({ browsing, coding, onView }: { browsing: boolean; coding: boolean; onView: (v: View) => void }) {
   const tabs = useBrowserSelect((s) => s.tabs);
+  const splits = useBrowserSelect((s) => s.splits);
   const activeId = useBrowserSelect((s) => s.activeId);
   const drafting = useBrowserSelect((s) => s.drafting);
   const [host, setHost] = useState<HTMLUListElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const list = useRef<HTMLDivElement>(null);
-  const { drag, card, onPointerDown } = useTabDrag(list);
+  const { drag, card, cards, onPointerDown } = useTabDrag(list);
   const front = browsing && !drafting ? activeId : null;
   const held = drag && tabs.find((t) => t.id === drag.id);
   const shown = drag ? reorderTabs(tabs, drag.id, drag.before) : tabs;
-  const order = shown.map((t) => t.id).join();
+  // (A tab in hand is out of its box until it's put down.)
+  const boxes = settleSplits(shown, splits).filter((s) => !drag || !s.tabs.includes(drag.id));
+  const order = [...shown.map((t) => t.id), ...boxes.map((s) => s.tabs.join("+"))].join();
   const { open } = useHandlers({ open: (id: number) => { activateTab(id, true); onView({ kind: "browser" }); } });
   return (
     <div ref={list} className="relative" onPointerDown={onPointerDown}>
@@ -678,10 +698,17 @@ const TabItems = memo(function TabItems({ browsing, coding, onView }: { browsing
       </SidebarMenuItem>
       {/* (presenceAffectsLayout would redraw every row each time; `order` tells them when to move.) */}
       <AnimatePresence initial={false} presenceAffectsLayout={false}>
-        {shown.map(t => <BrowserTabRow key={t.id} tab={t} order={order} onMenu={setMenuOpen} active={t.id === front} held={drag?.id === t.id} onOpen={open} />)}
+        {shown.flatMap(t => {
+          const box = splitOf(boxes, t.id);
+          const first = box?.tabs[0] === t.id;
+          const row = <BrowserTabRow key={t.id} tab={t} order={order} onMenu={setMenuOpen} active={t.id === front} held={drag?.id === t.id} onOpen={open}
+            split={box && (first ? "first" : "second")} />;
+          return first ? [<SplitBox key={`split-${Math.min(...box!.tabs)}`} order={order} />, row] : row;
+        })}
       </AnimatePresence>
       <TabHoverCards host={host} enabled={!coding && !menuOpen && !drag} activeId={front} />
     </SidebarMenu>
+    {drag?.over && <SplitCards ref={cards} area={drag.over.area} side={drag.over.side} />}
     {held && <TabDragCard drag={drag} card={card}><TabRowContents tab={held} active={held.id === front} /></TabDragCard>}
     </div>
   );
@@ -708,7 +735,8 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
       onValueChange={(m) => onView(m === "code" ? { kind: "code" } : lastRelay.current)}
     >
       <LayoutGroup id="sidebar-mode">
-        <TabsList className="w-full">
+        {/* (Its track is nearly the sidebar's own shade: outlined like a split's box.) */}
+        <TabsList className="w-full shadow-[inset_0_0_0_1px_var(--sidebar-well-border)]">
           {modes.map((m) => (
             <TabsTrigger
               key={m.id}
@@ -746,15 +774,14 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
 /** The sidebar items' own colour (SidebarMenuButton): softened at rest, full while pointed at. */
 const FOOTER_ICON = "text-sidebar-foreground/70 hover:text-sidebar-foreground";
 
-/**
- * The row at the foot of the sidebar: the Library (Zen's icon, which plays as the pointer reaches it and
- * shows the Library in the sidebar) and Settings. While the Library is up, its button is the way back, in
- * the same place, so the footer itself never moves.
- */
-function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const { open: library } = useLibrary();
+/** Shows the Library in the sidebar, and is the way back while it's `open`. Zen's icon, which plays as the pointer reaches it. */
+function LibraryButton({ open }: { open: boolean }) {
   const [cue, setCue] = useState<SpriteCue>(null);
   const next = (kind: "in" | "out" | "play") => setCue((c) => ({ kind, n: (c?.n ?? 0) + 1 }));
+  // The icon comes back at rest: what it played before the Library opened is over.
+  useEffect(() => {
+    if (open) setCue(null);
+  }, [open]);
   // A download's icon has just landed on this button: the icon plays once, as it does for the pointer.
   const { landed } = useDownloads();
   const lastLanded = useRef(landed);
@@ -763,40 +790,40 @@ function FooterButtons({ onOpenSettings }: { onOpenSettings: () => void }) {
     lastLanded.current = landed;
   }, [landed]);
   return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={open ? "Close Library" : "Library"}
+          data-library-button={open ? undefined : ""}
+          onClick={() => (open ? setLibrary(false) : toggleLibrary("history"))}
+          onPointerEnter={() => !open && next("in")}
+          onPointerLeave={() => !open && cue?.kind === "in" && next("out")}
+          className={cn(FOOTER_ICON, "dark:[--sprite-glow:white]")}
+        >
+          {/* ph-icon: lightened with the other icons in light mode (styles.css). */}
+          <IconSwap>{open ? <IconArrowLeft className="size-5" /> : <Sprite svg={librarySprite} size={20} cue={cue} className="ph-icon" />}</IconSwap>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top" align="start">
+        {open ? "Close Library" : "Library"} <ShortcutKbd id="history" />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * The row at the foot of the sidebar: the Library, or in Code the archived sessions, then Settings. While the
+ * Library is up (its shortcut opens it in Code too), the way back is in the same place, so the footer itself
+ * never moves.
+ */
+function FooterButtons({ coding, onOpenSettings }: { coding: boolean; onOpenSettings: () => void }) {
+  const { open: library } = useLibrary();
+  return (
     <div className="flex items-center justify-between">
-      {library ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="Close Library" className={FOOTER_ICON} onClick={() => setLibrary(false)}>
-              <IconArrowLeft className="size-5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top" align="start">
-            Close Library <ShortcutKbd id="history" />
-          </TooltipContent>
-        </Tooltip>
-      ) : (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Library"
-              data-library-button=""
-              onClick={() => toggleLibrary("history")}
-              onPointerEnter={() => next("in")}
-              onPointerLeave={() => next("out")}
-              className={cn(FOOTER_ICON, "dark:[--sprite-glow:white]")}
-            >
-              {/* ph-icon: lightened with the other icons in light mode (styles.css). */}
-              <Sprite svg={librarySprite} size={20} cue={cue} className="ph-icon" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top" align="start">
-            Library <ShortcutKbd id="history" />
-          </TooltipContent>
-        </Tooltip>
-      )}
+      {/* The whole button changes between Hub and Code, as Archived opens a menu. */}
+      <IconSwap>{coding && !library ? <ArchivedMenu className={FOOTER_ICON} /> : <LibraryButton open={library} />}</IconSwap>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button variant="ghost" size="icon" aria-label="Settings" className={FOOTER_ICON} onClick={onOpenSettings}>
@@ -841,7 +868,8 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
       <SidebarGroup className={cn(GUTTER, "pb-0 shrink-0")}>
         <ModeSwitch view={view} onView={onView} />
       </SidebarGroup>
-      <SidebarContent className="hover-pill-host fade-scroll relative isolate overflow-x-hidden">
+      {/* (Into the margin on both sides, which it clips at: a split's box grows past the rows.) */}
+      <SidebarContent className="hover-pill-host fade-scroll relative isolate -mx-1 overflow-x-hidden px-1">
         <SidebarHoverPill />
         {/* Both stay mounted and the other one is hidden, so switching keeps what you folded or
             unfolded. Shown again, it slides in from the side of its tab (Hub left, Code right) while
@@ -873,17 +901,10 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
 
       <SidebarFooter className="shrink-0 p-0">
         <Downloads />
-        <MediaCard browsing={view.kind === "browser"} onOpen={openTab} />
+        <MediaCard browsing={view.kind === "browser"} covered={view.kind === "code" || library} onOpen={openTab} />
         {/* Extend the divider through the sidebar's 8px outer padding. */}
-        <div aria-hidden className="menu-divider -mx-2 shrink-0" />
-        {view.kind === "code" && !library && (
-          <SidebarMenu className={GUTTER}>
-            <SidebarMenuItem>
-              <ArchivedMenu />
-            </SidebarMenuItem>
-          </SidebarMenu>
-        )}
-        <FooterButtons onOpenSettings={onOpenSettings} />
+        <div aria-hidden className="menu-divider menu-divider-strong -mx-2 shrink-0" />
+        <FooterButtons coding={view.kind === "code"} onOpenSettings={onOpenSettings} />
       </SidebarFooter>
     </Sidebar>
   );

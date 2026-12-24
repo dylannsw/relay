@@ -110,6 +110,15 @@ function styleSample(): AgentItem[] {
       file_path: "src/lib/unread.ts",
       content: "import type { TgChat } from \"@/telegram/types\";\n\n/** Unread chats, leaving out muted ones as Telegram does. */\nexport function unreadChats(chats: TgChat[], folder: number | null) {\n  return chats.filter((c) => !c.muted && c.unread > 0 && (folder === null || c.folders.includes(folder))).length;\n}\n",
     }, "src/lib/unread.ts", "Wrote", { approval: ok }),
+    item(s, { kind: "text", streaming: false, text: "Two more places use the old count:" }),
+    item(s, { kind: "thinking", streaming: false, durationMs: null, text: "Both are one-line changes, so one command can do them together. I'll check that nothing else reads the old count first, since a missed place would show a different number." }),
+    t("Bash", { command: "sed -i 's/allUnread/unread/' src/App.tsx src/api.ts\ngit diff --stat", description: "Rename the old count in both files" }, "sed", " 2 files changed", {
+      approval: ok,
+      files: [
+        { path: "src/App.tsx", added: 1, removed: 1, created: false, patch: [{ oldStart: 40, oldLines: 3, newStart: 40, newLines: 3, lines: [" const tg = useTelegram();", "-const n = allUnread;", "+const n = unread;", " "] }] },
+        { path: "src/api.ts", added: 2, removed: 0, created: false, patch: [{ oldStart: 12, oldLines: 1, newStart: 12, newLines: 3, lines: [" export const api = {", "+  unread: () => call<number>(\"unread\"),", "+"] }] },
+      ],
+    }),
     item(s, { kind: "text", streaming: false, text: "Checking it:" }),
     t("Bash", { command: "npm run typecheck", description: "Type-check the frontend" }, "npm run typecheck", "> relay@2.3.0 typecheck\n> tsc --noEmit\n\n\u001b[32m✓\u001b[0m No errors", { approval: ok }),
     t("Bash", { command: "npm test -- unread" }, "npm test -- unread", "FAIL src/lib/unread.test.ts\n  ● unreadChats › skips muted chats\n    Expected: 2\n    Received: 3", { isError: true, approval: ok }),
@@ -155,8 +164,13 @@ function styleSample(): AgentItem[] {
     t("mcp__github__create_issue", { owner: "you", repo: "relay", title: "Muted fixture counted as unread", labels: ["test"] }, "Muted fixture counted as unread", "{\n  \"number\": 128,\n  \"url\": \"https://github.com/you/relay/issues/128\"\n}"),
     item(s, { kind: "text", streaming: false, text: "Pushing the branch:" }),
     t("Bash", { command: "git push --force" }, "git push --force", null, { approval: { requestId: "r-d", state: "denied", answers: null, message: "Don't force-push; open a PR instead" } }),
-    t("AskUserQuestion", { questions: [{ question: "Should muted chats count in folders too?", header: "Muted", options: [{ label: "No", description: "Same as All chats" }, { label: "Yes" }] }] }, "Should muted chats count in folders too?", null,
-      { approval: { requestId: "r-q", state: "allowed", answers: { "Should muted chats count in folders too?": "No" }, message: null } }),
+    t("AskUserQuestion", {
+      questions: [
+        { question: "Should muted chats count in folders too?", header: "Muted", options: [{ label: "No", description: "Same as All chats" }, { label: "Yes" }] },
+        { question: "Which folders should show a count?", header: "Folders", multiSelect: true, options: [{ label: "Work" }, { label: "Friends" }, { label: "Army" }] },
+      ],
+    }, "Should muted chats count in folders too?", null,
+      { approval: { requestId: "r-q", state: "allowed", answers: { "Should muted chats count in folders too?": "No", "Which folders should show a count?": "Work, Friends" }, message: null } }),
     item(s, { kind: "notice", text: "Context compacted: earlier messages were summarized.", error: false }),
     item(s, { kind: "notice", text: "API Error: 529 Overloaded. Retrying in 4s.", error: true }),
     item(s, { kind: "turnEnd", outcome: "stopped", costUsd: 0.12, durationMs: 9_000, detail: null }),

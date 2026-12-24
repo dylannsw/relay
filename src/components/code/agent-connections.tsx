@@ -9,6 +9,7 @@ import { api, errorText } from "@/api";
 import { relativeTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { checkCliUpdate, CLI_NAMES, CLIS, installCliUpdate, useUpdater, type CliUpdate } from "@/updater";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
@@ -61,7 +62,7 @@ export function AgentConnections() {
             for (const cli of CLIS) void checkCliUpdate(cli);
           }}
         >
-          {checking ? <Spinner /> : <IconRefresh />}
+          <IconSwap>{checking ? <Spinner className="size-4" /> : <IconRefresh />}</IconSwap>
           Refresh
         </Button>
       </div>

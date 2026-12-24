@@ -24,6 +24,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { IconSwap } from "@/components/icon-swap";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
   SidebarGroup,
@@ -36,6 +37,7 @@ import {
   SidebarMenuSub,
   SidebarMenuSubButton,
 } from "@/components/ui/sidebar";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { ProviderIcon } from "@/agent/provider-icon";
 import { AGENTS, modelFor } from "@/agent/model-pick";
@@ -51,10 +53,10 @@ type Deleting = { sessions: AgentSession[]; project?: AgentProject } | null;
 
 
 /**
- * Above Settings in Code mode: the sessions you archived, read when it opens. Picking one restores
- * it under its folder, with its history, and opens it.
+ * At the foot of the sidebar in Code mode: the sessions you archived, read when it opens. Picking one
+ * restores it under its folder, with its history, and opens it.
  */
-export function ArchivedMenu() {
+export function ArchivedMenu({ className }: { className?: string }) {
   const projects = useAgent((s) => s.projects);
   const [list, setList] = useState<AgentSession[] | null>(null);
   const load = () => {
@@ -64,14 +66,14 @@ export function ArchivedMenu() {
   const folder = (id: string) => projects.find((p) => p.id === id)?.name ?? "";
   return (
     <DropdownMenu onOpenChange={(o) => o && load()}>
-      <DropdownMenuTrigger asChild>
-        <SidebarMenuButton>
-          <IconArchive />
-          <span>Archived</span>
-        </SidebarMenuButton>
-      </DropdownMenuTrigger>
-      {/* As wide as the sidebar's rows (its trigger). */}
-      <DropdownMenuContent side="top" align="start" className="max-h-96 w-(--radix-dropdown-menu-trigger-width) min-w-0">
+      <Tip label="Archived" side="top" align="start">
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="Archived" className={className}>
+            <IconArchive className="size-5" />
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
+      <DropdownMenuContent side="top" align="start" className="max-h-96 w-60">
         {!list ? (
           <div className="flex justify-center py-3">
             <Spinner className="text-muted-foreground" />
@@ -101,21 +103,22 @@ export function ArchivedMenu() {
 
 /**
  * The top line's right end, as T3 Code has it: the session's state in words when it has one
- * (waiting for you, working, done while you were away), otherwise how long ago it last changed.
+ * (waiting for you, done while you were away; working is the spinner alone), otherwise how long ago
+ * it last changed.
  */
 function SessionStatus({ s, done }: { s: AgentSession; done: boolean }) {
   const state =
     s.waiting > 0
       ? { icon: <IconCircleDotted className="size-3.5" />, label: "Waiting", className: "text-star" }
       : s.running || s.busyElsewhere
-        ? { icon: <Spinner className="size-3" />, label: "Working", className: "text-muted-foreground" }
+        ? { icon: <Spinner aria-label="Working" className="size-3" />, label: null, className: "text-muted-foreground" }
         : done
           ? { icon: <IconCircleCheck className="size-3.5" />, label: "Done", className: "text-success" }
           : null;
   if (!state) return <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{ago(s.updatedAt)}</span>;
   return (
     <span className={cn("inline-flex shrink-0 items-center gap-1 text-xs font-medium", state.className)}>
-      {state.icon}
+      <IconSwap>{state.icon}</IconSwap>
       {state.label}
     </span>
   );
@@ -152,7 +155,7 @@ async function archive(sessions: AgentSession[]) {
   try {
     for (const s of sessions) await deleteSession(s.id);
     toast(sessions.length === 1 ? "Session archived" : `${sessions.length} sessions archived`, {
-      description: "Restore it from Archived, above Settings.",
+      description: "Restore it from Archived, at the foot of the sidebar.",
     });
   } catch (e) {
     toast.error(errorText(e));
@@ -232,23 +235,6 @@ function SessionItem({ s, selected, done, onDelete }: { s: AgentSession; selecte
 }
 
 /**
- * The project's folder, closed or open: the two cross-fade, the leaving one shrinking a little and
- * blurring as the arriving one settles in, so it reads as the folder opening rather than a swap.
- */
-function FolderIcon({ open }: { open: boolean }) {
-  const gone = "scale-75 opacity-0 blur-[1.5px]";
-  return (
-    <span
-      aria-hidden
-      className="grid size-4.5 shrink-0 place-items-center *:col-start-1 *:row-start-1 *:transition-[opacity,scale,filter] *:duration-200 *:ease-(--ease-out-soft) motion-reduce:*:transition-none"
-    >
-      <IconFolder className={cn(open && gone)} />
-      <IconFolderOpen className={cn(!open && gone)} />
-    </span>
-  );
-}
-
-/**
  * A row under a project that folds away on its own: its height closes (260ms; opens in 220ms) while
  * its content dissolves faster, fading, blurring and drifting up, as the sidebar's other folds do.
  */
@@ -282,6 +268,9 @@ async function start(projectId: string, sessions: AgentSession[]) {
 }
 
 const CLOSED_KEY = "code-closed-projects";
+
+/** A project's chevron and the plus that takes its place on hover blend as IconSwap's icons do; both stay mounted, as the plus is a button of its own. */
+const HOVER_SWAP = "transition-[opacity,filter] duration-160 ease-(--ease-out-soft)";
 
 /** Ids of the projects you folded shut, so they stay shut when the app reopens. */
 function readClosed(): string[] {
@@ -340,13 +329,11 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
         <ContextMenu>
           <ContextMenuTrigger asChild>
             {/* Normal right padding: the plus sits over the chevron rather than beside it. */}
-            <Tip label={project.path} align="start">
-              <SidebarMenuButton aria-expanded={open} onClick={() => setOpen((o) => !o)} className="pr-2!">
-                <FolderIcon open={open} />
-                <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                <RowChevron open={open} className="group-has-[:focus-visible]/project:opacity-0 group-hover/project:opacity-0" />
-              </SidebarMenuButton>
-            </Tip>
+            <SidebarMenuButton aria-expanded={open} onClick={() => setOpen((o) => !o)} className="pr-2!">
+              <IconSwap>{open ? <IconFolderOpen /> : <IconFolder />}</IconSwap>
+              <span className="min-w-0 flex-1 truncate">{project.name}</span>
+              <RowChevron open={open} className={cn(HOVER_SWAP, "group-has-[:focus-visible]/project:opacity-0 group-has-[:focus-visible]/project:blur-[2px] group-hover/project:opacity-0 group-hover/project:blur-[2px]")} />
+            </SidebarMenuButton>
           </ContextMenuTrigger>
           <ContextMenuContent className="min-w-52">
             <ContextMenuItem onSelect={startHere}>
@@ -380,7 +367,7 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
             onClick={startHere}
             aria-label={`New session in ${project.name}`}
             // Centred on the chevron it replaces (8px padding + half its 16px), at the same size.
-            className="top-1/2! right-1.5 -translate-y-1/2 opacity-0 group-has-[:focus-visible]/project:opacity-100 group-hover/project:opacity-100 [&>svg]:size-4"
+            className={cn(HOVER_SWAP, "top-1/2! right-1.5 -translate-y-1/2 opacity-0 blur-[2px] group-has-[:focus-visible]/project:opacity-100 group-has-[:focus-visible]/project:blur-none group-hover/project:opacity-100 group-hover/project:blur-none [&>svg]:size-4")}
           >
             {/* A little heavier than the row's icons (2), so the small plus holds its own on hover. */}
             <IconPlus stroke={2.5} />

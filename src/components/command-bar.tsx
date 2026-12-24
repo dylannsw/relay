@@ -4,11 +4,13 @@ import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import {
   IconAdjustmentsHorizontal,
+  IconArrowBackUp,
   IconArrowDown,
   IconArrowLeft,
   IconArrowRight,
   IconArrowUp,
   IconBookmark,
+  IconCheck,
   IconChecklist,
   IconChevronLeft,
   IconChevronRight,
@@ -19,6 +21,7 @@ import {
   IconFolder,
   IconInbox,
   IconLayoutSidebar,
+  IconLink,
   IconMoon,
   IconRefresh,
   IconSearch,
@@ -31,6 +34,7 @@ import {
   IconSun,
   IconX,
   type TablerIcon, IconTerminal2, IconWorld } from "@tabler/icons-react";
+import { IconSwap } from "@/components/icon-swap";
 import { CalendarIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -47,7 +51,7 @@ import { labelIcon, sortedLabels, type View } from "@/components/app-sidebar";
 import type { Filter } from "@/components/mail-list";
 import { FOLDERS } from "@/folders";
 import { listDate, senderName } from "@/format";
-import { matchShortcut, type ShortcutId } from "@/shortcuts";
+import { bindingOf, keyParts, matchShortcut, useShortcutBindings, type ShortcutId } from "@/shortcuts";
 import { api, errorText, isTauri } from "@/api";
 import { addTask, lastTask, useTasks } from "@/tasks/store";
 import { sectionKey, splitStatus, type TaskStatus } from "@/tasks/tick";
@@ -59,7 +63,8 @@ import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
 import { pageLabel, toUrl } from "@/browser/address";
 import { useTitleOnly } from "@/browser/bar";
-import { barClosed, browserState, focusAddress, go, keepTyped, keptTyped, pageInFront, useBrowserSelect, usePageInFront, zoomPage } from "@/browser/store";
+import { barClosed, browserState, copyLink, focusAddress, go, keepTyped, keptTyped, pageInFront, reopenTab, useBrowserSelect, usePageInFront, useTab, zoomPage } from "@/browser/store";
+import { validSessionUrl } from "@/browser/session";
 import { toggleLibrary } from "@/library/store";
 import type { SettingsSection } from "@/components/settings-dialog";
 import { ColorDot } from "@/components/color-dot";
@@ -97,8 +102,6 @@ interface Props {
   onTaskAdded: (origin?: DOMRect) => void;
   /** The Browser page is in front: the bar is its address bar too. */
   browsing: boolean;
-  /** What the bar shows on a Relay page, where a web page would show its site: "Home", "Bookmarks"… */
-  pageName: string;
 }
 
 interface Entry {
@@ -600,6 +603,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
         .filter((t) => t.theme !== resolvedTheme)
         .map(({ theme, ...t }) => ({ ...t, keywords: "appearance mode", run: () => setTheme(theme) })),
       { id: "sidebar", label: "Toggle sidebar", keywords: "hide show", icon: <IconLayoutSidebar />, fixedKey: "alt+d", run: toggleSidebar },
+      { id: "reopen-tab", label: "Reopen closed tab", keywords: "restore undo close last recently browser page", icon: <IconArrowBackUp />, shortcut: "reopenTab", run: reopenTab },
       { id: "history", label: "Open history", keywords: "library visited pages browsing recent sites", icon: <IconHistory />, shortcut: "history", run: () => toggleLibrary("history") },
       { id: "downloads", label: "Open downloads", keywords: "library downloaded files", icon: <IconDownload />, shortcut: "downloads", run: () => toggleLibrary("downloads") },
       { id: "settings", label: "Open settings", keywords: "preferences accounts shortcuts hotkeys keyboard appearance", icon: <IconSettings />, shortcut: "settings", run: p.onSettings },
@@ -776,7 +780,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
         onSelect={run(() => openWeb(q))}
         className={ROW}
       >
-        <Tile>{isSearch ? <IconSearch /> : <IconWorld />}</Tile>
+        <Tile><IconSwap>{isSearch ? <IconSearch /> : <IconWorld />}</IconSwap></Tile>
         <span data-label className="truncate font-medium">{q}</span>
       </CommandItem>
     </CommandGroup>
@@ -864,7 +868,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
                     <OptionRow
                       row="status"
                       label="Status"
-                      icon={<StatusGlyph style={{ color: statusColor }} />}
+                      icon={<IconSwap><StatusGlyph style={{ color: statusColor }} /></IconSwap>}
                       rowRef={(el) => (rows.current.status = el)}
                       onStep={stepStatus}
                       held={held}
@@ -1036,18 +1040,52 @@ function OnRemoved({ run }: { run: () => void }) {
 }
 
 /**
- * The field in the window strip, and the command bar it opens. The bar itself (CommandPanel) is there only
- * while it's open or closing, so tasks, chats and pages changing don't redraw a bar nobody sees.
+ * The command bar, which the field in the window strip (AddressBar) opens. It's there only while it's open or
+ * closing, so tasks, chats and pages changing don't redraw a bar nobody sees.
  */
 export function CommandBar(p: Props) {
-  /** The web page in front, when the Browser page is showing one. */
-  const page = usePageInFront(p.browsing);
   const [mounted, setMounted] = useState(p.open);
   if (p.open && !mounted) setMounted(true);
   const open = useRef(p.open);
   open.current = p.open;
   // (Opened again before it was gone: it stays.)
   const onRemoved = useCallback(() => { if (!open.current) setMounted(false); }, []);
+  return mounted ? <CommandPanel {...p} onRemoved={onRemoved} /> : null;
+}
+
+/** Copies the page's address, at the left end of the docked address: shown on hover, then a tick for as long as it says so. */
+function CopyLinkButton({ tab }: { tab: number }) {
+  useShortcutBindings();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const key = keyParts(bindingOf("copyLink")).join("+");
+  return (
+    <span className="absolute top-1/2 left-[5px] flex -translate-y-1/2">
+      <Button type="button" variant="ghost" size="icon-2xs" aria-label={copied ? "Link copied" : "Copy link"} title={key ? `Copy link (${key})` : "Copy link"} data-strip-chip=""
+        onClick={() => void copyLink(tab).then(setCopied)}
+        className={cn("text-muted-foreground transition-opacity duration-150 focus-visible:opacity-100", copied ? "opacity-100" : "opacity-0 group-hover/bar:opacity-100")}>
+        {copied ? <IconCheck /> : <IconLink />}
+      </Button>
+    </span>
+  );
+}
+
+/** The field in the window strip. */
+export function AddressBar({ tab, onOpen, ...p }: Pick<Props, "search" | "onSearch" | "browsing"> & {
+  /** The page it's for, in a split; otherwise the one in front. */
+  tab?: number;
+  onOpen: () => void;
+  /** What it shows on a Relay page, where a web page would show its site: "Home", "Bookmarks"… */
+  pageName: string;
+}) {
+  /** The web page it names, when the Browser page is showing one. */
+  const front = usePageInFront(p.browsing && tab === undefined);
+  const own = useTab(tab);
+  const page = own ?? front;
 
   // The site settings card (browser/site-settings.tsx) is open: its icon stays shown. The card closes by
   // itself when this window is pressed (the layer loses focus first), so a press on the icon while it's open
@@ -1074,18 +1112,17 @@ export function CommandBar(p: Props) {
   const docked = page && (switching ? pageLabel("", "") : pageLabel(page.url, page.title));
 
   return (
-    <>
-      {/* The trigger, centred in the window strip: the page in front ("site / title", as Zen docks it),
-          or the applied search when there is one. */}
+      // Centred in the window strip: the page in front ("site / title", as Zen docks it), or the applied search
+      // when there is one.
       <div data-address-bar="" className="group/bar relative w-full">
         <button
           type="button"
-          onClick={() => (page ? focusAddress() : p.onOpenChange(true))}
+          onClick={() => (page ? focusAddress() : onOpen())}
           data-strip-pill=""
           className="flex h-8 w-full items-center gap-2 rounded-lg border bg-background pr-[5px] pl-2.5 text-sm text-muted-foreground/70 transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft) outline-none focus-visible:border-field-focus"
         >
           {docked ? (
-            <span className="flex min-w-0 flex-1 items-center justify-center gap-1 px-12 text-xs font-semibold">
+            <span className="docked-label flex min-w-0 flex-1 items-center justify-center gap-1 px-12 text-xs font-semibold">
               {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
               {titleOnly && docked.title ? (
                 <bdi className="min-w-0 truncate text-foreground">{docked.title}</bdi>
@@ -1094,7 +1131,7 @@ export function CommandBar(p: Props) {
                   <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-semibold text-foreground">
                     <bdi dir="ltr">{docked.host}</bdi>
                   </bdi>
-                  {docked.title && <bdi className="min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
+                  {docked.title && <bdi className="docked-title min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
                 </>
               )}
             </span>
@@ -1114,12 +1151,14 @@ export function CommandBar(p: Props) {
           )}
         </button>
         {docked && !switching && page && <LoadingGlow loading={page.loading} />}
+        {/* (Keyed by address: the tick never carries over to another page.) */}
+        {docked && !switching && page && validSessionUrl(page.url) && <CopyLinkButton key={`${page.id} ${page.url}`} tab={page.id} />}
         {docked && !switching && page && (
           // Where the search shows its shortcut, on hover: the page's zoom (off 100% only; a click resets it)
           // and the site's settings, its permissions.
           <span className="absolute top-1/2 right-[5px] flex -translate-y-1/2 items-center gap-1">
             {page.zoom !== undefined && Math.abs(page.zoom - 1) > 0.005 && (
-              <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset")}
+              <button type="button" data-strip-chip="" title="Reset zoom (Ctrl+0)" aria-label={`Zoom ${Math.round(page.zoom * 100)}%, reset`} onClick={() => zoomPage("reset", page.id)}
                 className={cn(keyChip, "cursor-pointer bg-background font-sans opacity-0 transition-[opacity,color,background-color,border-color] duration-150 outline-none group-hover/bar:opacity-100 focus-visible:opacity-100 hover:border-border-strong hover:text-foreground focus-visible:border-field-focus")}>
                 {Math.round(page.zoom * 100)}%
               </button>
@@ -1153,8 +1192,5 @@ export function CommandBar(p: Props) {
           </span>
         )}
       </div>
-
-      {mounted && <CommandPanel {...p} onRemoved={onRemoved} />}
-    </>
   );
 }

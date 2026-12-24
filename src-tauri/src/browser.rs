@@ -107,8 +107,8 @@ use tauri::AppHandle;
 
 use crate::error::Result;
 
-/// Where the active tab goes, in physical pixels of the window's client area.
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// Where a page goes, in physical pixels of the window's client area.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct Bounds {
     pub x: i32,
     pub y: i32,
@@ -116,6 +116,35 @@ pub struct Bounds {
     pub height: i32,
     #[serde(default)]
     pub radius: i32,
+}
+
+/// A gap in a page's top edge with rounded bottom corners, in physical pixels of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Notch {
+    pub x: i32,
+    pub width: i32,
+    pub height: i32,
+    pub radius: i32,
+}
+
+impl Notch {
+    /// How far in from each side its row `y` starts: up to and with every pixel its corner touches, so that the smooth
+    /// line Relay draws round it is never cut into. (GDI's own rounded regions take off part of the line.)
+    fn inset(&self, y: i32) -> i32 {
+        let radius = self.radius.clamp(0, self.height.min(self.width / 2));
+        // Of the row's two edges, the corner is widest at the upper one.
+        let down = f64::from((y - (self.height - radius)).max(0));
+        let radius = f64::from(radius);
+        (radius - (radius * radius - down * down).max(0.0).sqrt()).floor() as i32
+    }
+}
+
+/// A page on screen, and where: one, or two side by side (split tabs).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Pane {
+    pub tab: u32,
+    #[serde(flatten)]
+    pub bounds: Bounds,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -311,15 +340,27 @@ pub async fn browser_zoom(app: AppHandle, id: u32, action: String) -> Result<()>
     imp::run_wait(&app, move |app| imp::zoom(app, id, &action)).await
 }
 
-/// Makes `id` the tab that shows; `focus` moves keyboard focus into the page. `background` is the page
-/// area's colour, which a tab shows until its first page has loaded.
+/// Makes `id` the tab in front; `focus` moves keyboard focus into the page. `alone`: it isn't half of a
+/// split. `background` is the page area's colour, which a tab shows until its first page has loaded.
 #[tauri::command]
-pub async fn browser_activate(app: AppHandle, id: u32, focus: bool, background: Option<[u8; 3]>) -> Result<()> {
+pub async fn browser_activate(app: AppHandle, id: u32, focus: bool, alone: bool, background: Option<[u8; 3]>) -> Result<()> {
     imp::run_wait(&app, move |app| {
         if let Some(rgb) = background {
             imp::set_loading_background(rgb);
         }
-        imp::activate(app, id, focus)
+        imp::activate(app, id, focus, alone)
+    })
+    .await
+}
+
+/// Loads `id`'s page if it's unloaded, without bringing it to the front: the other half of a split.
+#[tauri::command]
+pub async fn browser_wake(app: AppHandle, id: u32, background: Option<[u8; 3]>) -> Result<()> {
+    imp::run_wait(&app, move |app| {
+        if let Some(rgb) = background {
+            imp::set_loading_background(rgb);
+        }
+        imp::wake(app, id, None, false)
     })
     .await
 }
@@ -329,10 +370,17 @@ pub async fn browser_close(app: AppHandle, id: u32) -> Result<()> {
     imp::run_wait(&app, move |_| imp::close(id)).await
 }
 
-/// Position samples can arrive out of order. Hides are serialized by the shell.
+/// The pages on screen and where; none hides them. Position samples can arrive out of order. Hides are
+/// serialized by the shell.
 #[tauri::command]
-pub async fn browser_layout(app: AppHandle, bounds: Option<Bounds>, sequence: Option<u64>) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::layout(bounds, sequence)).await
+pub async fn browser_layout(app: AppHandle, panes: Vec<Pane>, sequence: Option<u64>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::layout(panes, sequence)).await
+}
+
+/// Cuts a notch in the top edge of tab `id`'s page, or fills it in: what Relay draws there shows, and takes the mouse.
+#[tauri::command]
+pub async fn browser_notch(app: AppHandle, id: u32, notch: Option<Notch>) -> Result<()> {
+    imp::run_wait(&app, move |_| imp::notch(id, notch)).await
 }
 
 /// Relay's own webview's launch arguments (tauri.conf.json's `additionalBrowserArgs`, wry's defaults plus
@@ -374,7 +422,7 @@ pub async fn browser_still(app: AppHandle, id: u32) -> Result<tauri::ipc::Respon
 }
 
 /// Sends tab `id`'s page to `frames` as it changes (JPEGs), so what moves on it keeps moving in its picture
-/// while it's covered. One page at a time; runs until `browser_live_stop` is given the channel's id.
+/// while it's covered. Runs until `browser_live_stop` is given the channel's id.
 #[tauri::command]
 pub async fn browser_live(app: AppHandle, id: u32, frames: tauri::ipc::Channel<tauri::ipc::Response>) -> Result<()> {
     imp::run_wait(&app, move |app| imp::live(app, id, frames)).await
@@ -382,7 +430,7 @@ pub async fn browser_live(app: AppHandle, id: u32, frames: tauri::ipc::Channel<t
 
 #[tauri::command]
 pub async fn browser_live_stop(app: AppHandle, stream: u32) -> Result<()> {
-    imp::run_wait(&app, move |_| imp::live_stop(Some(stream))).await
+    imp::run_wait(&app, move |_| imp::live_stop(stream)).await
 }
 
 /// The most common colour along the top `rows` of an image, bucketed to 5 bits a channel and averaged
@@ -428,6 +476,23 @@ pub async fn browser_set_sleep(app: AppHandle, sleep_minutes: Option<u32>, unloa
 /// idle menu layer.
 pub fn window_moved(app: &AppHandle) {
     let _ = imp::run(app, |_| imp::moved());
+}
+
+/// The window is asked to close. True when a page is in fullscreen: that ends first and the window closes
+/// after it, so the size and place saved for the next launch (at close) are Relay's own, not the monitor's.
+pub fn close_after_fullscreen(app: &AppHandle) -> bool {
+    if !imp::in_fullscreen() {
+        return false;
+    }
+    let app = app.clone();
+    // (Not from inside the window's own close event.)
+    tauri::async_runtime::spawn(async move {
+        let _ = imp::run_wait(&app, |_| imp::end_fullscreen()).await;
+        if let Some(window) = tauri::Manager::get_webview_window(&app, "main") {
+            let _ = window.close();
+        }
+    });
+    true
 }
 
 /// Relay's interface started loading a document (a reload too, before any of its scripts run): the
@@ -478,6 +543,30 @@ pub fn spawn_scroll_watch(app: AppHandle) {
     });
 }
 
+/// Tells the interface when the pointer is just under a split page's strip (`browser-near-strip`, the tab or null): it's
+/// over the page there, whose mouse events never reach Relay. Looks only while a split is on screen.
+pub fn spawn_near_strip_watch(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let split = SPLIT_SHOWN.load(std::sync::atomic::Ordering::Relaxed);
+            let _ = imp::watch_near_strip(&app, split);
+            tokio::time::sleep(std::time::Duration::from_millis(if split { 40 } else { 400 })).await;
+        }
+    });
+}
+
+/// How far under its strip counts, in CSS pixels: a little past the grip.
+const NEAR_STRIP: f64 = 28.0;
+
+/// The page whose top `reach` pixels the point is in.
+fn near_strip(panes: &[Pane], reach: i32, x: i32, y: i32) -> Option<u32> {
+    let within = |b: Bounds| (b.x..b.x + b.width).contains(&x) && (b.y..b.y + reach.min(b.height)).contains(&y);
+    panes.iter().find(|p| within(p.bounds)).map(|p| p.tab)
+}
+
+/// Whether two pages side by side are on screen (kept by `apply`).
+static SPLIT_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether a tab is on screen (kept by `apply`), read off the main thread by the scroll watch.
 static TAB_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -486,7 +575,7 @@ mod imp {
     use std::cell::RefCell;
     use std::collections::{HashMap, VecDeque};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     use tauri::{AppHandle, Emitter, Manager};
@@ -495,7 +584,7 @@ mod imp {
     use windows::core::{Interface, BOOL, HSTRING, PWSTR};
     use windows::Win32::Foundation::{E_ACCESSDENIED, E_POINTER, HWND, RECT};
 
-    use super::{favicon, Bounds, MenuItem, Opened, SaveImage, TabInfo, TabMenu};
+    use super::{favicon, Bounds, MenuItem, Pane, Opened, SaveImage, TabInfo, TabMenu};
     use crate::error::{msg, Result};
 
     const SLEEP_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -507,6 +596,7 @@ mod imp {
         /// controller made straight in the main window lands beneath Relay's interface.
         host: HWND,
         shape: Option<(i32, i32, i32)>,
+        notch: Option<super::Notch>,
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
         visible: bool,
@@ -518,6 +608,20 @@ mod imp {
         asleep: bool,
         checking: bool,
         safe_at_sleep: bool,
+        /// Its page has an element in fullscreen (a video, as a rule).
+        fullscreen: bool,
+    }
+
+    /// A page's element in fullscreen. WebView2 makes the element fill its tab and leaves the rest to the
+    /// app: Relay's own window goes fullscreen, and the tab covers all of it. Only ever the page in front:
+    /// anything that takes it from there ends it (`leave_fullscreen`). The page beside it is hidden meanwhile.
+    struct Fullscreen {
+        tab: u32,
+        window: tauri::WebviewWindow,
+        /// Where the page is meanwhile: the window's whole client area.
+        area: Bounds,
+        /// Where the pages sat before, and go back to at once; the interface's own answer follows.
+        before: Vec<Pane>,
     }
 
     /// A controller made before any tab needs it, so a new tab doesn't wait for one: hidden, on about:blank,
@@ -653,10 +757,13 @@ mod imp {
         /// When a tab was last opened or brought to the front, or the page in front last loaded.
         browsed: Option<Instant>,
         instances: HashMap<u32, Instance>,
+        /// The tab in front: of two side by side, the one last clicked in or chosen.
         active: Option<u32>,
         focus: Option<u32>,
-        bounds: Option<Bounds>,
+        /// The pages the interface shows and where, or none. In fullscreen it's otherwise: see `on_screen`.
+        panes: Vec<Pane>,
         layout_sequence: u64,
+        fullscreen: Option<Fullscreen>,
         /// Something of Relay's is over the page: it sits beneath Relay's webview (`cover`).
         covered: bool,
         /// Unloaded tabs: their page is gone and only the address is kept, to load again on showing.
@@ -689,6 +796,19 @@ mod imp {
 
         fn current(&self, id: u32, generation: u32) -> bool {
             self.instances.get(&id).is_some_and(|i| i.generation == generation)
+        }
+
+        /// The pages on screen and where. A page in fullscreen covers the window, so it's the only one.
+        fn on_screen(&self) -> Vec<Pane> {
+            match &self.fullscreen {
+                Some(f) if self.panes.iter().any(|p| p.tab == f.tab) => vec![Pane { tab: f.tab, bounds: f.area }],
+                _ => self.panes.clone(),
+            }
+        }
+
+        /// Where tab `id`'s page is, if it's on screen.
+        fn placed(&self, id: u32) -> Option<Bounds> {
+            self.on_screen().iter().find(|p| p.tab == id).map(|p| p.bounds)
         }
 
         fn retire(&mut self, id: u32) -> Option<Tab> {
@@ -1192,6 +1312,7 @@ mod imp {
             let tab = Tab {
                 host,
                 shape: None,
+                notch: None,
                 controller,
                 webview: webview.clone(),
                 visible: false,
@@ -1200,6 +1321,7 @@ mod imp {
                 asleep: false,
                 checking: false,
                 safe_at_sleep: false,
+                fullscreen: false,
             };
             b.tabs.insert(id, tab);
             queued
@@ -1355,7 +1477,7 @@ mod imp {
                 &DOMContentLoadedEventHandler::create(Box::new(move |w, _| {
                     page_arrived(id, generation);
                     // The window strip can take a new site's colour now, before the rest of the page loads.
-                    if let Some(w) = w.filter(|_| with(|b| b.current(id, generation) && b.active == Some(id))) {
+                    if let Some(w) = w.filter(|_| with(|b| b.current(id, generation) && b.placed(id).is_some())) {
                         let _ = handle_ready.emit_to("main", "browser-ready", (id, read(|s| w.Source(s))));
                     }
                     Ok(())
@@ -1413,7 +1535,7 @@ mod imp {
                 // The page is in: get the next new tab's controller ready, if this one took it. A page out of
                 // sight that keeps reloading itself isn't browsing, so it doesn't bring one back.
                 let browsing = with(|b| {
-                    if b.active == Some(id) {
+                    if b.active == Some(id) || b.placed(id).is_some() {
                         b.browsed = Some(Instant::now());
                     }
                     b.browsed.is_some_and(|at| at.elapsed() < SLEEP_AFTER)
@@ -1511,12 +1633,37 @@ mod imp {
             )?;
         }
 
+        // A video's fullscreen button, and Escape or the button again to leave.
+        let handle = app.clone();
+        webview.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |w, _| {
+                let Some(w) = w.filter(|_| with(|b| b.current(id, generation))) else { return Ok(()) };
+                let mut fullscreen = BOOL::default();
+                w.ContainsFullScreenElement(&mut fullscreen)?;
+                fullscreen_changed(&handle, id, fullscreen.as_bool());
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         // window.close(): the interface drops the tab.
         let handle = app.clone();
         webview.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
                 if with(|b| b.current(id, generation)) {
                     let _ = handle.emit_to("main", "browser-closed", id);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // Of two pages side by side, the one given the keyboard (by a click in it, usually) comes to the front.
+        let handle = app.clone();
+        controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                if foreground(id, generation, false) && with(|b| b.active != Some(id)) {
+                    let _ = handle.emit_to("main", "browser-focused", id);
                 }
                 Ok(())
             })),
@@ -1537,7 +1684,7 @@ mod imp {
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
                 let Some(action) = shortcut(key) else { return Ok(()) };
-                if matches!(action, "unloadOtherTabs" | "history" | "downloads" | "reload") {
+                if matches!(action, "unloadOtherTabs" | "splitTabs" | "unsplitTabs" | "copyLink" | "reopenTab" | "history" | "downloads" | "reload") {
                     let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                     if args.PhysicalKeyStatus(&mut status).is_err() { return Ok(()); }
                     if status.WasKeyDown.as_bool() { args.SetHandled(true)?; return Ok(()); }
@@ -1684,7 +1831,7 @@ mod imp {
     }
 
     unsafe fn hand_menu(app: &AppHandle, tab: u32, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<()> {
-        let Some(bounds) = with(|b| b.bounds.filter(|_| b.active == Some(tab) && !b.covered)) else {
+        let Some(bounds) = with(|b| b.placed(tab).filter(|_| !b.covered)) else {
             return args.SetHandled(true);
         };
         if !crate::menu_layer::is_ready() {
@@ -1812,7 +1959,7 @@ mod imp {
             }
         }
         drop(p);
-        if restore && with(|b| b.active == Some(tab) && !b.covered && b.bounds.is_some()) {
+        if restore && with(|b| !b.covered && b.placed(tab).is_some()) {
             if let Some((controller, _)) = tab_parts(tab) {
                 let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
             }
@@ -1874,7 +2021,7 @@ mod imp {
 
     /// Relay's shortcuts that work with a page in focus and can be rebound in Settings (shortcuts.ts's
     /// `PAGE_SHORTCUTS`). The browser's own keys in `shortcut` are fixed.
-    const REBINDABLE: [&str; 5] = ["unloadOtherTabs", "commandBar", "addTask", "history", "downloads"];
+    const REBINDABLE: [&str; 9] = ["unloadOtherTabs", "splitTabs", "unsplitTabs", "commandBar", "addTask", "history", "downloads", "copyLink", "reopenTab"];
 
     /// The Relay action for a key pressed in a page, if it's one of Relay's.
     fn shortcut(key: u32) -> Option<&'static str> {
@@ -1906,7 +2053,6 @@ mod imp {
             (k, false) if k == b'W' as u32 => "close",
             (k, false) if k == VK_TAB as u32 => "nextTab",
             (k, true) if k == VK_TAB as u32 => "prevTab",
-            (k, false) if k == b'D' as u32 => "bookmark",
             _ => return None,
         })
     }
@@ -1949,8 +2095,9 @@ mod imp {
         Ok(())
     }
 
+    /// Whether this page is on screen (either one, of two side by side).
     pub(super) fn foreground(id: u32, generation: u32, allow_cover: bool) -> bool {
-        with(|b| b.current(id, generation) && b.active == Some(id) && b.bounds.is_some() && (allow_cover || !b.covered))
+        with(|b| b.current(id, generation) && b.placed(id).is_some() && (allow_cover || !b.covered))
     }
 
     /// Whether this is still the tab's current page (not one since closed or replaced).
@@ -2405,14 +2552,20 @@ mod imp {
         }
     }
 
-    pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<()> {
-        if with(|b| b.active != Some(id)) {
+    pub fn activate(app: &AppHandle, id: u32, focus: bool, alone: bool) -> Result<()> {
+        // (Going from one side of a split to the other leaves what either page has open.)
+        if with(|b| b.active != Some(id) && b.placed(id).is_none()) {
             super::policy::cancel(None);
             cancel_menu(None);
         }
         with(|b| {
             if !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id) {
                 return Err(msg("That tab is closed."));
+            }
+            // One page takes another's place at once, where it sat. To or from two side by side, nothing on
+            // screen changes until `layout` places them, so neither is drawn at the wrong width first.
+            if let (true, None, [pane]) = (alone, b.placed(id), &mut b.panes[..]) {
+                pane.tab = id;
             }
             b.active = Some(id);
             b.browsed = Some(Instant::now());
@@ -2453,7 +2606,7 @@ mod imp {
             let tabs = ids.into_iter().filter_map(|id| b.retire(id)).collect();
             b.active = None;
             b.focus = None;
-            b.bounds = None;
+            b.panes.clear();
             b.covered = false;
             tabs
         });
@@ -2467,7 +2620,7 @@ mod imp {
         apply();
     }
 
-    pub fn layout(bounds: Option<Bounds>, sequence: Option<u64>) -> Result<()> {
+    pub fn layout(panes: Vec<Pane>, sequence: Option<u64>) -> Result<()> {
         if let Some(sequence) = sequence {
             let stale = with(|b| {
                 if sequence <= b.layout_sequence {
@@ -2481,34 +2634,58 @@ mod imp {
             }
         }
         // A translation leaves the viewport, clipping region, stacking and tab state intact.
-        if let Some(r) = bounds {
-            let host = with(|b| {
-                let old = b.bounds?;
-                let tab = b.tabs.get(&b.active?)?;
-                if !tab.visible || b.focus.is_some() || (old.width, old.height, old.radius) != (r.width, r.height, r.radius) {
-                    return None;
-                }
-                b.bounds = Some(r);
-                Some(tab.host)
+        let moved = with(|b| {
+            if panes.is_empty() || b.fullscreen.is_some() || b.focus.is_some() || b.panes.len() != panes.len() {
+                return None;
+            }
+            let hosts = b
+                .panes
+                .iter()
+                .zip(&panes)
+                .map(|(old, new)| {
+                    let tab = b.tabs.get(&new.tab).filter(|t| t.visible && old.tab == new.tab)?;
+                    (shape(old.bounds) == shape(new.bounds)).then_some((tab.host, new.bounds))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            b.panes.clone_from(&panes);
+            Some(hosts)
+        });
+        if let Some(hosts) = moved {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+            // SAFETY: the visible tabs own these hosts on the current UI thread.
+            let placed = hosts.into_iter().all(|(host, r)| unsafe {
+                SetWindowPos(host.0 as _, std::ptr::null_mut(), r.x, r.y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) != 0
             });
-            if let Some(host) = host {
-                use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
-                // SAFETY: the visible tab owns this host on the current UI thread.
-                if unsafe { SetWindowPos(host.0 as _, std::ptr::null_mut(), r.x, r.y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) } != 0 {
-                    return Ok(());
-                }
+            if placed {
+                return Ok(());
             }
         }
-        if bounds.is_none() {
+        if panes.is_empty() {
             super::policy::cancel(None);
             cancel_menu(None);
         }
         // Hidden is hidden: the next showing starts uncovered (the interface covers it again if needed).
         with(|b| {
-            b.covered &= bounds.is_some();
-            b.bounds = bounds;
+            b.covered &= !panes.is_empty();
+            b.panes = panes;
         });
         apply();
+        Ok(())
+    }
+
+    /// What a host is clipped and its page sized by.
+    fn shape(r: Bounds) -> (i32, i32, i32) {
+        (r.width, r.height, r.radius)
+    }
+
+    pub fn notch(id: u32, notch: Option<super::Notch>) -> Result<()> {
+        let clip = with(|b| {
+            let tab = b.tabs.get_mut(&id)?;
+            (std::mem::replace(&mut tab.notch, notch) != notch).then_some((tab.host, tab.shape?))
+        });
+        if let Some((host, shape)) = clip {
+            clip_host(host, shape, notch);
+        }
         Ok(())
     }
 
@@ -2538,10 +2715,13 @@ mod imp {
     }
 
     // The host is a sibling of Relay's webview, outside the CSS clip. Extend the rounded
-    // region above the host so the seam against the caption strip stays square.
-    fn clip_host(host: HWND, r: Bounds) {
-        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
-        let radius = r.radius.max(0).min(r.width / 2).min(r.height);
+    // region above the host so the seam against the caption strip stays square. (In fullscreen it has no corners,
+    // nor a notch.)
+    fn clip_host(host: HWND, (width, height, radius): (i32, i32, i32), notch: Option<super::Notch>) {
+        use windows_sys::Win32::Graphics::Gdi::{
+            CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
+        };
+        let radius = radius.max(0).min(width / 2).min(height);
         // SAFETY: main thread, live child HWND. Windows owns the region on success.
         unsafe {
             if radius <= 0 {
@@ -2549,7 +2729,15 @@ mod imp {
                 return;
             }
             let diameter = radius * 2;
-            let region = CreateRoundRectRgn(0, -radius, r.width + 1, r.height + 1, diameter, diameter);
+            let region = CreateRoundRectRgn(0, -radius, width + 1, height + 1, diameter, diameter);
+            if let Some(n) = notch.filter(|n| n.width > 0 && n.height > 0) {
+                for y in 0..n.height {
+                    let inset = n.inset(y);
+                    let row = CreateRectRgn(n.x + inset, y, n.x + n.width - inset, y + 1);
+                    CombineRgn(region, region, row, RGN_DIFF);
+                    DeleteObject(row);
+                }
+            }
             if !region.is_null() && SetWindowRgn(host.0 as _, region, 1) == 0 {
                 DeleteObject(region);
             }
@@ -2585,22 +2773,118 @@ mod imp {
         }
     }
 
-    /// Shows the active tab where the interface asked and hides the rest.
+    /// Relay's window's whole client area; `None` while it's minimized.
+    fn client_area(window: &tauri::WebviewWindow) -> Option<Bounds> {
+        let hwnd = window.hwnd().ok()?;
+        let mut area = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: main thread; Relay's own window.
+        let read = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd.0 as _, &mut area) } != 0;
+        (read && area.right > 0 && area.bottom > 0).then_some(Bounds { x: 0, y: 0, width: area.right, height: area.bottom, radius: 0 })
+    }
+
+    /// Tab `id`'s page put an element in fullscreen, or took it out.
+    fn fullscreen_changed(app: &AppHandle, id: u32, fullscreen: bool) {
+        with(|b| {
+            if let Some(tab) = b.tabs.get_mut(&id) {
+                tab.fullscreen = fullscreen;
+            }
+        });
+        if fullscreen {
+            enter_fullscreen(app, id);
+        }
+        apply();
+    }
+
+    fn enter_fullscreen(app: &AppHandle, id: u32) {
+        if with(|b| b.fullscreen.as_ref().is_some_and(|f| f.tab == id)) {
+            return;
+        }
+        // Either page of a split can: it takes the whole window, and the other is hidden until it's back.
+        let before = with(|b| (!b.covered && b.placed(id).is_some()).then(|| b.panes.clone()));
+        let entered = before.zip(app.get_webview_window("main")).and_then(|(before, window)| {
+            // Over the taskbar and without its frame, on the monitor it's on; Tauri keeps the size, place and
+            // maximized state it had. On this thread it's done on return, so its client area is the new one.
+            window.set_fullscreen(true).ok()?;
+            let area = client_area(&window).or_else(|| before.iter().find(|p| p.tab == id).map(|p| p.bounds))?;
+            Some(Fullscreen { tab: id, window, area, before })
+        });
+        match entered {
+            // The window's change can leave the keyboard with Relay's interface; Escape is the page's.
+            Some(fullscreen) => with(|b| {
+                b.fullscreen = Some(fullscreen);
+                b.active = Some(id);
+                b.focus = Some(id);
+            }),
+            // Out of sight, or beneath something of Relay's: it stays as it was.
+            None => exit_page_fullscreen(id),
+        }
+    }
+
+    /// Takes the page's element out of fullscreen (one in a frame too).
+    fn exit_page_fullscreen(id: u32) {
+        with(|b| {
+            if let Some(tab) = b.tabs.get_mut(&id) {
+                tab.fullscreen = false;
+            }
+        });
+        let params = serde_json::json!({ "expression": "document.fullscreenElement && void document.exitFullscreen()" });
+        devtools(id, "Runtime.evaluate", params, |_| {});
+    }
+
+    /// Ends fullscreen once its page has left it or is no longer in front (another tab or page of Relay's,
+    /// the command bar, the tab closed): Relay's window goes back to how it was.
+    fn leave_fullscreen() {
+        let ended = with(|b| {
+            let f = b.fullscreen.as_ref()?;
+            let page = b.tabs.get(&f.tab).is_some_and(|t| t.fullscreen);
+            if page && b.active == Some(f.tab) && b.panes.iter().any(|p| p.tab == f.tab) && !b.covered {
+                return None;
+            }
+            let f = b.fullscreen.take()?;
+            // The interface has since laid itself out for the whole monitor.
+            if b.panes.len() == f.before.len() {
+                for (pane, before) in b.panes.iter_mut().zip(&f.before) {
+                    pane.bounds = before.bounds;
+                }
+            }
+            Some((f, page))
+        });
+        let Some((f, page)) = ended else { return };
+        if page {
+            exit_page_fullscreen(f.tab);
+        }
+        if let Err(e) = f.window.set_fullscreen(false) {
+            eprintln!("browser: couldn't leave fullscreen: {e}");
+        }
+    }
+
+    pub fn in_fullscreen() -> bool {
+        with(|b| b.fullscreen.is_some())
+    }
+
+    pub fn end_fullscreen() -> Result<()> {
+        if let Some(id) = with(|b| b.fullscreen.as_ref().map(|f| f.tab)) {
+            exit_page_fullscreen(id);
+            apply();
+        }
+        Ok(())
+    }
+
+    /// Shows the pages on screen where the interface asked, or one over the whole window in fullscreen, and
+    /// hides the rest.
     fn apply() {
-        let (bounds, covered, changes) = with(|b| {
-            let bounds = b.bounds;
+        leave_fullscreen();
+        let (covered, changes) = with(|b| {
             let covered = b.covered;
-            let active = b.active;
+            let panes = b.on_screen();
             let changes: Vec<_> = b
                 .tabs
                 .iter_mut()
                 .filter_map(|(id, tab)| {
-                    let show = bounds.is_some() && active == Some(*id);
+                    let bounds = panes.iter().find(|p| p.tab == *id).map(|p| p.bounds);
+                    let show = bounds.is_some();
                     let changed = show != tab.visible;
-                    let reshape = show && bounds.is_some_and(|r| {
-                        let shape = (r.width, r.height, r.radius);
-                        tab.shape.replace(shape) != Some(shape)
-                    });
+                    let reshape = bounds.is_some_and(|r| tab.shape.replace(shape(r)) != Some(shape(r)));
                     let restore = show && std::mem::take(&mut tab.low_memory);
                     tab.visible = show;
                     if show {
@@ -2611,28 +2895,30 @@ mod imp {
                     } else if changed {
                         tab.hidden_since = Some(Instant::now());
                     }
-                    (changed || show).then(|| (tab.host, tab.controller.clone(), show, changed, reshape, restore.then(|| tab.webview.clone())))
+                    (changed || show).then(|| (tab.host, tab.controller.clone(), bounds, changed, reshape.then_some(tab.notch), restore.then(|| tab.webview.clone())))
                 })
                 .collect();
             super::TAB_SHOWN.store(!covered && b.tabs.values().any(|t| t.visible), Ordering::Relaxed);
-            (bounds, covered, changes)
+            super::SPLIT_SHOWN.store(!covered && panes.len() > 1, Ordering::Relaxed);
+            (covered, changes)
         });
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
         };
-        for (host, controller, show, changed, reshape, restore) in changes {
+        for (host, controller, bounds, changed, reshape, restore) in changes {
+            let show = bounds.is_some();
             // SAFETY: main thread.
             unsafe {
                 if let Some(webview) = restore {
                     set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
                 }
-                if let (true, Some(r)) = (show, bounds) {
+                if let Some(r) = bounds {
                     // On top of Relay's webview, every time: nothing else keeps it there. Covered, it goes
                     // beneath instead, still shown and rendering, so raising it again is instant.
                     let place = if covered { HWND_BOTTOM } else { HWND_TOP };
                     SetWindowPos(host.0 as _, place, r.x, r.y, r.width, r.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    if reshape {
-                        clip_host(host, r);
+                    if let Some(notch) = reshape {
+                        clip_host(host, shape(r), notch);
                         let _ = controller.SetBounds(RECT { left: 0, top: 0, right: r.width, bottom: r.height });
                     }
                 }
@@ -2645,7 +2931,7 @@ mod imp {
             }
         }
         let focus = with(|b| {
-            if b.covered || b.bounds.is_none() {
+            if b.covered {
                 return None;
             }
             let id = b.focus?;
@@ -2663,6 +2949,16 @@ mod imp {
 
     pub fn moved() -> Result<()> {
         crate::menu_layer::sync();
+        // In fullscreen the page follows the window itself (another monitor, a new resolution).
+        let window = with(|b| b.fullscreen.as_ref().map(|f| f.window.clone()));
+        if let Some(area) = window.as_ref().and_then(client_area) {
+            with(|b| {
+                if let Some(f) = &mut b.fullscreen {
+                    f.area = area;
+                }
+            });
+            apply();
+        }
         let controllers: Vec<_> = with(|b| b.tabs.values().map(|t| t.controller.clone()).collect());
         for c in controllers {
             // SAFETY: main thread.
@@ -2700,13 +2996,14 @@ mod imp {
         }
     }
 
-    // Limit the entire app to one screenshot/decode, even during rapid tab changes.
+    // Limit the entire app to one screenshot/decode, even during rapid tab changes. Each strip asks for one at a
+    // time, so at most the two of a split wait their turn (and a page gone by then isn't pictured).
     static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-    async fn capture(app: &AppHandle, id: u32, limit: Duration) -> Result<Option<(String, u32)>> {
+    async fn capture(app: &AppHandle, id: u32, limit: Duration, in_fullscreen: bool) -> Result<Option<(String, u32)>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         run(app, move |app| {
-            let visible = with(|b| b.active == Some(id) && !b.covered && b.tabs.get(&id).is_some_and(|t| t.visible));
+            let visible = with(|b| !b.covered && (in_fullscreen || b.fullscreen.is_none()) && b.tabs.get(&id).is_some_and(|t| t.visible));
             if !visible || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(main_hwnd(app)?.0 as _) != 0 } {
                 return Ok(());
             }
@@ -2738,8 +3035,9 @@ mod imp {
 
     pub async fn top_color(app: &AppHandle, id: u32) -> Result<Option<super::TopColor>> {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let Ok(permit) = READING.try_acquire() else { return Ok(None) };
-        let Some((json, rows)) = capture(app, id, Duration::from_secs(3)).await? else { return Ok(None) };
+        let Ok(permit) = READING.acquire().await else { return Ok(None) };
+        // (Not in fullscreen: that's the video's colour, not the site's.)
+        let Some((json, rows)) = capture(app, id, Duration::from_secs(3), false).await? else { return Ok(None) };
         tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
             let shot = serde_json::from_str::<Shot>(&json).ok()?;
@@ -2755,7 +3053,7 @@ mod imp {
 
     pub async fn still(app: &AppHandle, id: u32) -> Result<Vec<u8>> {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let Some((json, _)) = capture(app, id, STILL_LIMIT).await? else { return Ok(Vec::new()) };
+        let Some((json, _)) = capture(app, id, STILL_LIMIT, true).await? else { return Ok(Vec::new()) };
         tauri::async_runtime::spawn_blocking(move || {
             serde_json::from_str::<Shot>(&json).ok().and_then(|shot| STANDARD.decode(shot.data).ok()).unwrap_or_default()
         })
@@ -2772,7 +3070,8 @@ mod imp {
     }
 
     thread_local! {
-        static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
+        /// At most one for each page on screen.
+        static LIVE: RefCell<Vec<Live>> = const { RefCell::new(Vec::new()) };
     }
 
     #[derive(serde::Deserialize)]
@@ -2783,7 +3082,7 @@ mod imp {
     }
 
     pub fn live(app: &AppHandle, id: u32, frames: tauri::ipc::Channel<tauri::ipc::Response>) -> Result<()> {
-        live_stop(None)?;
+        stop_live(|l| l.tab == id);
         let Some((_, webview)) = tab_parts(id) else { return Ok(()) };
         let stream = frames.id();
         let handle = app.clone();
@@ -2801,7 +3100,7 @@ mod imp {
                 // Answered only once it's sent: Chromium holds back new frames meanwhile, so they can't pile up.
                 let session = frame.session;
                 let _ = run(&app, move |_| {
-                    if LIVE.with(|l| l.borrow().as_ref().is_some_and(|l| l.stream == stream)) {
+                    if LIVE.with(|l| l.borrow().iter().any(|l| l.stream == stream)) {
                         devtools_raw(id, "Page.screencastFrameAck", serde_json::json!({ "sessionId": session }), |_| {});
                     }
                     Ok(())
@@ -2818,7 +3117,7 @@ mod imp {
             receiver.add_DevToolsProtocolEventReceived(&handler, &mut token).map_err(|e| msg(e.to_string()))?;
             receiver
         };
-        LIVE.with(|l| *l.borrow_mut() = Some(Live { stream, tab: id, receiver, token }));
+        LIVE.with(|l| l.borrow_mut().push(Live { stream, tab: id, receiver, token }));
         devtools_raw(id, "Page.enable", serde_json::json!({}), |_| {});
         // Every other frame: plenty for a video, and half the work while Relay is animating over it.
         let params = serde_json::json!({ "format": "jpeg", "quality": 75, "maxWidth": 2560, "maxHeight": 1600, "everyNthFrame": 2 });
@@ -2826,53 +3125,118 @@ mod imp {
         Ok(())
     }
 
-    /// Stops the stream with this channel id, if it's the one running (None: whichever is).
-    pub fn live_stop(stream: Option<u32>) -> Result<()> {
-        let ended = LIVE.with(|l| {
+    /// Stops the stream with this channel id, if it's running.
+    pub fn live_stop(stream: u32) -> Result<()> {
+        stop_live(|l| l.stream == stream);
+        Ok(())
+    }
+
+    fn stop_live(which: impl Fn(&Live) -> bool) {
+        let ended: Vec<Live> = LIVE.with(|l| {
             let mut l = l.borrow_mut();
-            if stream.is_some_and(|s| l.as_ref().is_some_and(|l| l.stream != s)) { None } else { l.take() }
+            let (ended, kept) = std::mem::take(&mut *l).into_iter().partition(which);
+            *l = kept;
+            ended
         });
-        if let Some(live) = ended {
+        for live in ended {
             // SAFETY: main thread.
             let _ = unsafe { live.receiver.remove_DevToolsProtocolEventReceived(live.token) };
             devtools_raw(live.tab, "Page.stopScreencast", serde_json::json!({}), |_| {});
             devtools_raw(live.tab, "Page.disable", serde_json::json!({}), |_| {});
         }
-        Ok(())
+    }
+
+    /// A watched page's last scroll position, and whether a check is under way.
+    #[derive(Default)]
+    struct Scroll {
+        at: Option<(f64, f64)>,
+        checking: bool,
     }
 
     thread_local! {
-        /// The watched tab and its last scroll position, and whether a check is under way.
-        static SCROLL: RefCell<(Option<(u32, f64, f64)>, bool)> = const { RefCell::new((None, false)) };
+        static SCROLL: RefCell<HashMap<u32, Scroll>> = RefCell::new(HashMap::new());
     }
 
+    /// Tells the interface which of the pages on screen have scrolled since it last looked.
     pub fn watch_scroll(app: &AppHandle) -> Result<()> {
-        let shown = with(|b| b.active.filter(|id| !b.covered && b.tabs.get(id).is_some_and(|t| t.visible)));
-        let Some(id) = shown else {
-            SCROLL.with(|s| s.borrow_mut().0 = None);
-            return Ok(());
-        };
-        let minimized = main_hwnd(app).is_ok_and(|h| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h.0 as _) } != 0);
-        if minimized || SCROLL.with(|s| std::mem::replace(&mut s.borrow_mut().1, true)) {
+        let shown: Vec<u32> =
+            with(|b| if b.covered || b.fullscreen.is_some() { Vec::new() } else { b.tabs.iter().filter(|(_, t)| t.visible).map(|(id, _)| *id).collect() });
+        SCROLL.with(|s| s.borrow_mut().retain(|id, _| shown.contains(id)));
+        if main_hwnd(app).is_ok_and(|h| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h.0 as _) } != 0) {
             return Ok(());
         }
-        let handle = app.clone();
-        devtools(id, "Page.getLayoutMetrics", serde_json::json!({}), move |metrics| {
-            let view = metrics.as_ref().and_then(|m| m.get("cssVisualViewport"));
-            let num = |k: &str| view.and_then(|v| v.get(k)).and_then(|v| v.as_f64());
-            let moved = SCROLL.with(|s| {
-                let mut s = s.borrow_mut();
-                s.1 = false;
-                let (Some(x), Some(y)) = (num("pageX"), num("pageY")) else { return false };
-                let last = s.0.replace((id, x, y));
-                // (A tab newly watched only sets its starting point.)
-                matches!(last, Some((was, lx, ly)) if was == id && ((lx - x).abs() >= 1.0 || (ly - y).abs() >= 1.0))
-            });
-            if moved {
-                let _ = handle.emit("browser-scrolled", id);
+        for id in shown {
+            if SCROLL.with(|s| std::mem::replace(&mut s.borrow_mut().entry(id).or_default().checking, true)) {
+                continue;
             }
-        });
+            let handle = app.clone();
+            devtools(id, "Page.getLayoutMetrics", serde_json::json!({}), move |metrics| {
+                let view = metrics.as_ref().and_then(|m| m.get("cssVisualViewport"));
+                let num = |k: &str| view.and_then(|v| v.get(k)).and_then(|v| v.as_f64());
+                let moved = SCROLL.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let Some(page) = s.get_mut(&id) else { return false };
+                    page.checking = false;
+                    let (Some(x), Some(y)) = (num("pageX"), num("pageY")) else { return false };
+                    // (A page newly watched only sets its starting point.)
+                    page.at.replace((x, y)).is_some_and(|(lx, ly)| (lx - x).abs() >= 1.0 || (ly - y).abs() >= 1.0)
+                });
+                if moved {
+                    let _ = handle.emit("browser-scrolled", id);
+                }
+            });
+        }
         Ok(())
+    }
+
+    /// One look at the pointer (off the main thread: only a move while there's a `split` goes to it).
+    pub fn watch_near_strip(app: &AppHandle, split: bool) -> Result<()> {
+        use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+        /// Where the pointer was at the last look, and the tab last told of (0 for none).
+        static AT: AtomicI64 = AtomicI64::new(i64::MIN);
+        static NEAR: AtomicU32 = AtomicU32::new(0);
+        let mut p = POINT { x: 0, y: 0 };
+        if split {
+            // SAFETY: a plain read (it fails while the screen is locked).
+            if unsafe { GetCursorPos(&mut p) } == 0 {
+                return Ok(());
+            }
+            let at = (i64::from(p.x) << 32) | i64::from(p.y as u32);
+            if AT.swap(at, Ordering::Relaxed) == at {
+                return Ok(());
+            }
+        } else {
+            AT.store(i64::MIN, Ordering::Relaxed);
+            if NEAR.load(Ordering::Relaxed) == 0 {
+                return Ok(());
+            }
+        }
+        run(app, move |app| {
+            use windows_sys::Win32::{
+                Graphics::Gdi::ScreenToClient,
+                UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+                UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT},
+            };
+            let near = split
+                .then(|| {
+                    let main = main_hwnd(app).ok()?;
+                    let scale = app.get_webview_window("main")?.scale_factor().ok()?;
+                    // SAFETY: main thread; plain reads.
+                    let (over, held) = unsafe { (GetAncestor(WindowFromPoint(p), GA_ROOT) == main.0 as _, GetAsyncKeyState(VK_LBUTTON.into()) < 0) };
+                    // (Not under another window, nor while something's being dragged or selected on the page.)
+                    if !over || held {
+                        return None;
+                    }
+                    let mut at = p;
+                    unsafe { ScreenToClient(main.0 as _, &mut at) };
+                    with(|b| if b.covered { None } else { super::near_strip(&b.on_screen(), (super::NEAR_STRIP * scale).round() as i32, at.x, at.y) })
+                })
+                .flatten();
+            if NEAR.swap(near.unwrap_or(0), Ordering::Relaxed) != near.unwrap_or(0) {
+                let _ = app.emit("browser-near-strip", near);
+            }
+            Ok(())
+        })
     }
 
     pub fn set_sleep(sleep_minutes: Option<u32>, unload_minutes: Option<u32>) -> Result<()> {
@@ -3205,6 +3569,31 @@ mod imp {
         use super::*;
 
         #[test]
+        fn a_notch_opens_every_pixel_its_corners_touch_and_no_more() {
+            for (width, height, radius) in [(48, 20, 10), (60, 25, 13), (72, 30, 15), (79, 33, 16), (79, 33, 17), (96, 40, 20)] {
+                let n = crate::browser::Notch { x: 0, width, height, radius };
+                for y in 0..height {
+                    // The nearest point of a pixel to the corner's centre is its lower or upper right.
+                    let touched = |x: i32| {
+                        let (across, down) = (f64::from((radius - x - 1).max(0)), f64::from((y - (height - radius)).max(0)));
+                        across.hypot(down) < f64::from(radius)
+                    };
+                    let first = (0..radius).find(|&x| touched(x)).unwrap_or(radius);
+                    assert_eq!(n.inset(y), first, "{width}x{height} r{radius}, row {y}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_pointer_is_near_a_strip_only_in_the_top_of_its_page() {
+            let pane = |tab, x| Pane { tab, bounds: Bounds { x, y: 60, width: 400, height: 500, radius: 10 } };
+            let near = |x, y| crate::browser::near_strip(&[pane(3, 100), pane(5, 512)], 40, x, y);
+            assert_eq!([near(100, 60), near(499, 99), near(512, 60)], [Some(3), Some(3), Some(5)]);
+            // Above it, below its reach, and in the gap between the two.
+            assert_eq!([near(200, 59), near(200, 100), near(505, 70), near(912, 70)], [None; 4]);
+        }
+
+        #[test]
         #[ignore = "requires a Windows desktop and WebView2"]
         #[allow(deprecated)]
         fn native_tab_lifecycle() {
@@ -3235,24 +3624,25 @@ mod imp {
             };
             create_env(&handle).unwrap();
             pump(&mut app, &|| with(|b| b.env.is_some()));
-            layout(Some(Bounds { x: 0, y: 0, width: 800, height: 600, radius: 10 }), None).unwrap();
+            let whole = Bounds { x: 0, y: 0, width: 800, height: 600, radius: 10 };
+            layout(vec![Pane { tab: 1, bounds: whole }], None).unwrap();
             let start = Instant::now();
             for id in 1..=11 {
                 create_tab(&handle, id, "about:blank".into(), None).unwrap();
-                activate(&handle, id, false).unwrap();
+                activate(&handle, id, false, true).unwrap();
                 if id == 2 {
                     close(id).unwrap();
                 }
             }
-            activate(&handle, 1, false).unwrap();
+            activate(&handle, 1, false, true).unwrap();
             pump(&mut app, &|| with(|b| b.tabs.len() == 10));
             println!("Ten Relay controllers ready after {:?}", start.elapsed());
             // A Library slide moves the host without resizing its viewport or losing its clip.
             for (sequence, x) in [(2, 256), (4, 418), (6, 0)] {
                 let bounds = Bounds { x, y: 0, width: 800, height: 600, radius: 10 };
-                layout(Some(bounds), Some(sequence)).unwrap();
-                layout(Some(Bounds { x: 99, ..bounds }), Some(sequence - 1)).unwrap();
-                assert_eq!(with(|b| b.bounds.unwrap().x), x);
+                layout(vec![Pane { tab: 1, bounds }], Some(sequence)).unwrap();
+                layout(vec![Pane { tab: 1, bounds: Bounds { x: 99, ..bounds } }], Some(sequence - 1)).unwrap();
+                assert_eq!(with(|b| b.placed(1).unwrap().x), x);
                 let (host, controller) = with(|b| (b.tabs[&1].host, b.tabs[&1].controller.clone()));
                 use windows_sys::Win32::{
                     Foundation::POINT,
@@ -3284,6 +3674,50 @@ mod imp {
                 assert_eq!(b.tabs.values().filter(|t| t.visible).count(), 1);
                 assert!(b.tabs[&1].visible);
             });
+            // A notch opens in the page's top edge alone, stays through a resize, and closes.
+            let at = |x, y| {
+                use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion};
+                let host = with(|b| b.tabs[&1].host);
+                unsafe {
+                    let region = CreateRectRgn(0, 0, 0, 0);
+                    assert_ne!(GetWindowRgn(host.0 as _, region), 0);
+                    let inside = PtInRegion(region, x, y) != 0;
+                    DeleteObject(region);
+                    inside
+                }
+            };
+            notch(1, Some(crate::browser::Notch { x: 370, width: 60, height: 30, radius: 10 })).unwrap();
+            assert_eq!([at(370, 12), at(400, 29), at(429, 12)], [false; 3]);
+            assert_eq!([at(369, 12), at(430, 12), at(400, 30), at(370, 29)], [true; 4]);
+            // It meets the edge square.
+            assert_eq!([at(369, 0), at(370, 0), at(429, 0), at(430, 0)], [true, false, false, true]);
+            layout(vec![Pane { tab: 1, bounds: Bounds { height: 500, ..whole } }], None).unwrap();
+            assert!(!at(400, 10) && at(400, 499) && !at(400, 500));
+            notch(1, None).unwrap();
+            assert!(at(400, 10));
+            layout(vec![Pane { tab: 1, bounds: whole }], None).unwrap();
+            // Side by side: nothing changes on screen until both are placed, then both show, and going from one to
+            // the other moves neither. One page alone again is placed the same way.
+            let half = |x| Bounds { x, y: 0, width: 396, height: 600, radius: 10 };
+            let shown = || with(|b| { let mut ids: Vec<_> = b.tabs.iter().filter(|(_, t)| t.visible).map(|(id, _)| *id).collect(); ids.sort(); ids });
+            activate(&handle, 3, false, false).unwrap();
+            assert_eq!(shown(), [1]);
+            layout(vec![Pane { tab: 1, bounds: half(0) }, Pane { tab: 3, bounds: half(404) }], Some(7)).unwrap();
+            assert_eq!(shown(), [1, 3]);
+            for (id, x) in [(1, 0), (3, 404)] {
+                let mut rect = RECT::default();
+                unsafe { with(|b| b.tabs[&id].controller.clone()).Bounds(&mut rect).unwrap() };
+                assert_eq!((rect.right, rect.bottom, with(|b| b.placed(id).unwrap().x)), (396, 600, x));
+            }
+            activate(&handle, 1, false, false).unwrap();
+            assert_eq!((shown(), with(|b| b.placed(3))), (vec![1, 3], Some(half(404))));
+            assert!(foreground(3, with(|b| b.instances[&3].generation), false), "the page beside the one in front is on screen too");
+            activate(&handle, 4, false, true).unwrap();
+            assert_eq!(shown(), [1, 3]);
+            layout(vec![Pane { tab: 4, bounds: whole }], Some(8)).unwrap();
+            assert_eq!(shown(), [4]);
+            activate(&handle, 1, false, true).unwrap();
+            assert_eq!(shown(), [1]);
             set_sleep(Some(1), None).unwrap();
             with(|b| {
                 for tab in b.tabs.values_mut().filter(|t| !t.visible) {
@@ -3300,9 +3734,9 @@ mod imp {
                 }
                 with(|b| b.tabs.values().filter(|t| t.asleep).count() == 9)
             });
-            activate(&handle, 3, false).unwrap();
+            activate(&handle, 3, false, true).unwrap();
             assert!(!with(|b| b.tabs[&3].asleep));
-            activate(&handle, 4, false).unwrap();
+            activate(&handle, 4, false, true).unwrap();
             assert!(with(|b| b.tabs[&4].visible && !b.tabs[&4].asleep));
             // With sleeping off, a tab long out of sight uses less memory until it shows; one just left doesn't.
             let level = |id: u32| {
@@ -3319,9 +3753,9 @@ mod imp {
             spare_memory();
             assert_eq!(level(3), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
             assert!(!with(|b| b.tabs[&1].low_memory || b.tabs[&4].low_memory));
-            activate(&handle, 3, false).unwrap();
+            activate(&handle, 3, false, true).unwrap();
             assert_eq!(level(3), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-            activate(&handle, 4, false).unwrap();
+            activate(&handle, 4, false, true).unwrap();
             assert_eq!(level(3), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, "switching away leaves it as it is");
             assert_eq!(level(4), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, "woken from sleep");
             set_sleep(Some(1), None).unwrap();
@@ -3352,7 +3786,7 @@ mod imp {
             // moves by itself: one drawn on from here could be replaced by the document still loading.)
             let moving = super::super::favicon_fixture::Site::start();
             create_tab(&handle, 20, format!("{}moving", moving.url), None).unwrap();
-            activate(&handle, 20, false).unwrap();
+            activate(&handle, 20, false, true).unwrap();
             pump(&mut app, &|| with(|b| b.tabs.get(&20).is_some_and(|t| t.visible)));
             cover(&handle, true).unwrap();
             let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3374,7 +3808,7 @@ mod imp {
             let (count, last) = { let sizes = sizes.lock().unwrap(); (sizes.len(), sizes.last().copied()) };
             println!("A covered page sent {count} frames in 1.8s, the last {last:?}");
             assert!(count > 18, "a covered page must keep moving");
-            live_stop(Some(stream)).unwrap();
+            live_stop(stream).unwrap();
             wait(&mut app, 200);
             let stopped = sizes.lock().unwrap().len();
             wait(&mut app, 400);
@@ -3386,7 +3820,7 @@ mod imp {
             // production controller pipeline publishes the full 64px instead.
             let site = super::super::favicon_fixture::Site::start();
             create_tab(&handle, 12, site.url.clone(), None).unwrap();
-            activate(&handle, 12, false).unwrap();
+            activate(&handle, 12, false, true).unwrap();
             pump(&mut app, &|| with(|b| b.instances[&12].icon.as_ref().is_some_and(|i| i.size == 64) && b.instances[&12].icon_native.is_some()));
             let (high, version, generation) = with(|b| {
                 let i = &b.instances[&12];
@@ -3401,7 +3835,7 @@ mod imp {
             }
             println!("Relay preserved the original {}px favicon with one browser request", high.size);
             create_tab(&handle, 13, site.url.clone(), None).unwrap();
-            activate(&handle, 13, false).unwrap();
+            activate(&handle, 13, false, true).unwrap();
             pump(&mut app, &|| with(|b| b.instances[&13].icon.is_some() && b.instances[&13].navigation.is_none()));
             pump(&mut app, &|| with(|b| b.instances[&13].icon.as_ref().is_some_and(|i| i.size == 64)));
             assert!(with(|b| Arc::ptr_eq(&high, b.instances[&13].icon.as_ref().unwrap())), "identical observed content should share the cached icon");
@@ -3409,11 +3843,11 @@ mod imp {
             // Simulate restarting Relay while WebView2 retains its disk cache.
             favicon::clear_cache();
             create_tab(&handle, 14, site.url.clone(), None).unwrap();
-            activate(&handle, 14, false).unwrap();
+            activate(&handle, 14, false, true).unwrap();
             pump(&mut app, &|| with(|b| b.instances[&14].icon.as_ref().is_some_and(|i| i.size == 64)));
             println!("Existing WebView2 favicon cache recovered at 64px ({} browser requests)", site.hits());
             close(14).unwrap();
-            activate(&handle, 12, false).unwrap();
+            activate(&handle, 12, false, true).unwrap();
             navigate(&handle, 12, &format!("{}low", site.url)).unwrap();
             pump(&mut app, &|| with(|b| b.instances[&12].icon.as_ref().is_some_and(|i| i.size == 16) && b.instances[&12].navigation.is_none()));
             publish_icon(&handle, 12, generation, version, Some(high), false);
@@ -3486,7 +3920,7 @@ mod imp {
             set_sleep(None, None).unwrap();
             for id in [20, 21, 22] {
                 create_tab(&handle, id, site.url.clone(), None).unwrap();
-                activate(&handle, id, false).unwrap();
+                activate(&handle, id, false, true).unwrap();
                 pump(&mut app, &|| with(|b| b.tabs.get(&id).is_some_and(|t| t.visible) && b.instances[&id].navigation.is_none()));
             }
             // (A tab still navigating is skipped by design: wait until all three are idle.)
@@ -3514,7 +3948,7 @@ mod imp {
             });
             assert_eq!(manual(&mut app, vec![20]), Vec::<u32>::new(), "already unloaded");
             // Selecting it loads it again under the same id.
-            activate(&handle, 20, false).unwrap();
+            activate(&handle, 20, false, true).unwrap();
             pump(&mut app, &|| with(|b| b.tabs.get(&20).is_some_and(|t| t.visible) && !b.unloaded.contains_key(&20)));
             println!("Manual unload: 2 of 5 requests unloaded, one reloaded under the same id");
             for id in [20, 21, 22] {
@@ -3550,7 +3984,7 @@ mod imp {
                 }
                 let start = Instant::now();
                 create_tab(&handle, 40, site.url.clone(), None).unwrap();
-                activate(&handle, 40, false).unwrap();
+                activate(&handle, 40, false, true).unwrap();
                 pump(&mut app, &|| with(|b| !b.instances[&40].navigation_uri.is_empty()));
                 times[usize::from(with_blank)].push(start.elapsed());
                 assert_eq!(with(|b| Some(b.tabs[&40].host.0 as usize) == ahead), with_blank);
@@ -3578,7 +4012,7 @@ mod imp {
             assert_eq!(opener.get(), Some(true));
             close(popup).unwrap();
             // Kept while someone is browsing, let go once nobody has for a while.
-            activate(&handle, 40, false).unwrap();
+            activate(&handle, 40, false, true).unwrap();
             prepare_blank(&handle).unwrap();
             pump(&mut app, &|| blank().is_some());
             sleep_idle(&handle).unwrap();
@@ -3596,6 +4030,149 @@ mod imp {
             close(40).unwrap();
             close(12).unwrap();
             assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty() && b.blank.is_none() && !b.making_blank));
+            with(|b| b.env = None);
+            window.destroy().unwrap();
+        }
+
+        /// The window is cloaked: Windows treats it as shown, but nothing of it is on screen. It does take the
+        /// keyboard for a few seconds: only a page in the active window may go fullscreen.
+        #[test]
+        #[ignore = "requires a Windows desktop and WebView2"]
+        #[allow(deprecated)]
+        fn native_fullscreen() {
+            use tauri::{WebviewUrl, WebviewWindowBuilder};
+            use windows_sys::Win32::Foundation::RECT as Rect;
+            use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+            use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = tauri::generate_context!();
+            ctx.config_mut().app.windows.clear();
+            ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
+            let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config")).unwrap();
+            app.manage(std::sync::Arc::new(state));
+            let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
+                .visible(false)
+                .focused(false)
+                .decorations(false)
+                .inner_size(700.0, 450.0)
+                .data_directory(dir.path().join("shell"))
+                .additional_browser_args(super::super::WEBVIEW_ARGS)
+                .build()
+                .unwrap();
+            let handle = app.handle().clone();
+            let hwnd = window.hwnd().unwrap().0 as windows_sys::Win32::Foundation::HWND;
+            let cloak = 1u32;
+            assert_eq!(unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as u32, &cloak as *const u32 as _, 4) }, 0);
+            window.show().unwrap();
+            let pump = |app: &mut tauri::App, what: &str, ready: &dyn Fn() -> bool| {
+                let start = Instant::now();
+                while !ready() {
+                    assert!(start.elapsed() < Duration::from_secs(15), "timed out: {what}");
+                    app.run_iteration(|_, _| {});
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            let rect = |of: windows_sys::Win32::Foundation::HWND| unsafe {
+                let mut r: Rect = std::mem::zeroed();
+                GetWindowRect(of, &mut r);
+                (r.left, r.top, r.right, r.bottom)
+            };
+            create_env(&handle).unwrap();
+            pump(&mut app, "environment", &|| with(|b| b.env.is_some()));
+            let site = super::super::favicon_fixture::Site::start();
+            let page = Bounds { x: 200, y: 40, width: 400, height: 300, radius: 10 };
+            layout(vec![Pane { tab: 1, bounds: page }], None).unwrap();
+            create_tab(&handle, 1, format!("{}low", site.url), None).unwrap();
+            activate(&handle, 1, false, true).unwrap();
+            pump(&mut app, "tab", &|| with(|b| b.tabs.contains_key(&1) && b.instances[&1].navigation.is_none() && b.instances[&1].url.ends_with("low")));
+            let host = with(|b| b.tabs[&1].host.0 as windows_sys::Win32::Foundation::HWND);
+            // A click's worth of permission, which going fullscreen needs.
+            let script = |expression: &str| {
+                devtools(1, "Runtime.evaluate", serde_json::json!({ "expression": expression, "userGesture": true }), |_| {});
+            };
+            let focused = std::rc::Rc::new(std::cell::Cell::new(false));
+            let monitors = window.available_monitors().unwrap();
+            for on in &monitors {
+                window.unmaximize().unwrap();
+                window.set_position(tauri::PhysicalPosition::new(on.position().x + 60, on.position().y + 60)).unwrap();
+                let monitor = unsafe {
+                    let mut info: MONITORINFO = std::mem::zeroed();
+                    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                    assert_ne!(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info), 0);
+                    let r = info.rcMonitor;
+                    (r.left, r.top, r.right, r.bottom)
+                };
+                assert_eq!((monitor.0, monitor.1), (on.position().x, on.position().y));
+                for maximized in [false, true] {
+                    if maximized {
+                        window.maximize().unwrap();
+                        pump(&mut app, "maximized", &|| unsafe { IsZoomed(hwnd) } != 0);
+                    }
+                    let (window_before, page_before) = (rect(hwnd), rect(host));
+                    assert_ne!(window_before, monitor);
+                    for ending in ["page", "covered", "hidden", "closing"] {
+                        window.set_focus().unwrap();
+                        with(|b| b.focus = Some(1));
+                        apply();
+                        script("void document.documentElement.requestFullscreen()");
+                        pump(&mut app, "fullscreen", &|| in_fullscreen());
+                        assert_eq!((rect(hwnd), rect(host)), (monitor, monitor), "maximized {maximized}, {ending}");
+                        assert_eq!(with(|b| b.tabs[&1].shape), Some((monitor.2 - monitor.0, monitor.3 - monitor.1, 0)));
+                        // The page has the keyboard, so Escape reaches it.
+                        focused.set(false);
+                        pump(&mut app, "page focused", &|| {
+                            devtools(1, "Runtime.evaluate", serde_json::json!({ "expression": "document.hasFocus()" }), {
+                                let focused = focused.clone();
+                                move |v| focused.set(v.and_then(|v| v.pointer("/result/value")?.as_bool()) == Some(true))
+                            });
+                            focused.get()
+                        });
+                        // The interface answers its own window's new size; the page stays over all of it.
+                        layout(vec![Pane { tab: 1, bounds: Bounds { width: 900, height: 700, ..page } }], None).unwrap();
+                        assert_eq!(rect(host), monitor);
+                        match ending {
+                            "page" => script("void document.exitFullscreen()"),
+                            "covered" => cover(&handle, true).unwrap(),
+                            "hidden" => layout(Vec::new(), None).unwrap(),
+                            _ => end_fullscreen().unwrap(),
+                        }
+                        pump(&mut app, "left fullscreen", &|| !in_fullscreen());
+                        assert_eq!((rect(hwnd), unsafe { IsZoomed(hwnd) } != 0), (window_before, maximized), "after {ending}");
+                        cover(&handle, false).unwrap();
+                        layout(vec![Pane { tab: 1, bounds: page }], None).unwrap();
+                        assert_eq!(rect(host), page_before, "after {ending}");
+                        // The page was told too, or it couldn't go fullscreen again.
+                        let webview = with(|b| b.tabs[&1].webview.clone());
+                        pump(&mut app, "page out of fullscreen", &|| {
+                            let mut on = BOOL::default();
+                            unsafe { webview.ContainsFullScreenElement(&mut on) }.unwrap();
+                            !on.as_bool()
+                        });
+                    }
+                }
+            }
+            // One of two side by side covers the window alone, and both come back where they were.
+            let beside = Bounds { x: 0, width: 190, ..page };
+            create_tab(&handle, 2, format!("{}low", site.url), None).unwrap();
+            pump(&mut app, "second tab", &|| with(|b| b.tabs.contains_key(&2)));
+            layout(vec![Pane { tab: 2, bounds: beside }, Pane { tab: 1, bounds: page }], None).unwrap();
+            let shown = || with(|b| (b.tabs[&1].visible, b.tabs[&2].visible));
+            assert_eq!(shown(), (true, true));
+            let split_before = rect(host);
+            window.set_focus().unwrap();
+            with(|b| b.focus = Some(1));
+            apply();
+            script("void document.documentElement.requestFullscreen()");
+            pump(&mut app, "fullscreen from a split", &|| in_fullscreen());
+            assert_eq!((rect(host), shown()), (rect(hwnd), (true, false)));
+            script("void document.exitFullscreen()");
+            pump(&mut app, "back to the split", &|| !in_fullscreen());
+            assert_eq!((rect(host), shown(), with(|b| b.placed(2))), (split_before, (true, true), Some(beside)));
+            close(2).unwrap();
+            println!("Fullscreen covered {} monitor(s), at scales {:?}", monitors.len(), monitors.iter().map(|m| m.scale_factor()).collect::<Vec<_>>());
+            close(1).unwrap();
             with(|b| b.env = None);
             window.destroy().unwrap();
         }
@@ -3622,6 +4199,8 @@ mod imp {
             assert!(!shortcut_matches("ctrl+shift+x", 'Y' as u32, true, true, false));
             assert!(!shortcut_matches("", x, true, true, false), "unbound");
             assert!(shortcut_matches("alt+F4", 0x73, false, false, true));
+            assert!(shortcut_matches("alt+shift+x", x, false, true, true));
+            assert!(!shortcut_matches("alt+shift+x", x, true, true, false));
             assert!(!shortcut_matches("ctrl+F25", 0x88, true, false, false));
             assert!(shortcut_matches("ctrl+alt+d", 'D' as u32, true, false, true));
             assert!(!shortcut_matches("ctrl+alt+d", 'D' as u32, false, false, true));
@@ -3652,7 +4231,7 @@ mod imp {
     }
 
     /// Loads an unloaded tab again, at its own address or at `url`, under the same id.
-    fn wake(app: &AppHandle, id: u32, url: Option<String>, focus: bool) -> Result<()> {
+    pub fn wake(app: &AppHandle, id: u32, url: Option<String>, focus: bool) -> Result<()> {
         let Some(kept) = with(|b| b.unloaded.remove(&id)) else { return Ok(()) };
         let url = url.unwrap_or(kept);
         if focus {
@@ -3664,7 +4243,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::Bounds;
+    use super::Pane;
     use crate::error::{msg, Result};
     use tauri::AppHandle;
 
@@ -3686,7 +4265,10 @@ mod imp {
     pub fn command(_: &AppHandle, _: u32, _: &str) -> Result<()> {
         Ok(())
     }
-    pub fn activate(_: &AppHandle, _: u32, _: bool) -> Result<()> {
+    pub fn activate(_: &AppHandle, _: u32, _: bool, _: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn wake(_: &AppHandle, _: u32, _: Option<String>, _: bool) -> Result<()> {
         Ok(())
     }
     pub fn set_loading_background(_: [u8; 3]) {}
@@ -3713,10 +4295,16 @@ mod imp {
     pub fn close(_: u32) -> Result<()> {
         Ok(())
     }
-    pub fn layout(_: Option<Bounds>, _: Option<u64>) -> Result<()> {
+    pub fn layout(_: Vec<Pane>, _: Option<u64>) -> Result<()> {
         Ok(())
     }
     pub fn moved() -> Result<()> {
+        Ok(())
+    }
+    pub fn in_fullscreen() -> bool {
+        false
+    }
+    pub fn end_fullscreen() -> Result<()> {
         Ok(())
     }
     pub fn sleep_idle(_: &AppHandle) -> Result<()> {
@@ -3726,6 +4314,9 @@ mod imp {
         Ok(())
     }
     pub fn watch_scroll(_: &AppHandle) -> Result<()> {
+        Ok(())
+    }
+    pub fn watch_near_strip(_: &AppHandle, _: bool) -> Result<()> {
         Ok(())
     }
     pub async fn evaluate(_: &AppHandle, _: u32, _: String) -> Result<serde_json::Value> {
@@ -3743,7 +4334,10 @@ mod imp {
     pub fn live(_: &AppHandle, _: u32, _: tauri::ipc::Channel<tauri::ipc::Response>) -> Result<()> {
         Ok(())
     }
-    pub fn live_stop(_: Option<u32>) -> Result<()> {
+    pub fn notch(_: u32, _: Option<super::Notch>) -> Result<()> {
+        Ok(())
+    }
+    pub fn live_stop(_: u32) -> Result<()> {
         Ok(())
     }
 }

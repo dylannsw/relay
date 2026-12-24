@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import { CodeComposer } from "./code-composer";
 import { splitFileRefs, withFiles } from "./attach";
+import { IconSwap } from "@/components/icon-swap";
 import { PageHeader, PageTitle } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -120,7 +121,7 @@ export function ModeMenu({ session, onOpenSettings, onChange }: {
       <DropdownMenuTrigger asChild>
         {/* Styled as the chat's Attach button; at the far right, after the model. */}
         <Button type="button" variant="outline" size="sm" className={cn("text-muted-foreground", session.plan && "text-primary")}>
-          {session.plan ? <IconListCheck /> : <IconShieldCheck />}
+          <IconSwap>{session.plan ? <IconListCheck /> : <IconShieldCheck />}</IconSwap>
           {modeLabel(session)}
         </Button>
       </DropdownMenuTrigger>
@@ -270,7 +271,7 @@ export function ModelMenu({ session, onProvider }: {
     <Popover>
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" size="sm" className="ml-auto text-muted-foreground" aria-label="Model and effort">
-          <ProviderIcon provider={current.provider} />
+          <IconSwap><ProviderIcon key={current.provider} provider={current.provider} /></IconSwap>
           {current.label}
           <span className="text-muted-foreground/60">{EFFORTS[level].label}</span>
           <IconChevronDown />
@@ -496,7 +497,7 @@ function Composer({
     // As in a chat: 8px wider each side than the messages, and no wider than Settings > Code allows.
     // Behind its lower half the page shows, so nothing peeks out below it.
     <div ref={boxRef} className="absolute inset-x-0 bottom-0 px-2 pb-3 @3xl/chat:px-[max(92px,calc((100cqw_-_var(--chat-max))/2_-_8px))]">
-      <div aria-hidden className="absolute inset-x-0 bottom-0 bg-background" style={{ top: dockH ? dockH / 2 : "50%" }} />
+      <div aria-hidden className="absolute inset-x-0 bottom-0 bg-canvas" style={{ top: dockH ? dockH / 2 : "50%" }} />
       {(pending || queued.length > 0) && (
         <div ref={dock} className="relative mb-2 space-y-2">
           {queued.length > 0 && (
@@ -743,8 +744,9 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
           {/* Ctrl+= / Ctrl+- zoom what's said, as in a Telegram chat (the same zoom); the
               column's width and the composer stay as they are. */}
           {/* One rhythm: 12px between entries, 8px between lines in a row (tool calls,
-              thinking, notices), so a run of them reads as one block. */}
-          <div className="chat-items flex flex-col gap-3 [&>[data-line]+[data-line]]:-mt-1" style={zoom === 1 ? undefined : { zoom }}>
+              thinking, notices), so a run of them reads as one block. A line with pictures keeps
+              the 12px. */}
+          <div className="chat-items flex flex-col gap-3 [&>[data-line='']+[data-line='']]:-mt-1" style={zoom === 1 ? undefined : { zoom }}>
           {!items ? (
             <div className="flex justify-center py-10">
               <Spinner className="text-muted-foreground" />

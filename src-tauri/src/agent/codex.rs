@@ -275,7 +275,7 @@ pub fn hunks(diff: &str) -> Value {
 }
 
 fn tool(name: &str, input: Value, output: Option<String>, is_error: bool, patch: Option<Value>) -> ItemBody {
-    ItemBody::Tool { summary: summarize(name, &input), name: name.into(), input, output, is_error, approval: None, patch, images: None }
+    ItemBody::Tool { summary: summarize(name, &input), name: name.into(), input, output, is_error, approval: None, patch, images: None, files: None }
 }
 
 fn text_of(content: &Value) -> String {

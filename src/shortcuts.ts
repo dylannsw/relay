@@ -28,6 +28,10 @@ export type ShortcutId =
   | "settings"
   | "copyTasks"
   | "unloadOtherTabs"
+  | "splitTabs"
+  | "unsplitTabs"
+  | "copyLink"
+  | "reopenTab"
   | "history"
   | "downloads";
 
@@ -40,12 +44,18 @@ export interface ShortcutDef {
   group: string;
   /** Default key ("" = none until someone assigns one). */
   key: string;
+  /** The one page it works on, for an action that means nothing elsewhere. Two for different pages can share a key. */
+  only?: "browser" | "tasks";
   /** Extra keys that always work in addition to the bound one (not editable, not shown). */
   also?: Partial<Record<ShortcutContext | "any", string[]>>;
 }
 
 export const SHORTCUTS: ShortcutDef[] = [
-  { id: "unloadOtherTabs", label: "Unload other tabs", group: "Browser", key: "ctrl+shift+x" },
+  { id: "unloadOtherTabs", label: "Unload other tabs", group: "Browser", key: "ctrl+shift+x", only: "browser" },
+  { id: "splitTabs", label: "Open in split view", group: "Browser", key: "alt+shift+x", only: "browser" },
+  { id: "unsplitTabs", label: "Split tabs", group: "Browser", key: "alt+shift+z", only: "browser" },
+  { id: "reopenTab", label: "Reopen closed tab", group: "Browser", key: "ctrl+shift+t" },
+  { id: "copyLink", label: "Copy page link", group: "Browser", key: "ctrl+shift+c", only: "browser" },
   { id: "history", label: "Open history", group: "Browser", key: "ctrl+h" },
   { id: "downloads", label: "Open downloads", group: "Browser", key: "ctrl+j" },
   { id: "commandBar", label: "Open / close command bar", group: "Navigate", key: "ctrl+k" },
@@ -68,7 +78,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "compose", label: "New message", group: "Write", key: "c" },
   { id: "sync", label: "Check for new mail", group: "App", key: "" },
   { id: "settings", label: "Open settings", group: "App", key: "ctrl+," },
-  { id: "copyTasks", label: "Tasks: copy selected as prompt", group: "App", key: "ctrl+shift+c" },
+  { id: "copyTasks", label: "Tasks: copy selected as prompt", group: "App", key: "ctrl+shift+c", only: "tasks" },
 ];
 
 /** Built into the app and not rebindable; listed in Settings for reference. */
@@ -87,7 +97,7 @@ export const FIXED_SHORTCUTS: { label: string; key: string }[] = [
 ];
 
 /** The shortcuts that also work while a web page has focus, where Rust sees the keys (browser.rs's REBINDABLE). */
-const PAGE_SHORTCUTS: ShortcutId[] = ["unloadOtherTabs", "commandBar", "addTask", "history", "downloads"];
+const PAGE_SHORTCUTS: ShortcutId[] = ["unloadOtherTabs", "splitTabs", "unsplitTabs", "commandBar", "addTask", "history", "downloads", "copyLink", "reopenTab"];
 
 const DEFS = new Map(SHORTCUTS.map((d) => [d.id, d]));
 /** Keys a shortcut can't use: they already mean something everywhere. */
@@ -155,8 +165,9 @@ export const resetAllBindings = () => persist({});
 /** Why `key` can't be bound to `id`, or null if it's free. */
 export function bindingProblem(id: ShortcutId, key: string): string | null {
   if (RESERVED.has(key)) return `${keyText(key)} is reserved`;
+  const only = DEFS.get(id)?.only;
   for (const d of SHORTCUTS) {
-    if (d.id === id) continue;
+    if (d.id === id || (only && d.only && d.only !== only)) continue;
     const alsoKeys = Object.values(d.also ?? {}).flat();
     if (bindingOf(d.id) === key || alsoKeys.includes(key)) return `${keyText(key)} is already used for ${d.label}`;
   }
@@ -203,14 +214,15 @@ export function keyToEvent(key: string): Pick<KeyboardEvent, "key" | "ctrlKey" |
   };
 }
 
-/** The action a key press triggers in this context, if any. */
-export function matchShortcut(e: KeyboardEvent, ctx: ShortcutContext): ShortcutId | null {
+/** The action a key press triggers in this context, if any. `page`: the page showing, for the actions that work on one only. */
+export function matchShortcut(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">, ctx: ShortcutContext, page?: string): ShortcutId | null {
   const key = eventToKey(e);
   if (!key) return null;
   // An existing custom binding takes precedence if a new default uses the same key.
-  const custom = SHORTCUTS.find((d) => overrides[d.id] === key);
+  const here = SHORTCUTS.filter((d) => !d.only || d.only === page);
+  const custom = here.find((d) => overrides[d.id] === key);
   if (custom) return custom.id;
-  for (const d of SHORTCUTS) {
+  for (const d of here) {
     if (bindingOf(d.id) === key) return d.id;
     const also = [...(d.also?.any ?? []), ...(d.also?.[ctx] ?? [])];
     if (also.includes(key)) return d.id;

@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode, Ref } from "react";
 import { IconArrowUp, IconPaperclip } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
@@ -61,7 +62,7 @@ export function ComposerSubmit({ ready, busy, label, icon, onClick, ref, before 
         // Enter sends, so Tab skips this and goes from the input to the options below.
         tabIndex={-1}
       >
-        {busy ? <Spinner /> : (icon ?? <IconArrowUp />)}
+        <IconSwap>{busy ? <Spinner /> : (icon ?? <IconArrowUp />)}</IconSwap>
         <span className="sr-only">{label}</span>
       </InputGroupButton>
     </InputGroupAddon>

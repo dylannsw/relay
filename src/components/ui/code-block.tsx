@@ -3,6 +3,7 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
+import { IconSwap } from "@/components/icon-swap"
 import { NATIVE_BAR_HIDDEN, ScrollBar } from "@/components/ui/scroll-area"
 
 import { Button } from "@/components/ui/button"
@@ -122,13 +123,7 @@ function CodeBlockCopyButton({
         }}
         {...props}
       >
-        {copied ? (
-          <IconCheck
-          />
-        ) : (
-          <IconCopy
-          />
-        )}
+        <IconSwap>{copied ? <IconCheck /> : <IconCopy />}</IconSwap>
       </Button>
       <span aria-live="polite" className="sr-only">
         {copied ? "Copied" : ""}

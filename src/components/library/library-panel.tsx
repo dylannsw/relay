@@ -3,6 +3,7 @@ import { IconArrowBackUp, IconFile, IconFolder, IconPlayerPause, IconPlayerPlay,
 import { api, errorText, type BrowserDownload, type DownloadAction } from "@/api";
 import type { HistoryVisit } from "@/types";
 import { siteLabel } from "@/browser/address";
+import { forgetClosed } from "@/browser/closed-tabs";
 import { localPng } from "@/browser/favicon";
 import { openTab } from "@/browser/store";
 import { refreshLibrary, setLibrary, useLibrary } from "@/library/store";
@@ -10,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { bytes } from "@/format";
 import historySprite from "@/assets/zen/library-history-sprite.svg?raw";
 import downloadsSprite from "@/assets/zen/library-downloads-sprite.svg?raw";
+import { IconSwap } from "@/components/icon-swap";
 import { Sprite, type SpriteCue } from "@/components/library/sprite";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { SearchField } from "@/components/search-field";
@@ -93,7 +95,9 @@ function Sections() {
     setClearing(null);
     if (!range) return;
     try {
-      await api.history.clear(range.since());
+      const since = range.since();
+      await api.history.clear(since);
+      forgetClosed(since);
       refreshLibrary();
       toast.success("History cleared");
     } catch (e) {
@@ -266,14 +270,14 @@ function DownloadRow({ row, act, ask }: { row: BrowserDownload; act: (action: Do
     // At the sidebar's width the row's buttons take no room until they show (on hover or focus, as a history
     // row's do), so the name and progress keep the whole line; the ring at the start still shows how far it is.
     <div data-download-row="" className="group/row relative flex min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2">
-      {live ? (
+      <IconSwap>{live ? (
         <svg viewBox="0 0 24 24" role="progressbar" aria-label={row.name} aria-valuenow={percent}
           className={cn("size-5 shrink-0 -rotate-90", active ? "text-(--brand)" : "text-muted-foreground", active && percent === undefined && "motion-safe:animate-spin")}>
           <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" />
           <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" pathLength="100" strokeDasharray={`${percent ?? 28} 100`} />
         </svg>
       ) : status === "blocked" ? <IconShieldX className="size-5 shrink-0 text-destructive" />
-        : <IconFile className="size-5 shrink-0 text-muted-foreground" />}
+        : <IconFile className="size-5 shrink-0 text-muted-foreground" />}</IconSwap>
       <Tip label={row.name} cut align="start">
         <button type="button" disabled={!complete} onClick={() => row.risky ? ask() : act("open")}
           className="flex min-w-0 flex-1 flex-col text-left group-focus-within/row:pr-16 group-hover/row:pr-16">
@@ -283,8 +287,9 @@ function DownloadRow({ row, act, ask }: { row: BrowserDownload; act: (action: Do
       </Tip>
       <div className="absolute top-1/2 right-1.5 flex -translate-y-1/2 gap-0.5 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
         {live ? <>
-          {active ? <RowAction label="Pause download" onClick={() => act("pause")}><IconPlayerPause /></RowAction>
-            : <RowAction label="Resume download" onClick={() => act("resume")}><IconPlayerPlay /></RowAction>}
+          <RowAction label={active ? "Pause download" : "Resume download"} onClick={() => act(active ? "pause" : "resume")}>
+            <IconSwap>{active ? <IconPlayerPause /> : <IconPlayerPlay />}</IconSwap>
+          </RowAction>
           <RowAction label="Cancel download" onClick={() => act("cancel")}><IconX /></RowAction>
         </> : <>
           {complete ? <RowAction label="Show in folder" onClick={() => act("reveal")}><IconFolder /></RowAction>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { IconAlertTriangle, IconRefresh, IconTerminal2 } from "@tabler/icons-react";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { recheckCli, refresh, selectSession, startAgent, useAgent } from "@/agent/store";
@@ -26,7 +27,7 @@ function Setup({ error }: { error: string | null }) {
             recheckCli().finally(() => setChecking(false));
           }}
         >
-          {checking ? <Spinner /> : <IconRefresh />}
+          <IconSwap>{checking ? <Spinner /> : <IconRefresh />}</IconSwap>
           Check again
         </Button>
       </div>

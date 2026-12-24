@@ -8,12 +8,17 @@ import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo 
 import { bindingOf, keyToEvent } from "@/shortcuts";
 import { toUrl } from "./address";
 import { sendTracking } from "./tracking";
+import { afterTab, besideOnSide, clearOfSplits, joinTabs, OPPOSITE, settleSplits, sideOf, splitOf, splitPartner, type Side, type Split } from "./split";
+import { hasClosed, keepClosed, takeClosed } from "./closed-tabs";
 import { SESSION_KEY, decodeSession, encodeSession, validSessionUrl } from "./session";
 import { toast } from "sonner";
 
 export interface BrowserState {
   tabs: BrowserTabInfo[];
+  /** Tabs shown side by side, or one above the other (split.ts), each two neighbours in `tabs`. */
+  splits: readonly Split[];
   prompt?: { request: number; tab: number; origin: string; description: string };
+  /** The tab in front: of two side by side, the one last clicked in or chosen. */
   activeId: number | null;
   switching?: boolean;
   /** The new tab page: no page yet, the address bar waiting for one. */
@@ -27,9 +32,13 @@ export interface BrowserState {
   barRequest: "address" | "new-tab" | null;
   /** Bumped to bring the Browser page to the front (a link from Relay opened a tab). */
   showSeq: number;
+  /** A split's page being dragged by its grip (pane-grip.tsx). */
+  paneDrag?: PaneDrag;
 }
+/** `to`: where letting go would put it beside the other page, null for where it is. Let go, it has `landed` there, or goes `back`. */
+export interface PaneDrag { tab: number; to: Side | "swap" | null; phase: "held" | "landed" | "back" }
 
-let state: BrowserState = { tabs: [], activeId: null, drafting: true, barSeq: 0, barRequest: null, showSeq: 0 };
+let state: BrowserState = { tabs: [], splits: [], activeId: null, drafting: true, barSeq: 0, barRequest: null, showSeq: 0 };
 const listeners = new Set<() => void>();
 let started = false;
 let hydrated = false;
@@ -50,7 +59,9 @@ function saveSession() {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   if (!hydrated) return;
-  const snapshot = encodeSession(state.tabs, state.tabs.findIndex(t => t.id === state.activeId));
+  const at = (id: number | null) => state.tabs.findIndex(t => t.id === id);
+  const firsts = (splits: readonly Split[]) => splits.map((s) => at(s.tabs[0]));
+  const snapshot = encodeSession(state.tabs, at(state.activeId), firsts(state.splits), firsts(state.splits.filter((s) => s.stacked)));
   if (snapshot === savedSnapshot) return;
   try {
     if (snapshot === null) localStorage.removeItem(SESSION_KEY);
@@ -61,8 +72,10 @@ function saveSession() {
 
 /** `reported`: a page's own news, which is saved a little later. */
 function set(patch: Partial<BrowserState>, reported = false) {
-  state = { ...state, ...patch };
-  if (patch.tabs || "activeId" in patch) (reported ? saveSoon : saveSession)();
+  const next = { ...state, ...patch };
+  // Tabs moved apart or closed end their split, whatever did it.
+  state = { ...next, splits: settleSplits(next.tabs, next.splits) };
+  if (patch.tabs || patch.splits || "activeId" in patch) (reported ? saveSoon : saveSession)();
   listeners.forEach((l) => l());
 }
 
@@ -84,15 +97,16 @@ function ordered(work: () => Promise<void>) {
 
 // Seed from the document's time origin so a shell reload can keep using the same native host.
 let layoutSequence = Math.floor(performance.timeOrigin * 1000);
-export function layoutPage(bounds: Parameters<typeof api.browser.layout>[0]) {
-  if (!bounds) return ordered(() => api.browser.layout(null));
+/** The pages on screen and where; null hides them. */
+export function layoutPage(panes: Parameters<typeof api.browser.layout>[0] | null) {
+  if (!panes?.length) return ordered(() => api.browser.layout([]));
   const sequence = ++layoutSequence;
   const batch = layouts;
   batch.latest = sequence;
   const sent = batch.ready.then(() => {
     // Coalesce samples collected while an earlier command was still running.
     if (sequence !== batch.latest) return;
-    return api.browser.layout(bounds, sequence);
+    return api.browser.layout(panes, sequence);
   }).catch(fail);
   queue = Promise.all([queue, sent]).then(() => {});
   return sent;
@@ -112,18 +126,36 @@ async function selectController(id: number, focus: boolean, request: number) {
     set({ tabs: state.tabs.map(t => t.id === id ? { ...t, unloaded: false, loading: true } : t) });
   }
   try {
-    await api.browser.activate(id, focus);
+    await api.browser.activate(id, focus, !splitOf(state.splits, id));
   } catch (error) {
     waking.delete(id);
     if (state.activeId === id && request === selection) {
-      await api.browser.layout(null);
+      await api.browser.layout([]);
       set({ switching: false, tabs: state.tabs.map(t => t.id === id ? { ...t, failed: true, loading: false } : t) });
     }
     throw error;
   }
   if (request === selection && state.activeId === id) set({ switching: false });
 }
-export function openTab(url: string) {
+
+/** Loads the page beside the one in front, if it's unloaded. The one in front is loaded by being chosen. */
+export function wakePane(id: number) {
+  void ordered(async () => {
+    if (!state.tabs.some(t => t.id === id && t.unloaded) || !onScreen(state, id)) return;
+    waking.add(id);
+    set({ tabs: state.tabs.map(t => t.id === id ? { ...t, unloaded: false, loading: true } : t) });
+    try {
+      await api.browser.wake(id);
+    } catch (error) {
+      waking.delete(id);
+      set({ tabs: state.tabs.map(t => t.id === id ? { ...t, failed: true, loading: false } : t) });
+      throw error;
+    }
+  });
+}
+
+/** `side`: beside the page in front, there, rather than in its place. */
+export function openTab(url: string, side?: Side) {
   start();
   const request = ++selection;
   return ordered(async () => {
@@ -131,7 +163,10 @@ export function openTab(url: string) {
     // A new user-opened tab may replace a snapshot after restoration failed completely.
     if (started && !hydrated) hydrated = true;
     const front = selection === request;
-    set({ tabs: [...state.tabs, blank(id, url)], ...(front && { activeId: id, drafting: false, switching: true }) });
+    const tabs = [...state.tabs, blank(id, url)];
+    const other = side && front ? besideOnSide(shownTabs(state), id, side) : undefined;
+    const joined = other !== undefined && joinTabs(tabs, state.splits, id, other, side!);
+    set({ tabs, ...joined, ...(front && { activeId: id, drafting: false, switching: !joined }) });
     if (front) await selectController(id, true, request);
     else set({ tabs: state.tabs.map(t => t.id === id ? { ...t, unloaded: true, loading: false } : t) });
   });
@@ -142,7 +177,11 @@ export function go(input: string, tab?: number) {
   if (!input.trim()) return;
   const url = toUrl(input);
   if (!url) return toast.error("Enter a valid web address or start a search with ? and a space.");
-  if (tab === undefined || !state.tabs.some(t => t.id === tab)) return void openTab(url);
+  if (tab === undefined || !state.tabs.some(t => t.id === tab)) {
+    const side = splitNext;
+    splitNext = undefined;
+    return void openTab(url, side);
+  }
   const request = selection;
   void ordered(async () => {
     await api.browser.navigate(tab, url);
@@ -155,6 +194,7 @@ export function go(input: string, tab?: number) {
  * stays in front behind the bar, as in Zen; from anywhere else the new tab page shows.
  */
 export function newTab(browsing = true) {
+  splitNext = undefined;
   if (browsing && pageInFront(state)) return set({ barRequest: "new-tab", barSeq: state.barSeq + 1 });
   pendingRestore = null;
   selection++;
@@ -164,18 +204,44 @@ export function newTab(browsing = true) {
 /** Covering and uncovering, in the order asked (each waits for the one before). */
 export const coverPage = (covered: boolean) => ordered(() => api.browser.cover(covered));
 
-/** A picture of tab `id`'s page as it is on screen (an object URL, to be revoked), or null; in order with covering. */
-export async function pageStill(id: number): Promise<string | null> {
-  let url: string | null = null;
+/** Pictures of these tabs' pages as they are on screen (object URLs, to be revoked), those that could be had; in order with covering. */
+export async function pageStills(ids: readonly number[]): Promise<Map<number, string>> {
+  const stills = new Map<number, string>();
   await ordered(async () => {
-    const picture = await api.browser.still(id).catch(() => null);
-    if (picture?.byteLength) url = URL.createObjectURL(new Blob([picture], { type: "image/jpeg" }));
+    await Promise.all(ids.map(async (id) => {
+      const picture = await api.browser.still(id).catch(() => null);
+      if (picture?.byteLength) stills.set(id, URL.createObjectURL(new Blob([picture], { type: "image/jpeg" })));
+    }));
   });
-  return url;
+  return stills;
 }
 
-/** Draws tab `id`'s page into `canvas` as it changes, until the returned function is called. A frame that comes while one is being decoded replaces any other waiting. */
-export function pageLive(id: number, canvas: HTMLCanvasElement): () => void {
+const decode = (picture: ArrayBuffer) => createImageBitmap(new Blob([picture], { type: "image/jpeg" })).catch(() => null);
+function paint(canvas: HTMLCanvasElement, frame: ImageBitmap) {
+  if (canvas.width !== frame.width) canvas.width = frame.width;
+  if (canvas.height !== frame.height) canvas.height = frame.height;
+  canvas.getContext("2d")?.drawImage(frame, 0, 0);
+}
+
+/**
+ * Draws tab `id`'s page into `canvas` once it has come to the size it was just laid out at (`fits`), which takes it a
+ * moment, while `wanted`. For a page that doesn't change by itself: its live frames may stop one short.
+ */
+export async function drawPage(id: number, canvas: HTMLCanvasElement, fits: (frame: ImageBitmap) => boolean, wanted: () => boolean) {
+  for (let tries = 0; tries < 6 && wanted(); tries++) {
+    let picture: ArrayBuffer | null = null;
+    await ordered(async () => { picture = await api.browser.still(id).catch(() => null); });
+    const frame = picture && (picture as ArrayBuffer).byteLength ? await decode(picture) : null;
+    const done = !!frame && wanted() && fits(frame);
+    if (done) paint(canvas, frame);
+    frame?.close();
+    if (done) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+}
+
+/** Draws tab `id`'s page into `canvas` as it changes (`drawn` is told of each frame), until the returned function is called. A frame that comes while one is being decoded replaces any other waiting. */
+export function pageLive(id: number, canvas: HTMLCanvasElement, drawn: (frame: ImageBitmap) => void): () => void {
   let live = true;
   let busy = false;
   let next: ArrayBuffer | null = null;
@@ -185,12 +251,11 @@ export function pageLive(id: number, canvas: HTMLCanvasElement): () => void {
     while (live && next) {
       const picture = next;
       next = null;
-      const frame = await createImageBitmap(new Blob([picture], { type: "image/jpeg" })).catch(() => null);
+      const frame = await decode(picture);
       if (!frame) continue;
       if (live) {
-        if (canvas.width !== frame.width) canvas.width = frame.width;
-        if (canvas.height !== frame.height) canvas.height = frame.height;
-        canvas.getContext("2d")?.drawImage(frame, 0, 0);
+        drawn(frame);
+        paint(canvas, frame);
       }
       frame.close();
     }
@@ -211,11 +276,13 @@ export const showBrowser = () => set({ showSeq: state.showSeq + 1 });
 
 /** Ctrl+L, or a click on the page's title: the bar with the page's address selected, to edit or replace. */
 export function focusAddress() {
+  splitNext = undefined;
   set({ barRequest: "address", barSeq: state.barSeq + 1 });
 }
 
 /** The bar closed: a new tab page left without an address goes back to the tab you were on. */
 export function barClosed(opened: boolean) {
+  splitNext = undefined;
   const back = !opened && state.drafting && state.activeId !== null && state.tabs.some((t) => t.id === state.activeId);
   set({ barRequest: null, ...(back && { drafting: false }) });
   if (back) activate(state.activeId!, true);
@@ -230,11 +297,97 @@ export const keptTyped = () => (kept && Date.now() - kept.at < KEEP_MS ? kept.te
 /** The tab in front, when a page is showing (not the new tab page). */
 export const pageInFront = (s: BrowserState) => (s.drafting ? undefined : s.tabs.find((t) => t.id === s.activeId));
 
+/** The two tabs on screen when the one in front is half of a split. */
+export const splitInFront = (s: BrowserState) => (s.drafting ? undefined : splitOf(s.splits, s.activeId));
+
+/** The tabs whose pages show on the Browser page, left to right. */
+export function shownTabs(s: BrowserState): readonly number[] {
+  const front = pageInFront(s);
+  return splitInFront(s)?.tabs ?? (front ? [front.id] : []);
+}
+const onScreen = (s: BrowserState, id: number) => shownTabs(s).includes(id);
+
+/** The side a split's new tab goes on, while the bar waits for its address. */
+let splitNext: Side | undefined;
+
+/**
+ * Puts tab `id` on one side of the page in front and brings it to the front. In a split, it takes the place of the
+ * page on that side, or changes places if it's the one beside it. The page in front itself, on its own, gets a new
+ * tab beside it on the other side, once the bar has an address for it.
+ */
+export function splitTab(id: number, side: Side) {
+  if (!state.tabs.some((t) => t.id === id)) return;
+  const shown = shownTabs(state);
+  if (!shown.length) return activate(id, true);
+  const other = besideOnSide(shown, id, side);
+  if (other === undefined) {
+    newTab();
+    splitNext = OPPOSITE[side];
+    return;
+  }
+  const joined = joinTabs(state.tabs, state.splits, id, other, side);
+  if (!joined) return;
+  set(joined);
+  activate(id, true);
+}
+
+/** How long the pages take to settle once one is let go of, ms (styles.css, [data-pane-drag]). */
+const PANE_SETTLE = 280;
+let paneTimer = 0;
+
+/** Holds `tab`'s page of the split in front. */
+export function dragPane(tab: number, to: PaneDrag["to"]) {
+  const { paneDrag: d } = state;
+  if (d?.phase === "held" && d.tab === tab && d.to === to) return;
+  window.clearTimeout(paneTimer);
+  set({ paneDrag: { tab, to, phase: "held" } });
+}
+
+/** Lets go of it: `drop` puts it where that was to be, otherwise it stays. */
+export function endPaneDrag(drop: boolean) {
+  const { paneDrag: d } = state;
+  if (d?.phase !== "held") return;
+  const split = splitInFront(state);
+  if (!split?.tabs.includes(d.tab)) return set({ paneDrag: undefined });
+  const side = drop && (d.to === "swap" ? OPPOSITE[sideOf(split, d.tab)] : d.to);
+  set({ paneDrag: { tab: d.tab, to: null, phase: side ? "landed" : "back" } });
+  if (side) splitTab(d.tab, side);
+  paneTimer = window.setTimeout(() => set({ paneDrag: undefined }), PANE_SETTLE);
+}
+
+/** Splits the tab in front with its neighbour, side by side in the list's order; it stays in front. */
+export function splitWithNeighbour() {
+  const tab = pageInFront(state);
+  if (!tab || splitInFront(state)) return;
+  const other = splitPartner(state.tabs, state.splits, tab.id);
+  if (!other) return void toast("No other tab to split with");
+  const joined = joinTabs(state.tabs, state.splits, other.id, tab.id, other.side);
+  if (!joined) return;
+  set(joined);
+  activate(tab.id, true);
+}
+
+/** Shows the two tabs on screen on their own again. */
+export function unsplitInFront() {
+  const split = splitInFront(state);
+  if (split) unsplitTab(split.tabs[0]);
+}
+
+/** Shows a split's two tabs on their own again. */
+export function unsplitTab(id: number) {
+  set({ splits: state.splits.filter((s) => !s.tabs.includes(id)) });
+}
+
+/** The page beside the one in front was clicked in, or its bar was. */
+export function focusPane(id: number) {
+  if (state.activeId !== id && splitInFront(state)?.tabs.includes(id)) activate(id);
+}
+
 export function activate(id: number, focus = false) {
   pendingRestore = null;
   if (!state.tabs.some(t => t.id === id)) return;
   const request = ++selection;
-  set({ activeId: id, drafting: false, switching: true });
+  set({ activeId: id, drafting: false, switching: !onScreen(state, id) });
   void ordered(() => selectController(id, focus, request));
 }
 
@@ -244,18 +397,47 @@ export function onTabRemoved(fn: (id: number) => void) {
   return () => { closedListeners.delete(fn); };
 }
 
-/** Closes a tab; the one to its right (or else left) comes to the front. */
-export function closeTab(id: number) {
+/**
+ * Closes a tab; the one split with it, or else to its right (or left), comes to the front. `reopenable`: kept for
+ * reopenTab, unless its page closed itself (a sign-in window that has done its work).
+ */
+export function closeTab(id: number, reopenable = true) {
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   if (pendingRestore?.id === id) pendingRestore = null;
   closedListeners.forEach(fn => fn(id));
+  if (reopenable) keepClosed(state.tabs[i], i);
+  const beside = splitOf(state.splits, id)?.tabs.find((t) => t !== id);
   const tabs = state.tabs.filter((t) => t.id !== id);
   void ordered(() => api.browser.close(id));
   if (state.activeId !== id) return set({ tabs });
-  const next = tabs[i] ?? tabs[i - 1];
+  const next = tabs.find((t) => t.id === beside) ?? tabs[i] ?? tabs[i - 1];
   set({ tabs, activeId: next?.id ?? null, drafting: !next, switching: !!next });
   if (next) activate(next.id);
+}
+
+/** Opens the tab closed last again, in front and where it was in the sidebar; asked again, the one closed before it. */
+export function reopenTab() {
+  start();
+  const last = takeClosed();
+  if (!last) return void toast("No closed tabs to reopen");
+  pendingRestore = null;
+  const request = ++selection;
+  void ordered(async () => {
+    let id: number;
+    try { id = await api.browser.open(last.url); }
+    catch (error) { keepClosed(last, last.index, last.at); throw error; }
+    if (started && !hydrated) hydrated = true;
+    const tabs = [...state.tabs];
+    // (Not between two that are split.)
+    const there = tabs[last.index]?.id ?? null;
+    const at = splitOf(state.splits, there)?.tabs[1] === there ? last.index + 1 : last.index;
+    // Unloaded until it's chosen, so it keeps its title while the page loads.
+    tabs.splice(at, 0, { ...blank(id, last.url), title: last.title, unloaded: true, loading: false });
+    const front = request === selection;
+    set({ tabs, ...(front && { activeId: id, drafting: false, switching: true, showSeq: state.showSeq + 1 }) });
+    if (front) await selectController(id, true, request);
+  });
 }
 
 /** `tabs` with one put before another, or last with null; the same array if that changes nothing. */
@@ -269,23 +451,36 @@ export function reorderTabs(tabs: BrowserTabInfo[], id: number, before: number |
   return next.some((t, i) => t !== tabs[i]) ? next : tabs;
 }
 
-/** Moves a tab in the sidebar (see reorderTabs). The order is saved with the session. */
+/** Moves a tab in the sidebar (see reorderTabs), out of its split unless it only passes the tab beside it. The order is saved with the session. */
 export function moveTab(id: number, before: number | null) {
-  const tabs = reorderTabs(state.tabs, id, before);
+  const tabs = reorderTabs(state.tabs, id, clearOfSplits(state.tabs, state.splits, id, before));
   if (tabs !== state.tabs) set({ tabs });
 }
 
-export function command(action: "back" | "forward" | "reload" | "stop") {
-  if (state.activeId !== null && !state.drafting) {
-    const id = state.activeId;
+/** For the page in front, or for `id`'s, one of those on screen. */
+export function command(action: "back" | "forward" | "reload" | "stop", id = state.activeId) {
+  if (id !== null && onScreen(state, id)) {
     void ordered(() => api.browser.command(id, action));
   }
 }
 
-/** Zooms the page in front; its site keeps the level. */
-export function zoomPage(action: "in" | "out" | "reset") {
-  if (state.activeId !== null && !state.drafting) {
-    const id = state.activeId;
+/** Copies the address of `id`'s page. True once it's on the clipboard. */
+export async function copyLink(id: number): Promise<boolean> {
+  const url = state.tabs.find((t) => t.id === id)?.url;
+  if (!url || !validSessionUrl(url)) return false;
+  try { await api.copyText(url); return true; }
+  catch (error) { fail(error); return false; }
+}
+
+/** The shortcut: the page in front's address, with a toast, as nothing else shows it was copied. */
+export function copyLinkInFront() {
+  const page = pageInFront(state);
+  if (page) void copyLink(page.id).then((copied) => { if (copied) toast.success("Link copied"); });
+}
+
+/** Zooms the page in front, or `id`'s; its site keeps the level. */
+export function zoomPage(action: "in" | "out" | "reset", id = state.activeId) {
+  if (id !== null && onScreen(state, id)) {
     void ordered(() => api.browser.zoom(id, action));
   }
 }
@@ -309,20 +504,24 @@ export async function unloadTabs(ids: number[]) {
 }
 
 export function unloadOtherTabs() {
-  const front = pageInFront(state);
-  if (front) void unloadTabs(state.tabs.filter(t => t.id !== front.id && !t.unloaded).map(t => t.id));
+  const shown = shownTabs(state);
+  if (shown.length) void unloadTabs(state.tabs.filter(t => !shown.includes(t.id) && !t.unloaded).map(t => t.id));
 }
 
 /** A sidebar tab's right-click menu: the same rows in the menu layer and in Relay's own fallback. */
 export type TabMenuRow = { id: number; name: string; label: string; enabled: boolean; separator?: boolean };
 export function tabMenuRows(id: number): TabMenuRow[] {
   const t = state.tabs.find(x => x.id === id);
+  const split = splitOf(state.splits, id);
   return [
     { id: 1, name: "reload", label: "Reload", enabled: !!t },
-    { id: 2, name: "unload", label: "Unload", enabled: !!t && id !== state.activeId && !t.loading && !t.unloaded },
+    { id: 2, name: "unload", label: "Unload", enabled: !!t && id !== state.activeId && !onScreen(state, id) && !t.loading && !t.unloaded },
     { id: 3, name: "duplicate", label: "Duplicate", enabled: !!t && validSessionUrl(t.url) },
+    split ? { id: 5, name: "unsplitTabs", label: "Split Tabs", enabled: true }
+      : { id: 6, name: "splitTabs", label: "Open in Split View", enabled: !!t && !!pageInFront(state) },
     { id: 0, name: "", label: "", enabled: true, separator: true },
     { id: 4, name: "closeTab", label: "Close Tab", enabled: !!t },
+    { id: 7, name: "reopenTab", label: "Reopen Closed Tab", enabled: hasClosed() },
   ];
 }
 
@@ -334,6 +533,10 @@ export function runTabMenu(id: number, row: number) {
     case 2: return void unloadTabs([id]);
     case 3: return duplicateTab(id);
     case 4: return closeTab(id);
+    case 7: return reopenTab();
+    case 5: return unsplitTab(id);
+    // (The tab on screen goes left and its new neighbour right, as with any other tab.)
+    case 6: showBrowser(); return splitTab(id, shownTabs(state)[0] === id ? "left" : "right");
   }
 }
 
@@ -355,10 +558,9 @@ export function duplicateTab(id: number) {
     const at = state.tabs.findIndex(t => t.id === id);
     if (at < 0) return;
     const copy = await api.browser.open(source.url);
-    const current = state.tabs.findIndex(t => t.id === id);
-    if (current < 0) { await api.browser.close(copy); return; }
+    if (!state.tabs.some(t => t.id === id)) { await api.browser.close(copy); return; }
     const tabs = [...state.tabs];
-    tabs.splice(current + 1, 0, { ...blank(copy, source.url), title: source.title, favicon: source.favicon,
+    tabs.splice(afterTab(tabs, state.splits, id), 0, { ...blank(copy, source.url), title: source.title, favicon: source.favicon,
       faviconVariants: source.faviconVariants, unloaded: true, loading: false });
     const front = request === selection;
     set({ tabs, ...(front && { activeId: copy, drafting: false, switching: true, showSeq: state.showSeq + 1 }) });
@@ -384,8 +586,11 @@ function onKey(action: BrowserKey) {
     case "addTask":
     case "history":
     case "downloads": return replay(bindingOf(action));
-    case "bookmark": return void import("./bookmark").then((m) => m.bookmarkPage());
     case "unloadOtherTabs": return unloadOtherTabs();
+    case "splitTabs": return splitWithNeighbour();
+    case "unsplitTabs": return unsplitInFront();
+    case "copyLink": return copyLinkInFront();
+    case "reopenTab": return reopenTab();
     case "reload": return command("reload");
   }
 }
@@ -450,15 +655,16 @@ function start() {
   if (started || typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
   started = true;
   const registrations = [listen<[number, number, string, string]>("browser-prompt", ({ payload: [request, tab, origin, description] }) => {
-    if (pageInFront(state)?.id !== tab) return void api.browser.decide(request, false).catch(fail);
+    if (!onScreen(state, tab)) return void api.browser.decide(request, false).catch(fail);
     set({ prompt: { request, tab, origin, description } });
   }),
   listen<number>("browser-prompt-closed", ({payload}) => {
     if (state.prompt?.request === payload) set({ prompt: undefined });
   }),
   listen<[number, string]>("browser-certificate-error", ({payload: [tab, origin]}) => {
-    if (pageInFront(state)?.id === tab) toast.error("Blocked an invalid certificate from " + origin);
+    if (onScreen(state, tab)) toast.error("Blocked an invalid certificate from " + origin);
   }),
+  listen<number>("browser-focused", ({ payload }) => focusPane(payload)),
   api.browser.onTab((info) => {
     const was = state.tabs.find((t) => t.id === info.id);
     if (!was) return;
@@ -485,9 +691,8 @@ function start() {
   }),
   api.browser.onOpened(({ id, opener }) => {
     // Right after the tab that opened it, in front.
-    const at = state.tabs.findIndex((t) => t.id === opener);
     const tabs = [...state.tabs];
-    tabs.splice(at < 0 ? tabs.length : at + 1, 0, blank(id));
+    tabs.splice(afterTab(tabs, state.splits, opener), 0, blank(id));
     set({ tabs });
     activate(id, true);
   }),
@@ -495,7 +700,7 @@ function start() {
     set({ tabs: state.tabs.map(t => t.id === id ? { ...blank(id, url), failed: true, loading: false } : t),
       ...(state.activeId === id && { switching: false }) });
   }),
-  api.browser.onClosed((id) => closeTab(id)),
+  api.browser.onClosed((id) => closeTab(id, false)),
   api.browser.onKey(onKey),
   // A row chosen in a sidebar tab's menu, drawn in the menu layer (openTabMenu).
   listen<[number, number]>("browser-tab-menu", ({ payload: [id, row] }) => runTabMenu(id, row)),
@@ -524,7 +729,11 @@ function start() {
     const chosen = rows.find(row => row.source === saved.activeIndex) ?? rows[0];
     const unchanged = selection === restoreRequest;
     if (unchanged) pendingRestore = { id: chosen.tab.id, request: restoreRequest };
-    set({ tabs: rows.map(row => row.tab), activeId: chosen.tab.id, ...(unchanged && { drafting: false }) });
+    const splits = (saved.splits ?? []).flatMap((first): Split[] => {
+      const [a, b] = [first, first + 1].map(source => rows.find(row => row.source === source)?.tab.id);
+      return a !== undefined && b !== undefined ? [{ tabs: [a, b], stacked: !!saved.stacked?.includes(first) }] : [];
+    });
+    set({ tabs: rows.map(row => row.tab), splits, activeId: chosen.tab.id, ...(unchanged && { drafting: false }) });
     hydrated = true;
     saveSession();
   });
@@ -551,4 +760,7 @@ export const useBrowserSelect = <T,>(select: (s: BrowserState) => T): T =>
 
 /** The tab in front on the Browser page (`browsing`), or undefined. */
 export const usePageInFront = (browsing = true) => useBrowserSelect((s) => (browsing ? pageInFront(s) : undefined));
+/** The two tabs side by side on the Browser page, or undefined. */
+export const useSplitInFront = (browsing = true) => useBrowserSelect((s) => (browsing ? splitInFront(s) : undefined));
+export const useTab = (id: number | undefined) => useBrowserSelect((s) => (id === undefined ? undefined : s.tabs.find((t) => t.id === id)));
 export const browserState = () => state;

@@ -1,6 +1,6 @@
 // What the tabs are playing, for the media card at the foot of the sidebar (media-card.tsx). A tab joins
 // when its page has made sound for a moment and stays, paused or not, until its card or the tab is closed
-// or its page has nothing to play any more. Pages don't tell when their player changes, so the card reads
+// or its page has nothing to play any more; only one that's playing gets a card (useMediaElsewhere). Pages don't tell when their player changes, so the card reads
 // again when there's a sign of it (sound starting or stopping, a new title) and now and then as it plays,
 // and counts the seconds itself in between.
 
@@ -12,6 +12,8 @@ export interface TabMedia extends BrowserMedia {
   tab: number;
   /** When `position` was so (performance.now). */
   at: number;
+  /** Paused with its card's own button: the card stays, to play it again. */
+  held?: boolean;
 }
 
 /** Sound shorter than this (a notification's ping) gets no card, as in Zen. */
@@ -54,7 +56,7 @@ export async function refreshMedia(tab: number, join = false) {
   // Asleep (nothing plays then) or too busy to answer: what's known stays.
   if (info === undefined) return void (was && !was.paused && !audible.has(tab) && patch(tab, { position: positionNow(was), paused: true }));
   if (info === null) return dropMedia(tab);
-  const next = { ...info, tab, at: performance.now() };
+  const next: TabMedia = { ...info, tab, at: performance.now(), held: info.paused && was?.held };
   if (was) set(playing.map((m) => (m === was ? next : m)));
   else if (join) set([next, ...playing]);
 }
@@ -89,7 +91,7 @@ async function act(tab: number, action: MediaAction, at?: number): Promise<boole
 }
 
 export function toggleMedia(m: TabMedia) {
-  patch(m.tab, { position: positionNow(m), at: performance.now(), paused: !m.paused });
+  patch(m.tab, { position: positionNow(m), at: performance.now(), paused: !m.paused, held: !m.paused });
   void act(m.tab, m.paused ? "play" : "pause");
 }
 
@@ -127,6 +129,9 @@ function subscribe(l: () => void) {
   return () => void listeners.delete(l);
 }
 
-/** The newest media in a tab that isn't `front`, the one you're looking at. */
-export const useMediaElsewhere = (front: number | null): TabMedia | undefined =>
-  useSyncExternalStore(subscribe, () => playing.find((m) => m.tab !== front));
+/**
+ * The newest media playing in a tab that isn't `front`, or `beside` it: the ones you're looking at. The tab whose
+ * card is `up` counts paused too: whether it goes then is the card's to say.
+ */
+export const useMediaElsewhere = (front: number | null, beside?: number, up: number | null = null): TabMedia | undefined =>
+  useSyncExternalStore(subscribe, () => playing.find((m) => m.tab !== front && m.tab !== beside && (!m.paused || m.tab === up)));

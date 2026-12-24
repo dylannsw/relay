@@ -2,7 +2,8 @@ import { localPng } from "./favicon";
 
 export const SESSION_KEY = "relay.browser.session.v1";
 export type SessionRow = { url: string; title: string; favicon?: string };
-export type Session = { version: 1; tabs: SessionRow[]; activeIndex: number };
+/** `splits`: the first tab of each split; the one after it is its second. `stacked`: those of them shown one above the other. */
+export type Session = { version: 1; tabs: SessionRow[]; activeIndex: number; splits?: number[]; stacked?: number[] };
 // Saved favicons are the backend's small local PNGs. Tabs on one site share an entry, and the table
 // stops growing well inside localStorage's quota; a tab past it shows the globe until it loads.
 const ICON_BUDGET = 1_000_000;
@@ -15,7 +16,7 @@ export function validSessionUrl(value: unknown): value is string {
   } catch { return false; }
 }
 
-export function encodeSession(tabs: { url: string; title: string; favicon?: string | null }[], activeIndex: number): string | null {
+export function encodeSession(tabs: { url: string; title: string; favicon?: string | null }[], activeIndex: number, splits: number[] = [], stacked: number[] = []): string | null {
   const valid = tabs.flatMap((tab, index) => validSessionUrl(tab.url) ? [{ tab, index }] : []);
   if (!valid.length) return null;
   const selected = valid.findIndex(row => row.index === activeIndex);
@@ -36,7 +37,20 @@ export function encodeSession(tabs: { url: string; title: string; favicon?: stri
     }
     return row;
   });
-  return JSON.stringify({ version: 1, tabs: rows, ...(icons.length && { icons }), activeIndex: selected < 0 ? 0 : selected });
+  return JSON.stringify({ version: 1, tabs: rows, ...(icons.length && { icons }), activeIndex: selected < 0 ? 0 : selected, ...keptSplits(splits, stacked, valid) });
+}
+
+/** Each split whose two tabs are both kept, by where its first one now is. */
+function keptSplits(splits: unknown[], stacked: unknown[], valid: { index: number }[]): Pick<Session, "splits" | "stacked"> {
+  const kept: number[] = [];
+  const upright: number[] = [];
+  for (const first of splits) {
+    const at = valid.findIndex((v) => v.index === first);
+    if (at < 0 || valid[at + 1]?.index !== (first as number) + 1 || kept.includes(at) || kept.includes(at - 1) || kept.includes(at + 1)) continue;
+    kept.push(at);
+    if (stacked.includes(first)) upright.push(at);
+  }
+  return { ...(kept.length && { splits: kept }), ...(upright.length && { stacked: upright }) };
 }
 
 export function decodeSession(raw: string | null): Session | null {
@@ -55,7 +69,8 @@ export function decodeSession(raw: string | null): Session | null {
     const valid = rows.flatMap((row: SessionRow, index: number) => validSessionUrl(row.url) ? [{ row, index }] : []);
     if (!valid.length) return null;
     const selected = valid.findIndex((v: { index: number }) => v.index === activeIndex);
-    return { version: 1, tabs: valid.map((v: { row: SessionRow }) => v.row), activeIndex: selected < 0 ? 0 : selected };
+    const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+    return { version: 1, tabs: valid.map((v: { row: SessionRow }) => v.row), activeIndex: selected < 0 ? 0 : selected, ...keptSplits(list(value.splits), list(value.stacked), valid) };
   } catch { return null; }
 }
 

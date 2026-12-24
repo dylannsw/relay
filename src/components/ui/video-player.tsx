@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { IconMaximize, IconMinimize, IconPlayerPause, IconVolume, IconVolume2, IconVolume3 } from "@tabler/icons-react";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { FillBar } from "@/components/ui/fill-bar";
 import { clock } from "@/format";
@@ -134,15 +135,15 @@ export function VideoPlayer({ src, poster, label, muted, onMuted, onDimensions, 
         className={cn("menu-glass absolute inset-x-4 bottom-4 flex items-center gap-1.5 rounded-2xl p-1.5 @max-[29rem]/video:inset-x-2 @max-[29rem]/video:bottom-2 @max-[29rem]/video:flex-wrap motion-safe:transition-[opacity,translate] motion-safe:duration-200",
           hidden && "pointer-events-none translate-y-1.5 opacity-0 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-y-0 has-[:focus-visible]:opacity-100")}>
         <Button variant="ghost" size="icon-sm" onClick={toggle} aria-label={playing ? "Pause" : "Play"} className="@max-2xs/video:size-8">
-          {playing ? <IconPlayerPause /> : <PlayIcon className="size-5" />}
+          <IconSwap>{playing ? <IconPlayerPause /> : <PlayIcon className="size-5" />}</IconSwap>
         </Button>
         <span className="min-w-20 shrink-0 text-center text-xs text-muted-foreground tabular-nums @max-2xs/video:min-w-0">{clock(time)} / {clock(length)}</span>
         <FillBar seek label="Seek" value={length ? time / length : 0} onChange={(fraction) => seekTo(fraction * length)}
           max={Math.round(length)} now={Math.round(time)} valueText={`${clock(time)} of ${clock(length)}`} className="min-w-16 flex-1 @max-[29rem]/video:order-last @max-[29rem]/video:basis-full" />
-        <Button variant="ghost" size="icon-sm" onClick={toggleMute} aria-label={level === 0 ? "Unmute" : "Mute"} className="@max-2xs/video:size-8"><SpeakerIcon /></Button>
+        <Button variant="ghost" size="icon-sm" onClick={toggleMute} aria-label={level === 0 ? "Unmute" : "Mute"} className="@max-2xs/video:size-8"><IconSwap><SpeakerIcon /></IconSwap></Button>
         <FillBar nudge floor label="Volume" value={level} onChange={setLevel} className="w-32 @max-[29rem]/video:min-w-5 @max-[29rem]/video:flex-1" />
         <Button variant="ghost" size="icon-sm" onClick={toggleFullscreen} aria-label={fullscreen ? "Exit full screen" : "Full screen"} className="@max-2xs/video:size-8">
-          {fullscreen ? <IconMinimize /> : <IconMaximize />}
+          <IconSwap>{fullscreen ? <IconMinimize /> : <IconMaximize />}</IconSwap>
         </Button>
       </div>
     </div>

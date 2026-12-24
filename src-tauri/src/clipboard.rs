@@ -1,5 +1,6 @@
 //! Pasting files into the chat bar: the web clipboard has no file paths, so the real ones are read
 //! here, and pasted pictures (screenshots, copied images) are written to a temp file to send from.
+//! Copying text goes through here too where the web clipboard refuses: while a browser tab has the keyboard.
 
 use crate::error::{msg, Result};
 use std::path::PathBuf;
@@ -15,22 +16,13 @@ pub fn clipboard_file_paths() -> Vec<String> {
 #[cfg(windows)]
 fn files_on_clipboard() -> Vec<String> {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData};
     use windows_sys::Win32::UI::Shell::DragQueryFileW;
 
     /// CF_HDROP: a list of files, as Explorer puts them on the clipboard.
     const CF_HDROP: u32 = 15;
 
-    // Another program can hold the clipboard for a moment after a copy.
-    let mut opened = false;
-    for _ in 0..5 {
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
-            opened = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    if !opened {
+    if !open(std::ptr::null_mut()) {
         return Vec::new();
     }
     let mut paths = Vec::new();
@@ -57,6 +49,66 @@ fn files_on_clipboard() -> Vec<String> {
 #[cfg(not(windows))]
 fn files_on_clipboard() -> Vec<String> {
     Vec::new()
+}
+
+/// Opens the clipboard for `owner`; if so, it's for the caller to close.
+#[cfg(windows)]
+fn open(owner: windows_sys::Win32::Foundation::HWND) -> bool {
+    // Another program can hold the clipboard for a moment after a copy.
+    for _ in 0..5 {
+        if unsafe { windows_sys::Win32::System::DataExchange::OpenClipboard(owner) } != 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Puts text on the clipboard, whichever window has the keyboard.
+#[tauri::command]
+pub fn clipboard_write_text(window: tauri::WebviewWindow, text: String) -> Result<()> {
+    write_text(&window, &text)
+}
+
+#[cfg(windows)]
+fn write_text(window: &tauri::WebviewWindow, text: &str) -> Result<()> {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    const CF_UNICODETEXT: u32 = 13;
+
+    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // Emptying the clipboard makes its opener the owner, and nothing can be put on it without one.
+    let owner = window.hwnd().map_err(|e| msg(e.to_string()))?.0;
+    let failed = || msg("Couldn't copy to the clipboard.");
+    // SAFETY: the memory is as long as what's copied into it, and is freed unless the clipboard took it.
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
+        if memory.is_null() {
+            return Err(failed());
+        }
+        let to = GlobalLock(memory).cast::<u16>();
+        let mut taken = false;
+        if !to.is_null() {
+            to.copy_from_nonoverlapping(units.as_ptr(), units.len());
+            GlobalUnlock(memory);
+            if open(owner) {
+                taken = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+                CloseClipboard();
+            }
+        }
+        if !taken {
+            GlobalFree(memory);
+            return Err(failed());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_text(_: &tauri::WebviewWindow, _: &str) -> Result<()> {
+    Err(msg("Copying isn't available here."))
 }
 
 /// Saves a pasted picture's bytes (the request body) as a file named by the `x-name` header, and

@@ -3,6 +3,7 @@ import { IconArrowRight, IconChevronDown, IconChevronRight, IconArrowAutofitHeig
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
 import type { AgentHunk } from "@/agent/types";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/page-header";
 import { Spinner } from "@/components/ui/spinner";
@@ -102,7 +103,7 @@ export function FileSection({
           aria-expanded={folder ? undefined : open}
           className="sticky top-0 z-10 flex h-10 w-full items-center gap-2 border-b bg-background px-3 text-left text-sm outline-none enabled:hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
         >
-          <Chevron className={cn("size-4 shrink-0 text-muted-foreground", folder && "invisible")} />
+          <IconSwap><Chevron className={cn("size-4 shrink-0 text-muted-foreground", folder && "invisible")} /></IconSwap>
           {folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={path} />}
           {/* The folder gives way first, then the name. */}
           <span className={cn("min-w-0 truncate", isNew && "text-success")}>{baseName(path)}</span>

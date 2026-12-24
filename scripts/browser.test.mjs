@@ -26,6 +26,31 @@ test("a shortcut's binding replays as the key press it came from", async () => {
   }
 });
 
+test("a key shared by two pages' shortcuts goes to the page showing", async () => {
+  const hooks = registerHooks({ resolve: (specifier, context, nextResolve) => specifier === "@/api"
+    ? { url: "data:text/javascript,export const api = {};", shortCircuit: true } : nextResolve(specifier, context) });
+  const oldWindow = globalThis.window;
+  globalThis.window = {};
+  try {
+    const { bindingProblem, keyToEvent, loadShortcuts, matchShortcut } = await import("../src/shortcuts.ts");
+    const press = (page) => matchShortcut(keyToEvent("ctrl+shift+c"), "list", page);
+    assert.deepEqual([press("browser"), press("tasks"), press("home"), press()], ["copyLink", "copyTasks", null, null]);
+    for (const page of ["browser", "tasks", "home"]) assert.equal(matchShortcut(keyToEvent("ctrl+shift+t"), "list", page), "reopenTab");
+    assert.equal(bindingProblem("reopenTab", "ctrl+shift+t"), null);
+    assert.equal(bindingProblem("copyLink", "ctrl+shift+c"), null);
+    assert.equal(bindingProblem("copyTasks", "ctrl+shift+c"), null);
+    assert.match(bindingProblem("copyLink", "ctrl+shift+x"), /Unload other tabs/);
+    assert.match(bindingProblem("archive", "ctrl+shift+c"), /Copy page link/);
+    // Someone's own binding still wins over a default, wherever it works.
+    loadShortcuts({ compose: "ctrl+shift+c" });
+    assert.equal(press("browser"), "compose");
+    loadShortcuts({});
+  } finally {
+    globalThis.window = oldWindow;
+    hooks.deregister();
+  }
+});
+
 test("sessions preserve duplicates, selection, queries and fragments", () => {
   const tabs = [
     { url: "https://example.org/a?q=1#x", title: "A" },
@@ -184,7 +209,7 @@ test("restore, tab menu rows and final close go through the real store", async (
   } });
   try {
     const store = await import(storeUrl + "?restore");
-    const { browserState, layoutPage, activateRestored, tabMenuRows, runTabMenu, closeTab, moveTab, openTab } = store;
+    const { browserState, layoutPage, activateRestored, tabMenuRows, runTabMenu, closeTab, moveTab, openTab, reopenTab } = store;
     // A link opened while Relay starts: the restore is queued first, and the newer choice wins.
     await openTab("https://c.example/");
     await layoutPage(null);
@@ -234,13 +259,229 @@ test("restore, tab menu rows and final close go through the real store", async (
     assert.equal(browserState().tabs, settled); // nowhere new to go: nothing redrawn
 
     // Closing every tab forgets the session.
+    const open = () => browserState().tabs.map(t => t.url);
+    const before = open();
+    closeTab(browserState().tabs[1].id, false); // its page closed itself: not one to reopen
+    const kept = open();
     for (const t of [...browserState().tabs]) closeTab(t.id);
     await layoutPage(null);
     assert.equal(storage.has("relay.browser.session.v1"), false);
+    assert.equal(before.length, kept.length + 1);
+
+    // They reopen last closed first, each in front and with its title; two at once bring back two.
+    reopenTab(); await layoutPage(null);
+    assert.deepEqual(open(), [kept.at(-1)]);
+    assert.deepEqual([browserState().drafting, browserState().activeId, calls.at(-1)], [false, browserState().tabs[0].id, ["activate", browserState().tabs[0].id, true]]);
+    assert.equal(browserState().tabs[0].title, "A");
+    reopenTab(); reopenTab(); await layoutPage(null);
+    assert.equal(open().length, 3);
+    assert.equal(browserState().activeId, browserState().tabs[0].id);
+    reopenTab(); await layoutPage(null);
+    assert.deepEqual(open(), kept);
+    toasts.length = 0;
+    assert.equal(tabMenuRows(browserState().activeId).find(r => r.name === "reopenTab").enabled, false);
+    reopenTab(); await layoutPage(null);
+    assert.deepEqual([open(), toasts], [kept, ["No closed tabs to reopen"]]);
+
+    // Back where it was in the list.
+    closeTab(browserState().tabs[2].id); reopenTab(); await layoutPage(null);
+    assert.deepEqual(open(), kept);
+
+    // The last 25 are kept, and those closed since a time can be forgotten.
+    const { keepClosed, takeClosed, forgetClosed, CLOSED_LIMIT } = await import("../src/browser/closed-tabs.ts");
+    for (let i = 0; i < 30; i++) keepClosed({ url: `https://${i}.example/`, title: "" }, 0, i);
+    keepClosed({ url: "about:blank", title: "" }, 0);
+    forgetClosed(28);
+    const left = [];
+    for (let t; (t = takeClosed());) left.push(t.at);
+    assert.deepEqual([CLOSED_LIMIT, left.length, left[0], left.at(-1)], [25, 23, 27, 5]);
   } finally {
     hooks.deregister();
     delete globalThis.__relayTestRestoreApi;
     delete globalThis.__relayTestToasts;
+    delete globalThis.window;
+    if (oldStorage) Object.defineProperty(globalThis, "localStorage", oldStorage);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("sessions keep the splits whose two tabs are both kept", () => {
+  const tab = (n) => ({ url: `https://${n}.example/`, title: n });
+  const tabs = [{ url: "about:blank", title: "" }, tab("a"), tab("b"), tab("c"), tab("d")];
+  assert.deepEqual(decodeSession(encodeSession(tabs, 1, [1, 3])).splits, [0, 2]);
+  assert.equal(decodeSession(encodeSession(tabs, 1, [0])).splits, undefined); // its left tab isn't saved
+  const stored = (splits) => decodeSession(JSON.stringify({ version: 1, activeIndex: 0, tabs: tabs.slice(1), splits })).splits;
+  assert.deepEqual(stored([0, 1, 0, 3, -1, "x", null]), [0]); // overlapping, doubled, with no right tab, or nonsense
+  assert.equal(stored("0"), undefined);
+  // Which are one above the other is kept with them, and only for a split that is.
+  const both = decodeSession(encodeSession(tabs, 1, [1, 3], [3]));
+  assert.deepEqual([both.splits, both.stacked], [[0, 2], [2]]);
+  assert.equal(decodeSession(encodeSession(tabs, 1, [1], [3])).stacked, undefined);
+  assert.equal(decodeSession(encodeSession(tabs, 1, [1])).stacked, undefined);
+});
+
+test("split tabs stay a pair of neighbours through choosing, moving, opening and closing", async () => {
+  const calls = [];
+  let nextId = 0;
+  const noop = async () => () => {};
+  const events = {};
+  globalThis.__relayTestSplitApi = { browser: {
+    open: async () => ++nextId,
+    activate: async (id, _focus, alone) => { calls.push(["activate", id, alone]); },
+    wake: async id => { calls.push(["wake", id]); },
+    unload: async ids => { calls.push(["unload", ids]); return ids; },
+    close: async () => {}, command: async (id, action) => { calls.push(["command", id, action]); },
+    layout: async () => {}, setSleep: async () => {},
+    onTab: noop, onZoom: noop, onUnloaded: noop, onOpened: noop, onClosed: noop, onKey: noop,
+  }, getConfig: async () => ({}) };
+  globalThis.__relayTestSplitEvents = events;
+  const storage = new Map([["relay.browser.session.v1", JSON.stringify({ version: 1, activeIndex: 1, splits: [1],
+    tabs: ["a", "b", "c", "d"].map(n => ({ url: `https://${n}.example/`, title: n })) })]]);
+  const oldStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k),
+  } });
+  globalThis.window = { __TAURI_INTERNALS__: {}, devicePixelRatio: 1 };
+  const stub = (code) => ({ url: "data:text/javascript," + encodeURIComponent(code), shortCircuit: true });
+  const stubs = {
+    "@/api": stub("export const api = globalThis.__relayTestSplitApi; export const errorText = String;"),
+    "@tauri-apps/api/event": stub("export const listen = async (name, fn) => { globalThis.__relayTestSplitEvents[name] = fn; return () => {}; };"),
+    sonner: stub("export const toast = Object.assign(() => {}, { error: () => {} });"),
+  };
+  const storeUrl = new URL("../src/browser/store.ts", import.meta.url).href;
+  const hooks = registerHooks({ resolve: (specifier, context, nextResolve) =>
+    (context.parentURL?.startsWith(storeUrl) || context.parentURL?.endsWith("/src/shortcuts.ts")) && stubs[specifier] || nextResolve(specifier, context) });
+  try {
+    Object.assign(globalThis.window, { setTimeout, clearTimeout });
+    const store = await import(storeUrl + "?split");
+    const { browserState, layoutPage, activate, splitTab, unsplitTab, focusPane, moveTab, closeTab, openTab, go, newTab, barClosed, command, dragPane, endPaneDrag, wakePane, shownTabs, tabMenuRows, runTabMenu, unloadOtherTabs, splitWithNeighbour, unsplitInFront } = store;
+    const settle = () => layoutPage(null);
+    const letter = (id) => /^https:..(\w)/.exec(browserState().tabs.find(t => t.id === id).url)[1];
+    const names = () => browserState().tabs.map(t => letter(t.id)).join("");
+    const pairs = () => browserState().splits.map(s => s.tabs.map(letter).join(s.stacked ? "/" : ""));
+    const front = () => letter(browserState().activeId);
+    const id = (name) => browserState().tabs[names().indexOf(name)].id;
+    const row = (tab, name) => tabMenuRows(tab).find(r => r.name === name);
+
+    // The pair comes back from the last session, unloaded; only a page on screen is woken.
+    await openTab("https://x.example/"); await settle();
+    const [a, b, c, d] = [..."abcd"].map(id);
+    assert.deepEqual([names(), pairs()], ["abcdx", ["bc"]]);
+    wakePane(c); await settle();
+    assert.equal(calls.some(([k]) => k === "wake"), false);
+    closeTab(id("x"));
+
+    // Choosing either brings both; the other is loaded, and neither can be unloaded.
+    activate(b); await settle();
+    assert.deepEqual(shownTabs(browserState()), [b, c]);
+    assert.deepEqual(calls.filter(([k]) => k === "activate").at(-1), ["activate", b, false]);
+    wakePane(c); await settle();
+    assert.deepEqual(calls.filter(([k]) => k === "wake"), [["wake", c]]);
+    browserState().tabs.forEach(t => { t.loading = false; });
+    assert.equal(row(c, "unload").enabled, false);
+    unloadOtherTabs(); await settle();
+    assert.equal(calls.filter(([k]) => k === "unload").flatMap(([, ids]) => ids).some(t => t === b || t === c), false);
+
+    // A click in the other page brings it to the front, with nothing switching on screen. Pages off screen can't.
+    events["browser-focused"]({ payload: c });
+    assert.deepEqual([front(), browserState().switching], ["c", false]);
+    focusPane(d);
+    assert.equal(front(), "c");
+    command("reload", b); command("reload", d); await settle();
+    assert.deepEqual(calls.filter(([k]) => k === "command"), [["command", b, "reload"]]);
+
+    // Dropped on a side, a tab takes that page's place; the pair's own tabs change places.
+    splitTab(d, "right");
+    assert.deepEqual([names(), pairs(), front()], ["abdc", ["bd"], "d"]);
+    splitTab(d, "left");
+    assert.deepEqual([names(), pairs()], ["adbc", ["db"]]);
+
+    // Dragged by its grip: it goes where it was to, above or below the other too, or the two change over; let go elsewhere, it stays.
+    dragPane(d, "bottom"); endPaneDrag(false);
+    assert.deepEqual([names(), pairs(), browserState().paneDrag], ["adbc", ["db"], { tab: d, to: null, phase: "back" }]);
+    dragPane(d, "bottom"); endPaneDrag(true); await settle();
+    assert.deepEqual([names(), pairs(), browserState().paneDrag.phase], ["abdc", ["b/d"], "landed"]);
+    const saved = JSON.parse(storage.get("relay.browser.session.v1"));
+    assert.deepEqual([saved.splits, saved.stacked], [[1], [1]]);
+    moveTab(d, b);
+    assert.deepEqual([names(), pairs()], ["adbc", ["d/b"]]);
+    dragPane(d, "swap"); endPaneDrag(true); await settle();
+    assert.deepEqual([names(), pairs()], ["abdc", ["b/d"]]);
+    dragPane(d, null); endPaneDrag(true);
+    assert.deepEqual([pairs(), browserState().paneDrag.phase], [["b/d"], "back"]);
+    dragPane(d, "left"); endPaneDrag(true); await settle();
+    assert.deepEqual([names(), pairs()], ["adbc", ["db"]]);
+
+    // In the sidebar: nothing lands inside a pair, passing the one beside changes sides, and leaving ends it.
+    moveTab(c, b);
+    assert.deepEqual([names(), pairs()], ["adbc", ["db"]]);
+    moveTab(a, b);
+    assert.deepEqual([names(), pairs()], ["dbac", ["db"]]);
+    moveTab(b, d);
+    assert.deepEqual([names(), pairs()], ["bdac", ["bd"]]);
+    moveTab(b, null);
+    assert.deepEqual([names(), pairs()], ["dacb", []]);
+
+    // From the menu: joined, then on their own again.
+    activate(a); await settle();
+    assert.equal(row(c, "unsplitTabs"), undefined);
+    runTabMenu(c, row(c, "splitTabs").id);
+    assert.deepEqual([names(), pairs(), front()], ["dacb", ["ac"], "c"]);
+    runTabMenu(c, row(c, "unsplitTabs").id);
+    assert.deepEqual([names(), pairs(), shownTabs(browserState())], ["dacb", [], [c]]);
+
+    // From the keyboard: with the tab below, or the one above for the last, and the tab in front stays there.
+    activate(a); await settle();
+    splitWithNeighbour(); await settle();
+    assert.deepEqual([names(), pairs(), front()], ["dacb", ["ac"], "a"]);
+    splitWithNeighbour();
+    assert.deepEqual(pairs(), ["ac"], "already split");
+    // (A tab that's in another split is passed over.)
+    activate(d); await settle();
+    splitWithNeighbour(); await settle();
+    assert.deepEqual([names(), pairs(), front()], ["dbac", ["ac", "db"], "d"]);
+    unsplitInFront();
+    assert.deepEqual([names(), pairs(), shownTabs(browserState())], ["dbac", ["ac"], [d]]);
+    unsplitInFront();
+    assert.deepEqual(pairs(), ["ac"], "only the two on screen");
+    activate(a); await settle(); unsplitInFront();
+    activate(c); await settle();
+    splitWithNeighbour(); await settle();
+    assert.deepEqual([names(), pairs(), front()], ["dbac", ["ac"], "c"]);
+    unsplitInFront(); moveTab(b, null);
+    assert.deepEqual([names(), pairs()], ["dacb", []]);
+
+    // A duplicate goes after the pair, not between the two.
+    splitTab(a, "left"); await settle();
+    runTabMenu(a, row(a, "duplicate").id); await settle();
+    assert.deepEqual([names(), pairs()], ["dacab", ["ac"]]);
+    closeTab(browserState().tabs[3].id);
+
+    // Closing one of the two leaves the other in front, on its own.
+    activate(a); await settle();
+    closeTab(a); await settle();
+    assert.deepEqual([names(), pairs(), front()], ["dcb", [], "c"]);
+
+    // The only page on screen, dropped on a side, gets a new tab beside it once the bar has its address.
+    splitTab(c, "left");
+    assert.deepEqual(pairs(), []);
+    go("https://e.example/"); barClosed(true); await settle();
+    assert.deepEqual([names(), pairs(), front()], ["dceb", ["ce"], "e"]);
+    unsplitTab(c);
+    // Closing the bar without one forgets it.
+    splitTab(id("e"), "left"); barClosed(false); newTab();
+    go("https://f.example/"); barClosed(true); await settle();
+    assert.deepEqual([names(), pairs()], ["dcebf", []]);
+
+    // The saved session has the pair, and a tab opened from it shows on its own.
+    splitTab(d, "left"); await settle();
+    assert.deepEqual([names(), pairs(), JSON.parse(storage.get("relay.browser.session.v1")).splits], ["cebdf", ["df"], [3]]);
+    await openTab("https://g.example/");
+    assert.deepEqual([names(), pairs(), shownTabs(browserState()).length], ["cebdfg", ["df"], 1]);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relayTestSplitApi;
+    delete globalThis.__relayTestSplitEvents;
     delete globalThis.window;
     if (oldStorage) Object.defineProperty(globalThis, "localStorage", oldStorage);
     else delete globalThis.localStorage;
@@ -272,13 +513,14 @@ async function withMedia(run) {
   }
 }
 
-test("the media card follows the newest sound in a tab that isn't in front", async (t) => {
+test("the media card follows the newest media playing in a tab that isn't in front", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await withMedia(async (media, art, { calls, pages, ...test }) => {
     const song = (title) => ({ title, artist: "", artwork: null, position: 10, duration: 100, rate: 1, paused: false, muted: false, pip: false, next: false, previous: false });
     const answers = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
     const later = async (ms) => { t.mock.timers.tick(ms); await answers(); };
-    const shown = (front = null) => media.useMediaElsewhere(front)?.title;
+    const shown = (front = null, up = null) => media.useMediaElsewhere(front, undefined, up)?.title;
+    const card = (up) => media.useMediaElsewhere(null, undefined, up);
     assert.equal(shown(), undefined);
     const { audio, unloaded, removed } = globalThis.__relayTestMedia;
 
@@ -291,35 +533,45 @@ test("the media card follows the newest sound in a tab that isn't in front", asy
     assert.equal(shown(1), undefined); // the tab you're looking at
     assert.equal(shown(2), "One");
 
-    // The newest comes first, and what's paused comes first again once it plays.
+    // The newest comes first. What's paused has no card, unless it's up already, and comes first again once it plays.
     pages.set(2, song("Two"));
     audio(2, true); await later(1000);
     assert.equal(shown(), "Two");
     assert.equal(shown(2), "One");
     pages.set(1, { ...song("One"), paused: true });
     audio(1, false); await answers();
+    assert.equal(shown(2), undefined);
+    assert.equal(shown(2, 1), "One");
+    assert.equal(shown(1, 1), "Two"); // never for the tab you're looking at
+    assert.ok(!media.useMediaElsewhere(2, undefined, 1).held);
     pages.set(1, song("One"));
     audio(1, true); await answers();
     assert.equal(shown(), "One");
 
     // The buttons show at once and tell the page; the next reading has the last word.
-    media.toggleMedia(media.useMediaElsewhere(null));
-    assert.equal(media.useMediaElsewhere(null).paused, true);
-    media.seekMedia(media.useMediaElsewhere(null), 500);
-    assert.equal(media.useMediaElsewhere(null).position, 100);
-    media.muteMedia(media.useMediaElsewhere(null));
+    // Paused from its card, it's held there until it plays.
+    media.toggleMedia(card(1));
+    assert.ok(card(1).paused && card(1).held);
+    pages.set(1, { ...song("One"), paused: true });
+    await media.refreshMedia(1);
+    assert.ok(card(1).paused && card(1).held);
+    pages.set(1, song("One"));
+    media.seekMedia(card(1), 500);
+    assert.equal(card(1).position, 100);
+    media.muteMedia(card(1));
     assert.deepEqual(calls, [[1, "pause", undefined], [1, "seek", 100], [1, "mute", undefined]]);
     await answers(); await later(300);
-    assert.equal(media.useMediaElsewhere(null).position, 10);
+    assert.equal(card(1).position, 10);
+    assert.ok(!card(1).paused && !card(1).held);
 
-    // A page that doesn't answer keeps its card, paused once it's silent; one with nothing left to play loses it.
+    // A page that doesn't answer is paused once it's silent; one with nothing left to play loses it.
     pages.set(1, new Error("asleep"));
     audio(1, false); await answers();
-    assert.equal(shown(), "One");
-    assert.equal(media.useMediaElsewhere(null).paused, true);
+    assert.equal(shown(), "Two");
+    assert.ok(card(1).paused && !card(1).held);
     pages.delete(1);
     await media.refreshMedia(1);
-    assert.equal(shown(), "Two");
+    assert.equal(card(1).title, "Two");
 
     // Closing a card pauses its page, and it comes back with the sound. Closed and unloaded tabs lose theirs.
     calls.length = 0;

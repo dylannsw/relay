@@ -39,6 +39,7 @@ import {
   IconUsers,
   IconVault,
 } from "@tabler/icons-react";
+import { IconSwap } from "@/components/icon-swap";
 import { CalendarIcon, CalendarOffIcon } from "@/components/icons";
 import { loadBypass, setBypassAllowed, useBypassAllowed } from "@/agent/bypass";
 import { cn } from "@/lib/utils";
@@ -113,6 +114,7 @@ import { api, errorText, isTauri } from "@/api";
 import type { HistoryConfig } from "@/types";
 import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
 import { clearSiteColors, TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
+import { forgetClosed } from "@/browser/closed-tabs";
 import { clearBrowserSession } from "@/browser/session";
 import { setTitleOnly, useTitleOnly } from "@/browser/bar";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
@@ -200,13 +202,6 @@ const SECTIONS = [
 export type SettingsSection = (typeof SECTIONS)[number]["id"];
 type Section = SettingsSection;
 
-/**
- * The menus' engraved line, a little stronger: Settings' two dividers sit on a flat pane, not on glass.
- * Each theme lifts the edge that shows there, the light one in dark and the groove in light. In dark the
- * groove is also 1.5px (set on each line), as 1px of it is lost against the near-black pane.
- */
-const STRONGER_GROOVE = "not-dark:[--menu-groove:var(--border-strong)] dark:[--menu-groove-light:var(--input)]";
-
 /** Brings the selected section into view in the list: a link or a notification can open one that's scrolled away. */
 const showInList = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest" });
 
@@ -276,7 +271,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
             ))}
           </TabsList>
           </ScrollArea>
-          <div aria-hidden className={cn("menu-divider-upright shrink-0 self-stretch dark:border-l-[1.5px]!", STRONGER_GROOVE)} />
+          <div aria-hidden className="menu-divider-upright menu-divider-strong shrink-0 self-stretch" />
           {/* Radix wraps the content in a `display: table` box that grows to fit unbroken text
               (a long path) instead of truncating it; a block keeps it to the pane's width. */}
           <ScrollArea className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
@@ -816,7 +811,7 @@ function CalendarTab({ accounts, onAccountsChanged }: { accounts: Account[]; onA
         description={`Relay checks Google calendars every 5 minutes and subscribed ones every 15${lastSync ? `; last synced ${relativeTime(lastSync)}` : ""}.`}
       >
         <Button variant="outline" className="shrink-0" disabled={cal.syncing} onClick={() => void sync()}>
-          {cal.syncing ? <Spinner /> : <IconRefresh />}
+          <IconSwap>{cal.syncing ? <Spinner /> : <IconRefresh />}</IconSwap>
           Sync now
         </Button>
       </SettingRow>
@@ -1340,7 +1335,7 @@ function BrowserPrivacyTab() {
     setClearing(true);
     try {
       await api.browser.clear(permissionsOnly);
-      if (!permissionsOnly) { clearSiteColors(); clearBrowserSession(); await api.history.clear(null); }
+      if (!permissionsOnly) { clearSiteColors(); clearBrowserSession(); forgetClosed(null); await api.history.clear(null); }
       toast.success(permissionsOnly ? "Browser permissions and settings reset" : "Browser data cleared");
     } catch (error) { toast.error(errorText(error)); }
     finally { setClearing(false); }
@@ -1411,7 +1406,9 @@ function HistoryTab() {
   const clear = async () => {
     setClearing(true);
     try {
-      await api.history.clear(CLEAR_RANGES[range]!.since());
+      const since = CLEAR_RANGES[range]!.since();
+      await api.history.clear(since);
+      forgetClosed(since);
       void refresh();
       toast.success("History cleared");
     } catch (e) { toast.error(errorText(e)); }
@@ -1772,7 +1769,7 @@ function UpdatesTab() {
             disabled={busy}
             onClick={() => void checkForUpdates()}
           >
-            {checking ? <Spinner /> : <IconRefresh />}
+            <IconSwap>{checking ? <Spinner /> : <IconRefresh />}</IconSwap>
             Check for updates
           </Button>
         </div>
@@ -1842,7 +1839,7 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
     <div className="mb-6">
       <h2 className="text-lg font-semibold">{children}</h2>
-      <div aria-hidden className={cn("menu-divider -mx-8 mt-4 dark:border-t-[1.5px]!", STRONGER_GROOVE)} />
+      <div aria-hidden className="menu-divider menu-divider-strong -mx-8 mt-4" />
     </div>
   );
 }

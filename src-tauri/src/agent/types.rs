@@ -168,6 +168,9 @@ pub enum ItemBody {
     /// Claude's reply text, as Markdown. `streaming` while it's still arriving.
     #[serde(rename_all = "camelCase")]
     Text { text: String, streaming: bool },
+    /// Claude's thinking, as the summary the Claude app shows. `duration_ms` when it's known.
+    #[serde(rename_all = "camelCase")]
+    Thinking { text: String, streaming: bool, duration_ms: Option<i64> },
     /// A tool call. AskUserQuestion and ExitPlanMode are tool calls too: the UI shows them as a
     /// question or a plan to approve.
     #[serde(rename_all = "camelCase")]
@@ -186,6 +189,9 @@ pub enum ItemBody {
         /// Pictures the tool sent back (a screenshot), as data URLs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         images: Option<Vec<String>>,
+        /// The files a shell command changed, which Claude Code works out itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<FileEdit>>,
     },
     /// The end of a turn.
     #[serde(rename_all = "camelCase")]
@@ -209,6 +215,17 @@ pub enum Outcome {
     Completed,
     Stopped,
     Error,
+}
+
+/// A file a shell command changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEdit {
+    #[serde(flatten)]
+    pub change: super::git::FileChange,
+    /// Its hunks, as a Tool's `patch`. Claude Code leaves them out for some files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<Value>,
 }
 
 /// Claude asking before a tool runs, and what you answered.

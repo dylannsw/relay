@@ -318,7 +318,7 @@ pub fn tool_of(call: &Value) -> ItemBody {
             (name, input, None)
         }
     };
-    ItemBody::Tool { summary: summarize(&name, &input), name, input, output, is_error, approval: None, patch, images: None }
+    ItemBody::Tool { summary: summarize(&name, &input), name, input, output, is_error, approval: None, patch, images: None, files: None }
 }
 
 /// Merges a `tool_call_update` into what's known of the call: only the fields it carries change.

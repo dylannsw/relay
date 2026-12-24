@@ -2,15 +2,18 @@
 // lifts off as a solid card that follows the pointer, and the other rows slide apart to leave a one-row gap where it
 // would land. The gap is the tab's own row, kept out of sight: the list is drawn in the order a drop would give, so
 // every slide is the rows' own Motion layout, and a drop changes nothing but the card gliding down into the gap.
-// Off the sidebar the gap goes home, and letting go there (or Esc) puts the tab back.
+// Off the sidebar the gap goes home, and letting go there (or Esc) puts the tab back; but over the page, near one of
+// its sides, it splits the tab with the page (split-drop.tsx).
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { animate, motion, useMotionValue, useReducedMotion, type MotionValue } from "motion/react";
-import { browserState, moveTab } from "@/browser/store";
+import { clearOfSplits, type Side } from "@/browser/split";
+import { browserState, moveTab, pageInFront, splitTab } from "@/browser/store";
+import { pullCards, sideAt } from "@/components/browser/split-drop";
 
 /** How far the pointer moves before a press is a drag, not a click. */
-const THRESHOLD = 5;
+export const THRESHOLD = 5;
 /** Within this much of the sidebar's top or bottom edge, a held tab scrolls the list, by up to this many pixels a second. */
 const EDGE = 36;
 const SCROLL_SPEED = 700;
@@ -22,8 +25,11 @@ const LIFT = 1.035;
 /** Picking up and putting down: 180ms, easing out as a cubic. */
 const GLIDE = { duration: 0.18, ease: (t: number) => 1 - (1 - t) ** 3 };
 
-/** `before`: the tab the gap is before, or null for last. `fades`: it lands away from the pointer, on a row with no fill. */
-export interface TabDrag { id: number; before: number | null; phase: "held" | "landing"; fades: boolean }
+/**
+ * `before`: the tab the gap is before, or null for last. `fades`: it lands away from the pointer, on a row with no
+ * fill. `over`: it's held over the page, and which side it would split to, if near one.
+ */
+export interface TabDrag { id: number; before: number | null; phase: "held" | "landing"; fades: boolean; over?: { area: DOMRect; side: Side | null } }
 export interface TabCardBox { x: MotionValue<number>; y: MotionValue<number>; scale: MotionValue<number>; width: number; originX: number; originY: number }
 
 /** `list` is the positioned box round the rows. Rows are measured by their layout (offsetTop): where they're sliding to. */
@@ -36,6 +42,7 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
   const box = useRef({ width: 0, originX: 0, originY: 0 });
   const stop = useRef<(() => void) | null>(null);
   const settle = useRef<(() => void) | null>(null);
+  const cards = useRef<HTMLDivElement>(null);
   useEffect(() => () => { stop.current?.(); settle.current?.(); }, []);
 
   const onPointerDown = (e: ReactPointerEvent) => {
@@ -52,6 +59,8 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
     let pointer = { x: startX, y: startY };
     let grab = { x: 0, y: 0 };
     let before: number | null = null;
+    /** Undefined off the page, null over its middle. */
+    let side: Side | null | undefined;
     let frame = 0;
     let ticked = 0;
     let lift: { stop: () => void } | undefined;
@@ -87,10 +96,15 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
     const place = () => {
       x.set(pointer.x - grab.x);
       y.set(pointer.y - grab.y);
-      const next = target();
-      if (next === before) return;
+      const { tabs, splits } = browserState();
+      const next = clearOfSplits(tabs, splits, id, target());
+      const area = pageInFront(browserState()) && document.querySelector("[data-page-area]")?.getBoundingClientRect();
+      const nextSide = area ? sideAt(area, pointer.x, pointer.y) : undefined;
+      if (area && nextSide !== undefined) pullCards(cards.current, area, nextSide, pointer.x, pointer.y);
+      if (next === before && nextSide === side) return;
       before = next;
-      setDrag({ id, before, phase: "held", fades: false });
+      side = nextSide;
+      setDrag({ id, before, phase: "held", fades: false, over: area && side !== undefined ? { area, side } : undefined });
     };
     const tick = (now: number) => {
       const elapsed = ticked ? Math.min(50, now - ticked) / 1000 : 0;
@@ -152,6 +166,10 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
       window.addEventListener("click", swallow, { capture: true, once: true });
       window.setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
 
+      if (drop && side) {
+        setDrag(null);
+        return splitTab(id, side);
+      }
       if (reduce || !held.isConnected || held.hasAttribute("data-tab-exiting")) {
         if (drop) moveTab(id, before);
         return setDrag(null);
@@ -193,7 +211,7 @@ export function useTabDrag(list: RefObject<HTMLElement | null>) {
   };
 
   const card: TabCardBox = { x, y, scale, ...box.current };
-  return { drag, card, onPointerDown };
+  return { drag, card, cards, onPointerDown };
 }
 
 /**

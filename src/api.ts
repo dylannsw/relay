@@ -100,7 +100,7 @@ export interface BrowserMedia {
 export type MediaAction = "play" | "pause" | "seek" | "mute" | "unmute" | "pip" | "next" | "previous";
 
 /** A Relay shortcut pressed while a page had focus. */
-export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "bookmark" | "unloadOtherTabs" | "history" | "downloads" | "reload";
+export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "unloadOtherTabs" | "splitTabs" | "unsplitTabs" | "copyLink" | "reopenTab" | "history" | "downloads" | "reload";
 export type DownloadAction = "pause" | "resume" | "cancel" | "open" | "openAnyway" | "reveal" | "retry" | "remove";
 export interface BrowserDownload {
   id: string;
@@ -288,6 +288,8 @@ export const api = {
     preview ? mocks().then((m) => m.mockVaultEvents("bookmarks-changed", cb)) : listen("bookmarks-changed", () => cb()),
 
   /** Browser tabs: WebView2 pages placed over the Browser page (see src-tauri/src/browser.rs). */
+  /** Puts text on the clipboard, also while a web page has the keyboard: the web clipboard refuses then. */
+  copyText: (text: string) => (isTauri ? invoke<void>("clipboard_write_text", { text }) : navigator.clipboard.writeText(text)),
   browser: {
     /** `remember`: keep a permission's answer for the site (not when the dialog was just dismissed). */
     decide: (request: number, allow: boolean, remember = true) => invoke<void>("browser_decide", { request, allow, remember }),
@@ -308,15 +310,22 @@ export const api = {
     open: (url: string) => invoke<number>("browser_open", { url }),
     navigate: (id: number, url: string) => invoke<void>("browser_navigate", { id, url }),
     command: (id: number, action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_command", { id, action }),
-    /** `background`: what the tab shows until its page has drawn, if this loads it. */
-    activate: (id: number, focus: boolean) => invoke<void>("browser_activate", { id, focus, background: pageBackground() }),
+    /**
+     * `background`: what the tab shows until its page has drawn, if this loads it. `alone`: it isn't half of a
+     * split, so it can take the place of a single page at once.
+     */
+    activate: (id: number, focus: boolean, alone: boolean) => invoke<void>("browser_activate", { id, focus, alone, background: pageBackground() }),
+    /** Loads an unloaded tab without bringing it to the front (the other half of a split). */
+    wake: (id: number) => invoke<void>("browser_wake", { id, background: pageBackground() }),
     close: (id: number) => invoke<void>("browser_close", { id }),
     /** The most common colour along the top of a tab's visible page, or null. */
     topColor: (id: number) =>
       invoke<{ rgb: [number, number, number]; share: number } | null>("browser_top_color", { id }),
-    /** Physical pixels of the window's client area, or null to hide the tab. */
-    layout: (bounds: { x: number; y: number; width: number; height: number; radius: number } | null, sequence?: number) =>
-      invoke<void>("browser_layout", { bounds, sequence }),
+    /** The pages on screen, one or two side by side, in physical pixels of the window's client area; none hides them. */
+    layout: (panes: { tab: number; x: number; y: number; width: number; height: number; radius: number }[], sequence?: number) =>
+      invoke<void>("browser_layout", { panes, sequence }),
+    /** Cuts a notch in the top edge of tab `id`'s page (physical pixels), where what Relay draws there shows; null fills it in. */
+    notch: (id: number, notch: { x: number; width: number; height: number; radius: number } | null) => invoke<void>("browser_notch", { id, notch }),
     onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
     onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
@@ -360,6 +369,8 @@ export const api = {
     /** The front tab's HTML is in, though the rest of its page may still be loading. */
     onReady: (cb: (id: number, url: string) => void) => listen<[number, string]>("browser-ready", (e) => cb(...e.payload)),
     /** A visible page has moved. */
+    /** The pointer came to be just under a split page's strip, over the page (its tab), or left it (null). */
+    onNearStrip: (cb: (id: number | null) => void) => listen<number | null>("browser-near-strip", (e) => cb(e.payload)),
     onScrolled: (cb: (id: number) => void) => listen<number>("browser-scrolled", (e) => cb(e.payload)),
   },
 

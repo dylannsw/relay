@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ComponentType } from "react";
 import { IconBrowser, IconCode, IconEye, IconPhoto, IconSitemap } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { useIsCodeFenceIncomplete } from "streamdown";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { framePage } from "@/lib/frame-page";
 import { CodeSection } from "./code-view";
@@ -50,7 +51,7 @@ export function PreviewBlock({ code, language }: { code: string; language: strin
                 aria-label={showing === "code" ? "Show preview" : "Show code"}
                 onClick={() => setPicked(showing === "code" ? "preview" : "code")}
               >
-                {showing === "code" ? <IconEye /> : <IconCode />}
+                <IconSwap>{showing === "code" ? <IconEye /> : <IconCode />}</IconSwap>
               </Button>
             </Tip>
           )

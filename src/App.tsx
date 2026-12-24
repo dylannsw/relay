@@ -21,7 +21,7 @@ import { Shockwave, type ShockwaveHandle } from "@/components/home/shockwave";
 import { MailList, type Filter } from "@/components/mail-list";
 import type { SendersProps } from "@/components/sender-list";
 import { MailReader } from "@/components/mail-reader";
-import { CommandBar, type CommandBarMode } from "@/components/command-bar";
+import { AddressBar, CommandBar, type CommandBarMode } from "@/components/command-bar";
 import { ComposeDialog, type Draft } from "@/components/compose-dialog";
 import { DraftsList } from "@/components/drafts-list";
 import type { SettingsSection } from "@/components/settings-dialog";
@@ -29,8 +29,9 @@ import { CLI_NAMES, startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
 import { useHandlers } from "@/lib/handlers";
 import { lazyPage, preloadPages } from "@/lib/lazy-page";
-import { browserState, closeTab, focusAddress, newTab, onReloadKey, unloadOtherTabs, activate as activateBrowserTab, useBrowserSelect } from "@/browser/store";
+import { browserState, closeTab, copyLinkInFront, focusAddress, newTab, onReloadKey, reopenTab, splitWithNeighbour, unloadOtherTabs, unsplitInFront, activate as activateBrowserTab, useBrowserSelect, useSplitInFront } from "@/browser/store";
 import { BrowserNav } from "@/components/browser/browser-nav";
+import { PaneGrip } from "@/components/browser/pane-grip";
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
 
@@ -50,6 +51,7 @@ const PRELOAD = [BrowserPage, TasksPage, CalendarPage, BookmarksPage, ChatsPage,
 const Sidebar = memo(AppSidebar);
 const Home = memo(HomePage);
 const Bar = memo(CommandBar);
+const Address = memo(AddressBar);
 const Mail = memo(MailList);
 const Reader = memo(MailReader);
 
@@ -62,7 +64,7 @@ const windowCorners = () => {
   return Array<number>(4).fill(full ? 0 : WINDOW_RADIUS);
 };
 
-const APP_WIDE = new Set<ShortcutId>(["commandBar", "addTask", "goAll", "compose", "sync", "settings", "history", "downloads"]);
+const APP_WIDE = new Set<ShortcutId>(["commandBar", "addTask", "goAll", "compose", "sync", "settings", "history", "downloads", "reopenTab"]);
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -764,11 +766,11 @@ export default function App() {
       cycle(-1);
       return;
     }
-    const action = matchShortcut(e, readerOpen ? "reader" : "list");
-    if (action === "unloadOtherTabs") {
+    const action = matchShortcut(e, readerOpen ? "reader" : "list", view.kind);
+    if (action === "unloadOtherTabs" || action === "splitTabs" || action === "unsplitTabs" || action === "copyLink") {
       if (view.kind === "browser" && !browserState().drafting && browserState().activeId !== null && !e.repeat && !e.isComposing && !isRecordingShortcut()) {
         e.preventDefault();
-        unloadOtherTabs();
+        ({ unloadOtherTabs, splitTabs: splitWithNeighbour, unsplitTabs: unsplitInFront, copyLink: copyLinkInFront })[action]();
       }
       return;
     }
@@ -839,6 +841,10 @@ export default function App() {
       settings: () => openSettings(),
       copyTasks: () => {},
       unloadOtherTabs: () => {},
+      splitTabs: () => {},
+      unsplitTabs: () => {},
+      copyLink: () => {},
+      reopenTab: () => { if (!e.repeat) reopenTab(); },
       history: () => { if (!e.repeat) toggleLibrary("history"); },
       downloads: () => { if (!e.repeat) toggleLibrary("downloads"); },
     };
@@ -897,6 +903,8 @@ export default function App() {
    * frame, and one whose code is still loading doesn't leave the area empty.
    */
   const shown = useDeferredValue(view);
+  /** Two tabs side by side: each has a card and a strip of its own, in place of the frame's. */
+  const split = useSplitInFront(shown.kind === "browser");
   /** What the window bar reads on a Relay page. */
   const pageName =
     view.kind === "home" ? "Home"
@@ -972,6 +980,7 @@ export default function App() {
     compose: () => startCompose("new"),
     sync: () => void syncNow(),
     openMessage: (m: MessageSummary) => void openMessage(m),
+    openBar: () => openCommandBar(),
     barOpenChange: (open: boolean) => (open ? openCommandBar() : setCommandOpen(false)),
     searchMessages,
     clearSearch: () => setSearch(""),
@@ -1033,40 +1042,20 @@ export default function App() {
         />
         <SidebarInset
           className={cn(
-            "frame min-w-0 overflow-hidden",
+            "min-w-0",
+            split ? "rounded-none! bg-transparent! shadow-none!" : "frame overflow-hidden",
             // Views made of cards sit on the canvas grey, a step below the cards (Tasks' columns are
             // a step lower again), and so does Calendar's grid. Chats stays white.
-            shown.kind !== "chats" && "bg-canvas",
+            !split && shown.kind !== "chats" && "bg-canvas",
           )}
         >
-          <WindowStrip
-            left={view.kind === "browser" && <BrowserNav />}
-            browsing={view.kind === "browser"}
-            center={
-              <Bar
-                open={commandOpen}
-                onOpenChange={actions.barOpenChange}
-                mode={commandMode}
-                onModeChange={setCommandMode}
-                search={search}
-                onSearch={setSearch}
-                scopeLabel={view.kind === "account" ? `${folderLabel(view.folder)} (${accountOf(view)?.email ?? ""})` : viewTitle}
-                canFilterMail={view.kind !== "bookmarks" && view.kind !== "browser"}
-                browsing={view.kind === "browser"}
-                pageName={pageName}
-                searchMessages={actions.searchMessages}
-                accounts={accounts}
-                accountById={accountById}
-                onOpenMessage={actions.openMessage}
-                onNavigate={actions.goTo}
-                onCompose={actions.compose}
-                onSync={actions.sync}
-                onSettings={actions.openSection}
-                onFilter={setFilter}
-                onTaskAdded={actions.taskAdded}
-              />
-            }
-          />
+          {!split && (
+            <WindowStrip
+              left={view.kind === "browser" && <BrowserNav />}
+              browsing={view.kind === "browser"}
+              center={<Address search={search} onSearch={setSearch} browsing={view.kind === "browser"} pageName={pageName} onOpen={actions.openBar} />}
+            />
+          )}
           {/* The view takes what the strip leaves; views size themselves h-full against this box. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
           <Suspense fallback={null}>
@@ -1085,7 +1074,10 @@ export default function App() {
           ) : shown.kind === "bookmarks" ? (
             <BookmarksPage onOpenSettings={actions.bookmarksSettings} onVaultSettings={actions.vaultSettings} />
           ) : shown.kind === "browser" ? (
-            <BrowserPage />
+            <BrowserPage split={split} strip={(tab, side) => (
+              <WindowStrip pane={{ tab, side }} left={<BrowserNav tab={tab} />} under={<PaneGrip tab={tab} side={side} />}
+                center={<Address tab={tab} search="" onSearch={setSearch} browsing pageName={pageName} onOpen={actions.openBar} />} />
+            )} />
           ) : shown.kind === "code" ? (
             <ErrorBoundary label="Code">
               <CodePage onOpenSettings={actions.codeSettings} />
@@ -1140,6 +1132,27 @@ export default function App() {
         folder={selected?.folder}
       />
 
+      <Bar
+        open={commandOpen}
+        onOpenChange={actions.barOpenChange}
+        mode={commandMode}
+        onModeChange={setCommandMode}
+        search={search}
+        onSearch={setSearch}
+        scopeLabel={view.kind === "account" ? `${folderLabel(view.folder)} (${accountOf(view)?.email ?? ""})` : viewTitle}
+        canFilterMail={view.kind !== "bookmarks" && view.kind !== "browser"}
+        browsing={view.kind === "browser"}
+        searchMessages={actions.searchMessages}
+        accounts={accounts}
+        accountById={accountById}
+        onOpenMessage={actions.openMessage}
+        onNavigate={actions.goTo}
+        onCompose={actions.compose}
+        onSync={actions.sync}
+        onSettings={actions.openSection}
+        onFilter={setFilter}
+        onTaskAdded={actions.taskAdded}
+      />
       <BookmarkDialogs />
       {draft && (
         <ComposeDialog

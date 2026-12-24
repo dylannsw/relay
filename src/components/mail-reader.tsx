@@ -16,6 +16,7 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { quick } from "@/lib/motion";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -141,7 +142,7 @@ export function MailReader(p: Props) {
               disabled={off}
               onClick={p.onToggleRead}
             >
-              {d?.isRead === false ? <IconMailOpened /> : <IconMail />}
+              <IconSwap>{d?.isRead === false ? <IconMailOpened /> : <IconMail />}</IconSwap>
             </ToolButton>
             <ToolButton variant="mustard" label={d?.isStarred ? "Unstar" : "Star"} shortcut="toggleStar" disabled={off} onClick={p.onToggleStar}>
               <IconStar className={cn("transition-colors", d?.isStarred && "fill-current")} />

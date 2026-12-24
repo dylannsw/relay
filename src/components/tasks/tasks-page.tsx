@@ -14,6 +14,7 @@ import { queueDelete, usePendingDeletes } from "@/lib/undo-delete";
 import { IconArrowBackUp, IconCheck, IconCircleCheck, IconCopy, IconFolder, IconPencil, IconBrandOpenai, IconSquareRounded, IconSquareRoundedCheckFilled, IconTrash } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { ease, quick, smooth, tilt, trail } from "@/lib/motion";
+import { IconSwap } from "@/components/icon-swap";
 import { TaskMetrics } from "@/components/tasks/task-metrics";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -198,7 +199,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || endDrag.current) return;
       if (document.querySelector("[role=dialog], [role=menu], [role=alertdialog]")) return;
-      if (matchShortcut(e, "list") !== "copyTasks") return;
+      if (matchShortcut(e, "list", "tasks") !== "copyTasks") return;
       e.preventDefault();
       copySelected.current();
     };
@@ -751,7 +752,7 @@ function TaskCard({ task, chip, label, done, selected, hidden, onToggle, onClick
             done ? "text-primary" : "text-foreground/25 hover:text-foreground/50 dark:text-foreground/30 dark:hover:text-foreground/55",
           )}
         >
-          {done ? <IconSquareRoundedCheckFilled className="size-5" /> : <IconSquareRounded className="size-5" />}
+          <IconSwap>{done ? <IconSquareRoundedCheckFilled className="size-5" /> : <IconSquareRounded className="size-5" />}</IconSwap>
         </button>
       </div>
       <div className="flex min-w-0 flex-1 flex-col">

@@ -3,6 +3,7 @@ import { IconChevronDown, IconChevronUp, IconCode } from "@tabler/icons-react";
 import { useIsCodeFenceIncomplete } from "streamdown";
 import type { AgentHunk } from "@/agent/types";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { cn } from "@/lib/utils";
@@ -200,7 +201,7 @@ export function FileDiff({
                 title={r.open ? "Hide these lines" : undefined}
                 onClick={() => onGap(r)}
               >
-                {r.open ? <IconChevronUp /> : r.count == null ? <IconChevronDown /> : <IconChevronsDownUp />}
+                <IconSwap>{r.open ? <IconChevronUp /> : r.count == null ? <IconChevronDown /> : <IconChevronsDownUp />}</IconSwap>
                 {r.count == null ? "Show more lines" : r.count === 1 ? "1 unmodified line" : `${r.count} unmodified lines`}
               </Button>
             ) : r.type === "gap" ? (

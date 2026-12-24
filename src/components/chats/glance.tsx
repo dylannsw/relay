@@ -4,6 +4,7 @@ import { animate, motion, useMotionValue, useReducedMotion } from "motion/react"
 import { toast } from "sonner";
 import { IconDownload, IconVideoOff } from "@tabler/icons-react";
 import { api, errorText } from "@/api";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -236,7 +237,7 @@ export function SaveButton({ chatId, messageId, compact = false }: {
           onClick={save}
           className={compact ? "shrink-0" : "size-10 rounded-full shadow-lg transition-[background-color,scale] duration-50 hover:scale-[1.02]"}
         >
-          {saving ? <Spinner /> : <IconDownload />}
+          <IconSwap>{saving ? <Spinner /> : <IconDownload />}</IconSwap>
           <span className="sr-only">Save to Downloads</span>
         </Button>
       </TooltipTrigger>

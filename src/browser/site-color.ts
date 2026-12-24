@@ -5,9 +5,9 @@
 // The ink (icons and text) reads on that colour: dark in the site's hue on light sites, white on strong
 // mid colours, grey on dark ones. Relay's own pages keep the theme's strip.
 
-import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { api, isTauri } from "@/api";
-import { browserState, onTabRemoved, pageInFront, useBrowserSelect } from "@/browser/store";
+import { browserState, onTabRemoved, useBrowserSelect, type BrowserState } from "@/browser/store";
 
 export type Rgb = [number, number, number];
 
@@ -156,19 +156,18 @@ const known = (id: number, host: string) => {
   return last && last.host === host ? last.rgb : ((host && siteColors().get(host)) || null);
 };
 
-/** A new site's early reading while it's under way. Only one reading can run at a time, so the one after loading waits for it. */
-let early: Promise<void> | null = null;
-
 /**
- * The colour of the page in front while the Browser page shows one, or null (Relay's own pages, the
+ * The colour of tab `id`'s page while it's on screen, or null without one (Relay's own pages, the
  * new tab page), and whether to snap to it. Reads it on switching tabs, after loading, and optionally on scroll.
  */
-export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: boolean } {
+export function useSiteColor(id: number | undefined): { color: Rgb | null; snap: boolean } {
   // Only what the colour depends on, so a new title or history state doesn't redraw.
   const tint = useTintMode();
-  const id = useBrowserSelect((s) => (browsing ? pageInFront(s)?.id : undefined));
-  const host = useBrowserSelect((s) => (browsing ? hostOf(pageInFront(s)?.url) : ""));
-  const loading = useBrowserSelect((s) => !!(browsing && pageInFront(s)?.loading));
+  const page = (s: BrowserState) => s.tabs.find((t) => t.id === id);
+  const host = useBrowserSelect((s) => hostOf(page(s)?.url));
+  const loading = useBrowserSelect((s) => !!page(s)?.loading);
+  /** A new site's early reading while it's under way; the one after loading waits for it. */
+  const early = useRef<Promise<void> | null>(null);
   const key = id === undefined ? "" : `${id} ${host}`;
   // The colour belongs to a tab on a site. On the render that switches tabs, or that takes a tab to
   // another site, the known colour shows straight away (Zen's snapColorForTab and onLocationChange),
@@ -194,7 +193,7 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     if (!isTauri || id === undefined || tint === "off") return;
     let stopped = false;
     const read = async (host: string) => {
-      const wanted = () => !stopped && !document.hidden && hostOf(pageInFront(browserState())?.url) === host;
+      const wanted = () => !stopped && !document.hidden && hostOf(browserState().tabs.find((t) => t.id === id)?.url) === host;
       await new Promise(resolve => setTimeout(resolve, FIRST_DRAW_MS));
       if (!wanted()) return;
       const result = await api.browser.topColor(id).catch(() => null);
@@ -204,8 +203,8 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     };
     const off = api.browser.onReady((tab, url) => {
       const host = hostOf(url);
-      if (tab !== id || stopped || early || !host || known(id, host)) return;
-      early = read(host).finally(() => { early = null; });
+      if (tab !== id || stopped || early.current || !host || known(id, host)) return;
+      early.current = read(host).finally(() => { early.current = null; });
     });
     return () => {
       stopped = true;
@@ -226,7 +225,7 @@ export function useSiteColor(browsing: boolean): { color: Rgb | null; snap: bool
     const sample = async (scroll: boolean) => {
       if (stopped || document.hidden || busy) return;
       busy = true;
-      await early;
+      await early.current;
       if (stopped) return;
       last = performance.now();
       const result = await api.browser.topColor(id).catch(() => null);

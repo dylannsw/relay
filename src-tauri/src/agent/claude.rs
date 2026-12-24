@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::types::{plan_name, Approval, ApprovalState, ContextPart, ContextUsage, Item, ItemBody, Mode, Outcome, UsageWindow};
+use super::git::FileChange;
+use super::types::{plan_name, Approval, ApprovalState, ContextPart, ContextUsage, FileEdit, Item, ItemBody, Mode, Outcome, UsageWindow};
 
 // ---------------------------------------------------------------------------------------------
 // Finding the CLI
@@ -424,6 +425,7 @@ impl Adapter {
                     approval: None,
                     patch: None,
                     images: None,
+                    files: None,
                 },
             );
             self.tools.insert(id.into(), item);
@@ -521,10 +523,11 @@ impl Adapter {
                         ));
                     }
                 }
-                // A narration line: shown as a reply, as the Claude app shows it.
+                // Each block comes in a message of its own with the same message id, so its id is the
+                // line's.
                 "thinking" => {
-                    if let Some(text) = narration(block) {
-                        out.push(Action::Upsert(self.item(format!("{msg_id}:narration{i}"), ItemBody::Text { text, streaming: false })));
+                    if let Some(body) = thought(block) {
+                        out.push(Action::Upsert(self.item(format!("{}:thinking{i}", v["uuid"].as_str().unwrap_or(&msg_id)), body)));
                     }
                 }
                 "tool_use" => {
@@ -550,18 +553,22 @@ impl Adapter {
     fn tool_results(&mut self, v: &Value) -> Vec<Action> {
         let mut out = vec![];
         let patch = patch_of(v, &v["message"]["content"]);
+        let edited = shell_edits(v, &v["message"]["content"]);
         for block in v["message"]["content"].as_array().into_iter().flatten() {
             if block["type"] != "tool_result" {
                 continue;
             }
             let id = block["tool_use_id"].as_str().unwrap_or("");
             let Some(item) = self.tools.get_mut(id) else { continue };
-            if let ItemBody::Tool { output, is_error, patch: p, images, .. } = &mut item.body {
+            if let ItemBody::Tool { output, is_error, patch: p, images, files, .. } = &mut item.body {
                 *output = Some(clip(&result_text(&block["content"]), 20_000));
                 *images = result_images(&block["content"]);
                 *is_error = block["is_error"].as_bool().unwrap_or(false);
                 if patch.is_some() {
                     *p = patch.clone();
+                }
+                if edited.is_some() {
+                    *files = edited.clone();
                 }
             }
             out.push(Action::Upsert(item.clone()));
@@ -1190,8 +1197,8 @@ fn timestamp(v: &Value) -> i64 {
         .unwrap_or(0)
 }
 
-/// A saved conversation as Relay's items: your messages, Claude's replies and its tool calls with
-/// their results. Subagents' own work, thinking and Claude Code's bookkeeping are left out.
+/// A saved conversation as Relay's items: your messages, Claude's replies and thinking, and its tool
+/// calls with their results. Subagents' own work and Claude Code's bookkeeping are left out.
 pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Item>> {
     use std::io::BufRead;
     let file = std::fs::File::open(path)?;
@@ -1214,14 +1221,21 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                     continue;
                 }
                 let patch = patch_of(&v, content);
+                let edited = shell_edits(&v, content);
                 for block in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                     let Some(&i) = block["tool_use_id"].as_str().and_then(|id| tools.get(id)) else { continue };
-                    if let ItemBody::Tool { output, is_error, patch: p, images, .. } = &mut items[i].body {
+                    if let ItemBody::Tool { name, output, is_error, patch: p, images, files, approval, .. } = &mut items[i].body {
                         *output = Some(clip(&result_text(&block["content"]), 20_000));
                         *images = result_images(&block["content"]);
                         *is_error = block["is_error"].as_bool().unwrap_or(false);
                         if patch.is_some() {
                             *p = patch.clone();
+                        }
+                        if edited.is_some() {
+                            *files = edited.clone();
+                        }
+                        if name == "AskUserQuestion" {
+                            *approval = saved_answers(&v);
                         }
                     }
                 }
@@ -1245,8 +1259,8 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                             }
                         }
                         "thinking" => {
-                            if let Some(text) = narration(block) {
-                                items.push(item(format!("t:{uuid}:{i}"), at, ItemBody::Text { text, streaming: false }));
+                            if let Some(body) = thought(block) {
+                                items.push(item(format!("t:{uuid}:{i}"), at, body));
                             }
                         }
                         "tool_use" => {
@@ -1257,7 +1271,7 @@ pub fn read_transcript(path: &Path, session_id: &str) -> std::io::Result<Vec<Ite
                             items.push(item(
                                 id,
                                 at,
-                                ItemBody::Tool { summary: summarize(&name, &input), name, input, output: None, is_error: false, approval: None, patch: None, images: None },
+                                ItemBody::Tool { summary: summarize(&name, &input), name, input, output: None, is_error: false, approval: None, patch: None, images: None, files: None },
                             ));
                         }
                         _ => {}
@@ -1339,6 +1353,16 @@ pub fn summarize(name: &str, input: &Value) -> String {
     clip(&s.unwrap_or_default().replace('\n', " "), 160)
 }
 
+/// What a thinking block shows as: a narration line is a reply, as in the Claude app; the rest is
+/// Claude's thinking. None when it has no text (Claude Code can leave it out).
+fn thought(block: &Value) -> Option<ItemBody> {
+    if let Some(text) = narration(block) {
+        return Some(ItemBody::Text { text, streaming: false });
+    }
+    let text = block["thinking"].as_str()?.trim();
+    (!text.is_empty()).then(|| ItemBody::Thinking { text: text.to_string(), streaming: false, duration_ms: None })
+}
+
 /// The text of a narration block: a thinking block Claude writes as a short line to you while it
 /// works ("Found the table…"), which the Claude app shows as a reply. Its signature says which
 /// kind it is (an encoded "narration" near its start; plain thinking says "thinking" there).
@@ -1356,12 +1380,64 @@ fn narration(block: &Value) -> Option<String> {
 /// `tool_use_result` when it streams, `toolUseResult` in its files. It's for the message as a
 /// whole, so it's only taken when the message carries one tool result.
 fn patch_of(v: &Value, content: &Value) -> Option<Value> {
+    only_result(v, content)?["structuredPatch"].as_array().filter(|h| !h.is_empty()).map(|h| Value::Array(h.clone()))
+}
+
+/// What Claude Code keeps beside a tool result, when the message carries only that one.
+fn only_result<'a>(v: &'a Value, content: &Value) -> Option<&'a Value> {
     let results = content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result").count();
-    if results != 1 {
-        return None;
+    (results == 1).then(|| if v["tool_use_result"].is_object() { &v["tool_use_result"] } else { &v["toolUseResult"] })
+}
+
+/// The files a shell command changed (`bashEditDiff`, beside its result). `changedFiles` names every
+/// one, with its counts in `changedLines` in newer versions; `files` has the hunks, but only of the
+/// first few.
+fn shell_edits(v: &Value, content: &Value) -> Option<Vec<FileEdit>> {
+    let diff = &only_result(v, content)?["bashEditDiff"];
+    let shown = diff["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let listed = |key: &str, path: &str| diff[key].as_array().is_some_and(|l| l.iter().any(|p| p == path));
+    let edits: Vec<FileEdit> = diff["changedFiles"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter_map(|(i, path)| {
+            let path = path.as_str()?;
+            let file = shown.iter().find(|f| f["filePath"] == path).unwrap_or(&Value::Null);
+            let patch = file["hunks"].as_array().filter(|h| !h.is_empty()).map(|h| without_returns(h));
+            let counted = |sign: char| {
+                let hunks = patch.as_ref()?.as_array()?;
+                let lines = hunks.iter().flat_map(|h| h["lines"].as_array().into_iter().flatten());
+                Some(lines.filter(|l| l.as_str().is_some_and(|l| l.starts_with(sign))).count() as u64)
+            };
+            let lines = &diff["changedLines"][i];
+            let change = FileChange {
+                path: path.to_string(),
+                added: lines["added"].as_u64().or_else(|| counted('+')),
+                removed: lines["removed"].as_u64().or_else(|| counted('-')),
+                created: file["created"].as_bool().unwrap_or(false) || listed("createdFiles", path),
+            };
+            Some(FileEdit { change, patch })
+        })
+        .collect();
+    (!edits.is_empty()).then_some(edits)
+}
+
+/// Hunks without the `\r` a Windows file's lines end in, as an edit's own hunks come.
+fn without_returns(hunks: &[Value]) -> Value {
+    let mut hunks = hunks.to_vec();
+    for line in hunks.iter_mut().filter_map(|h| h["lines"].as_array_mut()).flatten() {
+        if let Some(cut) = line.as_str().and_then(|l| l.strip_suffix('\r')) {
+            *line = json!(cut);
+        }
     }
-    let r = if v["tool_use_result"].is_object() { &v["tool_use_result"] } else { &v["toolUseResult"] };
-    r["structuredPatch"].as_array().filter(|h| !h.is_empty()).map(|h| Value::Array(h.clone()))
+    Value::Array(hunks)
+}
+
+/// Your answers to a question asked in another app, from beside its result. None when you skipped it.
+fn saved_answers(v: &Value) -> Option<Approval> {
+    let answers = v["toolUseResult"]["answers"].as_object()?;
+    let answers = answers.iter().filter_map(|(q, a)| Some((q.clone(), a.as_str()?.to_string()))).collect();
+    Some(Approval { request_id: String::new(), state: ApprovalState::Allowed, answers: Some(answers), message: None })
 }
 
 fn result_text(content: &Value) -> String {
@@ -1478,6 +1554,53 @@ mod tests {
         let plain = json!({"type": "thinking", "thinking": "hm", "signature": "CAQShj4KEAgUGAI4AUIIdGhpbmtpbmcSDK14AXQ//7MBlvNwChoMBqSrM0PC0zdy"});
         assert_eq!(narration(&narr).as_deref(), Some("Found the table."));
         assert_eq!(narration(&plain), None);
+    }
+
+    #[test]
+    fn thinking_shows_only_with_text() {
+        let mut a = Adapter::new("s");
+        let line = |uuid: &str, text: &str| json!({"type": "assistant", "uuid": uuid, "message": {"id": "m1", "content": [{"type": "thinking", "thinking": text}]}}).to_string();
+        let out = feed(&mut a, &[&line("a1", ""), &line("a2", "First."), &line("a3", "Second.")]);
+        let shown: Vec<_> = out
+            .iter()
+            .filter_map(|x| match x {
+                Action::Upsert(Item { id, body: ItemBody::Thinking { text, .. }, .. }) => Some((id.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        // Two thoughts in one reply are two items, not one written over the other.
+        assert_eq!(shown, [("a2:thinking0", "First."), ("a3:thinking0", "Second.")]);
+    }
+
+    #[test]
+    fn a_shell_command_keeps_the_files_it_changed() {
+        let content = json!([{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]);
+        let of = |diff: Value| shell_edits(&json!({"toolUseResult": {"stdout": "", "bashEditDiff": diff}}), &content);
+        let hunk = json!({"oldStart": 1, "oldLines": 2, "newStart": 1, "newLines": 2, "lines": [" a\r", "-b\r", "+c\r"]});
+        let edits = of(json!({
+            "files": [{"filePath": "a.ts", "hunks": [hunk]}],
+            "changedFiles": ["a.ts", "b.ts", "c.ts"],
+            "changedLines": [{"added": 1, "removed": 1}, {"added": 7, "removed": 0}],
+            "createdFiles": ["b.ts"],
+            "moreFiles": 2
+        }))
+        .unwrap();
+        let shown: Vec<_> = edits.iter().map(|e| (e.change.path.as_str(), e.change.added, e.change.removed, e.change.created)).collect();
+        assert_eq!(shown, [("a.ts", Some(1), Some(1), false), ("b.ts", Some(7), Some(0), true), ("c.ts", None, None, false)]);
+        assert_eq!(edits[0].patch.as_ref().unwrap()[0]["lines"], json!([" a", "-b", "+c"]));
+        assert!(edits[1].patch.is_none());
+        // Older versions have no counts: they come from the hunks.
+        let old = of(json!({"files": [{"filePath": "a.ts", "hunks": [hunk], "created": true}], "changedFiles": ["a.ts"], "moreFiles": 0})).unwrap();
+        assert_eq!((old[0].change.added, old[0].change.removed, old[0].change.created), (Some(1), Some(1), true));
+        assert!(of(json!({"files": [], "moreFiles": 0, "unavailable": true})).is_none());
+        assert!(of(json!({"files": [], "changedFiles": [], "moreFiles": 0})).is_none());
+    }
+
+    #[test]
+    fn saved_answers_are_not_skipped_questions() {
+        let a = saved_answers(&json!({"toolUseResult": {"questions": [], "answers": {"Which?": "The first"}}})).unwrap();
+        assert_eq!((a.state, a.answers.unwrap()["Which?"].as_str()), (ApprovalState::Allowed, "The first"));
+        assert!(saved_answers(&json!({"toolUseResult": "User rejected tool use"})).is_none());
     }
 
     #[test]
@@ -1776,10 +1899,11 @@ the error"));
         let shown: Vec<String> = items.iter().map(|i| match &i.body {
             ItemBody::User { text, .. } => format!("user:{text}"),
             ItemBody::Text { text, .. } => format!("text:{text}"),
+            ItemBody::Thinking { text, .. } => format!("thinking:{text}"),
             ItemBody::Tool { name, output, .. } => format!("tool:{name}:{}", output.clone().unwrap_or_default()),
             other => format!("{other:?}"),
         }).collect();
-        assert_eq!(shown, ["user:Fix the sync bug", "text:Looking.", "tool:Bash:ok", "user:/model opus"]);
+        assert_eq!(shown, ["user:Fix the sync bug", "thinking:hm", "text:Looking.", "tool:Bash:ok", "user:/model opus"]);
         assert_eq!(project_slug(r"C:\Users\dnsw9\Documents\GitHub\relay"), "C--Users-dnsw9-Documents-GitHub-relay");
     }
 

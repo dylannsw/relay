@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { tintStyle, useSiteColor } from "@/browser/site-color";
+import type { Side } from "@/browser/split";
+import { usePageInFront } from "@/browser/store";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IconArrowBarToDown, IconMaximize, IconMinimize, IconX } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
+import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
 import { isTauri } from "@/api";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -35,9 +38,14 @@ export function SidebarBrand() {
  * with the page header below (16px in from the frame's sides): the sidebar icon with the page
  * title's left edge, the close icon with the right edge of the header's last button (Compose).
  * Their 28px tiles overhang the 18px icons by 5px, hence 11px of padding.
+ *
+ * Split tabs have a strip each, as in the user's Zen theme: the left one has the sidebar button and the right one
+ * the window controls, and of two one above the other the top one has both.
  */
-export function WindowStrip({ center, left, browsing = false }: {
+export function WindowStrip({ center, left, under, browsing = false, pane }: {
   center?: ReactNode;
+  /** The strip over one page of a split: whose, and which side it's on. */
+  pane?: { tab: number; side: Side };
   /**
    * The Browser page is in front: the strip takes on the colour of the web page showing, with ink that
    * reads on it (browser/site-color.ts). Kept in here so a colour change redraws only the strip.
@@ -45,8 +53,11 @@ export function WindowStrip({ center, left, browsing = false }: {
   browsing?: boolean;
   /** Beside the sidebar button: back, forward and reload while a web page is in front. */
   left?: ReactNode;
+  /** Hanging from its bottom edge: a split page's grip. */
+  under?: ReactNode;
 }) {
-  const site = useSiteColor(browsing);
+  const front = usePageInFront(browsing && !pane)?.id;
+  const site = useSiteColor(pane?.tab ?? front);
   const tint = useMemo(() => site.color && tintStyle(site.color, site.snap), [site.color, site.snap]);
   return (
     <div
@@ -55,17 +66,19 @@ export function WindowStrip({ center, left, browsing = false }: {
       data-site-tint={tint ? "" : undefined}
       style={tint ?? undefined}
       className={cn(
-        "relative flex h-(--window-strip-height) shrink-0 items-center justify-between px-[11px] select-none",
+        "relative h-(--window-strip-height) shrink-0 items-center px-[11px] select-none",
+        pane ? "pane-strip grid gap-2" : "flex justify-between",
         "shadow-[inset_0_-1px_0_var(--card-highlight),inset_0_-2px_0_var(--border)] dark:shadow-[inset_0_-1px_0_var(--border)]",
       )}
     >
       <div className="flex items-center gap-1.5">
-        <SidebarTrigger title="Toggle sidebar (Alt+D)" data-strip-button="" className={stripButton()} />
+        {pane?.side !== "right" && pane?.side !== "bottom" && <SidebarTrigger title="Toggle sidebar (Alt+D)" data-strip-button="" className={stripButton()} />}
         {left}
       </div>
       {/* The search field, centred on the frame whatever the two ends measure. */}
-      {center && <div className="absolute top-1/2 left-1/2 w-[min(44rem,70%)] -translate-1/2">{center}</div>}
-      <WindowControls />
+      {center && <div className={pane ? "min-w-0" : "absolute top-1/2 left-1/2 w-[min(44rem,70%)] -translate-1/2"}>{center}</div>}
+      <div className="flex justify-end">{pane?.side !== "left" && pane?.side !== "bottom" && <WindowControls />}</div>
+      {under}
     </div>
   );
 }
@@ -110,7 +123,7 @@ function WindowControls() {
           data-strip-ink=""
           className={cn(ZEN_TILE, tint)}
         >
-          <Icon className="size-4.5" />
+          <IconSwap><Icon className="size-4.5" /></IconSwap>
         </Button>
       ))}
     </div>

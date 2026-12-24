@@ -58,6 +58,7 @@ import { cn } from "@/lib/utils";
 import { quick, smooth } from "@/lib/motion";
 import { api, errorText } from "@/api";
 import { clockTime, daysAgo, relativeTime } from "@/format";
+import { IconSwap } from "@/components/icon-swap";
 import { ShrinkWrap } from "@/components/shrink-wrap";
 import { Button } from "@/components/ui/button";
 import { JumpToLatest } from "@/components/jump-to-latest";
@@ -1451,12 +1452,18 @@ function Meta({ m, read }: { m: Shown; read: boolean }) {
   return (
     <span className="inline-flex items-center gap-1 text-xs leading-none whitespace-nowrap text-muted-foreground">
       {m.edited && <span>edited</span>}
-      {m.pending === "sending" ? (
-        <IconClock className="size-4" aria-label="Sending" />
-      ) : m.pending === "failed" ? (
-        <IconAlertCircle className="size-4 text-destructive" aria-label="Not sent" />
-      ) : (
-        m.outgoing && (read ? <IconChecks className="size-4 text-success" stroke={2.5} aria-label="Read" /> : <IconCheck className="size-4" stroke={2.5} aria-label="Sent" />)
+      {(m.pending || m.outgoing) && (
+        <IconSwap>
+          {m.pending === "sending" ? (
+            <IconClock className="size-4" aria-label="Sending" />
+          ) : m.pending === "failed" ? (
+            <IconAlertCircle className="size-4 text-destructive" aria-label="Not sent" />
+          ) : read ? (
+            <IconChecks className="size-4 text-success" stroke={2.5} aria-label="Read" />
+          ) : (
+            <IconCheck className="size-4" stroke={2.5} aria-label="Sent" />
+          )}
+        </IconSwap>
       )}
       {clockTime(m.date)}
     </span>
@@ -2160,14 +2167,14 @@ function Composer(props: {
                 // The mic turns into the bin while recording, in the same spot.
                 <Tip label="Discard recording" align="end">
                   <InputGroupButton type="button" size="icon-sm" variant="ghost" className="rounded-lg text-muted-foreground" tabIndex={-1} onClick={() => recorder.current?.cancel()}>
-                    <IconTrash />
+                    <IconSwap><IconTrash /></IconSwap>
                     <span className="sr-only">Discard recording</span>
                   </InputGroupButton>
                 </Tip>
               ) : !editing && !text.trim() && !files.length ? (
                 <Tip label="Record a voice message" align="end">
                   <InputGroupButton type="button" size="icon-sm" variant="ghost" className="rounded-lg text-muted-foreground" tabIndex={-1} onClick={() => setRecording(true)}>
-                    <IconMicrophone />
+                    <IconSwap><IconMicrophone /></IconSwap>
                     <span className="sr-only">Record a voice message</span>
                   </InputGroupButton>
                 </Tip>

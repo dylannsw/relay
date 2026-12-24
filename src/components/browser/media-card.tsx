@@ -8,6 +8,7 @@ import {
   IconPlayerTrackPrevFilled,
   IconX,
 } from "@tabler/icons-react";
+import { IconSwap } from "@/components/icon-swap";
 import { BrowserFavicon } from "@/components/browser/favicon";
 import { Button } from "@/components/ui/button";
 import { FillBar } from "@/components/ui/fill-bar";
@@ -16,36 +17,48 @@ import { clock } from "@/format";
 import { smooth } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { localPng } from "@/browser/favicon";
-import { useBrowserSelect } from "@/browser/store";
+import { useBrowserSelect, useSplitInFront } from "@/browser/store";
 import { closeMedia, mediaButton, muteMedia, positionNow, refreshMedia, seekMedia, toggleMedia, useMediaElsewhere, type TabMedia } from "@/browser/media";
 import { loadArtwork, loadIcon, youTubeThumbnail, type Art } from "@/browser/media-art";
 
 /** Leaving the tab that's playing: the card waits this long, so flicking past other tabs doesn't raise it (Zen's delay). */
 const LEAVE_MS = 500;
+/** What was playing has stopped: the card waits this long, so it stays up between two tracks. */
+const REST_MS = 3000;
 const REREAD_MS = 5000;
 const SEEK_STEP = 5;
 
 /**
- * What a tab you're not looking at is playing, at the foot of the sidebar above the divider, after the music
+ * What's playing in a tab you're not looking at, at the foot of the sidebar above the divider, after the music
  * card of the user's Zen theme: the picture in a ring that fills as it plays, the title and the artist. The
  * pointer (or keyboard focus) opens it, lit in the picture's colours, onto a seek bar and the other buttons.
- * One card: the newest media; closing it shows the one before.
+ * One card: the newest media; closing it shows the one before. It goes when the media stops, unless it was paused
+ * from here, and what you paused before leaving its tab gets none. `covered`: the sidebar is showing Code or the
+ * Library instead of the tabs, so the card is away until they're back.
  */
-export const MediaCard = memo(function MediaCard({ browsing, onOpen }: { browsing: boolean; onOpen: (tab: number) => void }) {
+export const MediaCard = memo(function MediaCard({ browsing, covered, onOpen }: { browsing: boolean; covered: boolean; onOpen: (tab: number) => void }) {
   const front = useBrowserSelect((s) => (browsing && !s.drafting ? s.activeId : null));
-  const media = useMediaElsewhere(front);
+  const beside = useSplitInFront(browsing)?.tabs.find((t) => t !== front);
+  /** The tab whose card is up. */
+  const [up, setUp] = useState<number | null>(null);
+  const media = useMediaElsewhere(front, beside, up);
   const tab = media?.tab ?? null;
-  const [shown, setShown] = useState(false);
   useEffect(() => {
-    if (tab === null) return setShown(false);
+    if (tab === null) return setUp(null);
     void refreshMedia(tab);
     // (Another tab's takes the place of a card already up at once.)
-    const timer = window.setTimeout(() => setShown(true), LEAVE_MS);
+    const timer = window.setTimeout(() => setUp(tab), LEAVE_MS);
     return () => window.clearTimeout(timer);
   }, [tab]);
+  const stopped = !!media?.paused && !media.held;
+  useEffect(() => {
+    if (!stopped) return;
+    const timer = window.setTimeout(() => setUp(null), REST_MS);
+    return () => window.clearTimeout(timer);
+  }, [stopped, tab]);
   return (
     <AnimatePresence initial={false}>
-      {media && shown && (
+      {media && up !== null && !covered && (
         <motion.div
           key="media"
           initial={{ height: 0, opacity: 0 }}
@@ -117,7 +130,7 @@ function Card({ media, onOpen }: { media: TabMedia; onOpen: (tab: number) => voi
         <span className="relative flex shrink-0">
           <SoundBars sound={sound} className={cn("pointer-events-none absolute inset-0 transition-opacity duration-200", open && "opacity-0")} />
           <CardButton label={paused ? "Play" : "Pause"} onClick={() => toggleMedia(media)} className={cn(!open && "opacity-0")}>
-            {paused ? <IconPlayerPlayFilled /> : <IconPlayerPauseFilled />}
+            <IconSwap>{paused ? <IconPlayerPlayFilled /> : <IconPlayerPauseFilled />}</IconSwap>
           </CardButton>
         </span>
       </div>

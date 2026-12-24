@@ -1,4 +1,5 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { IconSwap } from "@/components/icon-swap";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   IconAlertTriangle,
@@ -55,7 +56,7 @@ import {
   TraceTitle,
 } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import type { AgentAnswer, AgentItem, AgentQuestion, AgentToolItem, ChangedFile } from "@/agent/types";
+import type { AgentAnswer, AgentItem, AgentQuestion, AgentThinkingItem, AgentToolItem, ChangedFile } from "@/agent/types";
 import { FileIcon } from "./file-icon";
 import { CodeSection, DiffStat, FileDiff, diffStat, langOf, rowsFromPatch, rowsFromStrings, type DiffRow } from "./code-view";
 import { Markdown } from "./markdown";
@@ -126,9 +127,13 @@ const APP_WRAP_UP = "mcp__ccd_turn__wrap_up";
 const TASK_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", APP_PLAN, APP_WRAP_UP]);
 const isTaskTool = (it: AgentItem) => it.kind === "tool" && TASK_TOOLS.has(it.name);
 
+/** What a group holds: tool calls, and Claude's thinking between them. */
+type Step = AgentToolItem | AgentThinkingItem;
+const isTool = (it: AgentItem): it is AgentToolItem => it.kind === "tool";
+
 type Entry =
   | { kind: "item"; item: AgentItem }
-  | { kind: "group"; id: string; tools: AgentToolItem[] }
+  | { kind: "group"; id: string; steps: Step[] }
   /** The files a finished turn changed, under its last reply. */
   | { kind: "changes"; id: string; files: TurnFile[] }
   /** The Claude app's wrap-up from the conversation's last turn: its recap, question and answers. */
@@ -141,22 +146,30 @@ type TurnFile = { path: string; stat: { added: number; removed: number } | null;
 
 /**
  * A turn's changed files. A turn run in Relay inside a git repository has them from git, counting
- * every change (commands included) and ignoring line-ending flips; other turns add up their edit
- * tool calls.
+ * every change and ignoring line-ending flips; other turns add up what their tool calls changed.
  */
 function turnFiles(fromGit: ChangedFile[] | null, edits: AgentToolItem[]): TurnFile[] {
   if (fromGit) return fromGit.map((f) => ({ path: f.path, stat: f.added === null || f.removed === null ? null : { added: f.added, removed: f.removed }, created: f.created }));
-  const by = new Map<string, AgentToolItem[]>();
-  for (const e of edits) {
-    const path = str(e.input?.file_path ?? e.input?.notebook_path);
-    by.set(path, [...(by.get(path) ?? []), e]);
+  const by = new Map<string, TurnFile>();
+  for (const f of edits.flatMap(filesOf)) {
+    const was = by.get(f.path);
+    by.set(f.path, was ? { ...was, stat: addStats([was.stat, f.stat]), created: was.created || f.created } : f);
   }
+  return [...by.values()];
+}
+
+/** The files one tool call changed: an edit's own, or those Claude Code found a shell command changed. */
+function filesOf(item: AgentToolItem): TurnFile[] {
+  if (item.files?.length) return item.files.map((f) => ({ path: f.path, stat: f.added === null || f.removed === null ? null : { added: f.added, removed: f.removed }, created: f.created }));
+  const stat = EDIT_TOOLS.includes(item.name) ? editStat(item) : null;
+  if (!stat) return [];
   // Claude's Write answers "File created successfully" for a file that wasn't there.
-  return [...by].map(([path, tools]) => ({ path, stat: sumStats(tools), created: tools.some((t) => t.name === "Write" && /created successfully/i.test(t.output ?? "")) }));
+  return [{ path: str(item.input?.file_path ?? item.input?.notebook_path), stat, created: item.name === "Write" && /created successfully/i.test(item.output ?? "") }];
 }
 
 /**
- * Runs of two or more tool calls in a row become one group, as in the Claude app. A turn that has
+ * Runs of tool calls, with the thinking before each, become one group, as in the Claude app; a tool
+ * call alone is its own line, and so is thinking that no tool call follows. A turn that has
  * ended (the next message is yours, or it's the last and nothing runs) ends with the files it
  * changed, and the last one with its wrap-up.
  */
@@ -164,13 +177,17 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
   const out: Entry[] = [];
   // Published pages show as cards, on their own like visuals.
   const cards = artifactCards(items).ids;
-  let run: AgentToolItem[] = [];
+  let run: Step[] = [];
   let edits: AgentToolItem[] = [];
   let fromGit: ChangedFile[] | null = null;
   let wrapUp: AgentToolItem | null = null;
   const flush = () => {
-    if (run.length === 1) out.push({ kind: "item", item: run[0] });
-    else if (run.length > 1) out.push({ kind: "group", id: run[0].id, tools: run });
+    const end = run.map(isTool).lastIndexOf(true) + 1;
+    const steps = run.slice(0, end);
+    const after = run.slice(end).filter((it) => it.kind === "thinking");
+    if (steps.length === 1) out.push({ kind: "item", item: steps[0] });
+    else if (steps.length) out.push({ kind: "group", id: steps[0].id, steps });
+    if (after.length) out.push({ kind: "item", item: joinThoughts(after) });
     run = [];
   };
   const endTurn = () => {
@@ -189,10 +206,10 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
       fromGit = it.files;
       continue;
     }
-    if (it.kind === "tool" && EDIT_TOOLS.includes(it.name) && editStat(it)) edits.push(it);
+    if (it.kind === "tool") edits.push(it);
     if (it.kind === "tool" && it.name === APP_WRAP_UP && !it.isError) wrapUp = it;
     if (isTaskTool(it)) continue;
-    if (it.kind === "tool" && !standsAlone(it) && !cards.has(it.id)) run.push(it);
+    if (it.kind === "thinking" || (it.kind === "tool" && !standsAlone(it) && !cards.has(it.id))) run.push(it);
     // Empty text between tool calls shows nothing, so it doesn't break a run.
     else if (it.kind === "text" && !it.text.trim()) continue;
     else {
@@ -207,6 +224,17 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
   }
   return foldWork(out, running, cards);
 }
+
+/** A question you answered: it shows as a card (AnswerCard). */
+const isAnswered = (it: AgentItem) => it.kind === "tool" && it.name === "AskUserQuestion" && it.approval?.state === "allowed";
+
+/** Thoughts with nothing between them, as one. */
+const joinThoughts = (run: AgentThinkingItem[]): AgentThinkingItem => ({
+  ...run[run.length - 1],
+  id: run[0].id,
+  text: run.map((t) => t.text).filter(Boolean).join("\n\n"),
+  durationMs: run.every((t) => t.durationMs !== null) ? run.reduce((n, t) => n + (t.durationMs ?? 0), 0) : null,
+});
 
 /**
  * Each finished turn's work, folded into one line so the conversation reads as your messages and
@@ -228,10 +256,11 @@ function foldWork(list: Entry[], running: boolean, cards: Set<string>): Entry[] 
     // With no reply, the work runs up to the turn's end.
     const end = reply >= 0 ? reply : turn.findIndex((e) => e.kind === "changes" || e.kind === "followUp" || (e.kind === "item" && e.item.kind === "turnEnd"));
     const work = turn.slice(0, end < 0 ? turn.length : end);
-    // Visuals are what the turn made, not how: they stay out of the fold, under it, as in the Claude app.
-    const visuals = work.filter((e) => e.kind === "item" && (isVisual(e.item) || cards.has(e.item.id)));
-    const steps = work.filter((e) => !visuals.includes(e));
-    if (finished && steps.length > 1) out.push({ kind: "work", id: `work-${entryId(steps[0])}`, entries: steps, ms: turnTime(turn, start) }, ...visuals, ...turn.slice(work.length));
+    // Visuals are what the turn made, not how, and your answers are yours: they stay out of the
+    // fold, under it, always in view as in the Claude app.
+    const kept = work.filter((e) => e.kind === "item" && (isVisual(e.item) || cards.has(e.item.id) || isAnswered(e.item)));
+    const steps = work.filter((e) => !kept.includes(e));
+    if (finished && steps.length > 1) out.push({ kind: "work", id: `work-${entryId(steps[0])}`, entries: steps, ms: turnTime(turn, start) }, ...kept, ...turn.slice(work.length));
     else out.push(...turn);
     turn = [];
   };
@@ -255,7 +284,7 @@ function turnTime(turn: Entry[], start: number | null): number | null {
   if (end?.kind === "item" && end.item.kind === "turnEnd" && end.item.durationMs > 0) return end.item.durationMs;
   if (!start) return null;
   const at = turn.flatMap((e) =>
-    e.kind === "group" ? e.tools : e.kind === "changes" || e.kind === "work" ? [] : [e.item],
+    e.kind === "group" ? e.steps : e.kind === "changes" || e.kind === "work" ? [] : [e.item],
   ).map((it) => it.createdAt);
   const last = Math.max(0, ...at);
   return last > start ? last - start : null;
@@ -271,7 +300,7 @@ const entryId = (e: Entry): string => (e.kind === "item" || e.kind === "followUp
 
 /** Every tool call in some entries, groups opened up. */
 const toolsIn = (list: Entry[]): AgentToolItem[] =>
-  list.flatMap((e) => (e.kind === "group" ? e.tools : e.kind === "item" && e.item.kind === "tool" ? [e.item] : []));
+  list.flatMap((e) => (e.kind === "group" ? e.steps.filter(isTool) : e.kind === "item" && e.item.kind === "tool" ? [e.item] : []));
 
 export type TaskStatus = "pending" | "in_progress" | "completed";
 export type Task = { id: string; text: string; status: TaskStatus; activeForm?: string };
@@ -343,18 +372,17 @@ export function taskList(items: AgentItem[]): Task[] {
 }
 
 /**
- * What the live line takes in, as the Claude app does: thinking that's still coming in, or the
- * steps since Claude last wrote something, finished ones included, so they show inside the live
- * line rather than above it. Empty when it isn't at either (a reply streaming shows itself; a
- * step waiting on you or one with a card of its own stays in the list).
+ * What the live line takes in, as the Claude app does: the steps and thinking since Claude last
+ * wrote something, finished ones included, so they show inside the live line rather than above it.
+ * Empty when there are none (a reply streaming shows itself; a step waiting on you or one with a
+ * card of its own stays in the list).
  */
-function liveRun(items: AgentItem[]): AgentItem[] {
-  const run: AgentItem[] = [];
+function liveRun(items: AgentItem[]): Step[] {
+  const run: Step[] = [];
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     if (isTaskTool(it) || (it.kind === "text" && !it.text.trim() && !it.streaming)) continue;
-    if (it.kind === "thinking" && it.streaming && !run.length) return [it];
-    if (it.kind === "tool" && !it.approval && !standsAlone(it)) {
+    if (it.kind === "thinking" || (it.kind === "tool" && !it.approval && !standsAlone(it))) {
       run.unshift(it);
       continue;
     }
@@ -390,7 +418,7 @@ export const ItemList = memo(function ItemList({
   onReply?: (text: string) => void;
 }) {
   const run = useMemo(() => (live ? liveRun(items) : []), [items, live]);
-  const list = useMemo(() => entries(run.length ? items.filter((it) => !run.includes(it)) : items, running), [items, run, running]);
+  const list = useMemo(() => entries(run.length ? items.filter((it) => !(run as AgentItem[]).includes(it)) : items, running), [items, run, running]);
   // A task list belongs to its turn: once you send something new and Claude hasn't made a list
   // since, the old one is no longer pinned.
   const tasks = useMemo(() => {
@@ -409,7 +437,7 @@ export const ItemList = memo(function ItemList({
   const render = (e: Entry, last: boolean): ReactNode =>
     e.kind === "group" ? (
       // Only the last group can still be working.
-      <ToolGroup key={e.id} tools={e.tools} running={running && last} />
+      <ToolGroup key={e.id} steps={e.steps} running={running && last} />
     ) : e.kind === "changes" ? (
       <ChangedFiles key={e.id} files={e.files} />
     ) : e.kind === "followUp" ? (
@@ -464,9 +492,11 @@ function WorkFold({ entries, ms, children }: { entries: Entry[]; ms: number | nu
             )}
           </TraceLine>
         </TraceCollapsibleTrigger>
-        {/* The conversation's own rhythm inside: 12px between entries, lines in a row closer. */}
-        <TraceCollapsibleContent>
-          <div className="flex flex-col gap-3 pt-2 [&>[data-line]+[data-line]]:-mt-1">{children}</div>
+        {/* The conversation's own rhythm inside: 12px between entries, lines in a row closer, unless one has pictures.
+            No rule or indent: the steps line up with the line above. The content is 4px wider on
+            each side than it looks, so a focus ring at its edge isn't cut off. */}
+        <TraceCollapsibleContent className="m-0 border-l-0 px-1" style={{ marginInline: -4 }}>
+          <div className="flex flex-col gap-3 pt-3 [&>[data-line='']:first-child]:-mt-1 [&>[data-line='']+[data-line='']]:-mt-1">{children}</div>
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Line>
@@ -506,19 +536,18 @@ function WorkingDots() {
  * test", or between steps the task it's on ("Running tests") or "Working". The time counts up
  * from when that began. While a step runs it opens to show it so far.
  */
-function LiveLine({ run, tasks, since }: { run: AgentItem[]; tasks: Task[]; since: number | null }) {
+function LiveLine({ run, tasks, since }: { run: Step[]; tasks: Task[]; since: number | null }) {
   const shorten = useShorten();
   const secs = useElapsed(since);
   // The latest step, in its running words even once done: Claude is still on it until it writes or moves on.
   const item = run[run.length - 1] ?? null;
-  const steps = run.filter((it): it is AgentToolItem => it.kind === "tool");
   const task = tasks.find((t) => t.status === "in_progress");
   const label =
     item?.kind === "thinking" ? "Thinking"
     : item?.kind === "tool" ? <ToolTitle item={item} state="input-available" />
     : task?.activeForm ?? "Working";
   const details =
-    steps.length > 1 ? steps.map((t) => <ToolLine key={t.id} item={t} running row />)
+    run.length > 1 ? run.map((it) => <StepRow key={it.id} item={it} running />)
     : item?.kind === "tool" ? toolDetails(item, shorten, true, false, false)?.node
     : item?.kind === "thinking" && item.text ? <Markdown text={item.text} streaming className="text-muted-foreground" />
     : null;
@@ -536,8 +565,8 @@ function LiveLine({ run, tasks, since }: { run: AgentItem[]; tasks: Task[]; sinc
       {details ? (
         <TraceCollapsible>
           <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-          <TraceCollapsibleContent className={item?.kind === "thinking" ? cn(PANEL_CONTENT, "pl-6") : PANEL_CONTENT}>
-            {item?.kind === "thinking" ? details : <div className={cn(PANEL, "divide-y")}>{details}</div>}
+          <TraceCollapsibleContent className={run.length === 1 && item?.kind === "thinking" ? cn(PANEL_CONTENT, "pl-6") : PANEL_CONTENT}>
+            {run.length === 1 && item?.kind === "thinking" ? details : <div className={cn(PANEL, "divide-y")}>{details}</div>}
           </TraceCollapsibleContent>
         </TraceCollapsible>
       ) : (
@@ -560,7 +589,7 @@ function TaskBox({ tasks }: { tasks: Task[] }) {
     <div className="flex flex-col gap-2.5 overflow-hidden rounded-[10px] border px-3.5 py-3" aria-label="Claude's tasks">
       {tasks.map((t) => (
         <div key={t.id} className="flex items-center gap-2.5 text-sm">
-          <span className="flex size-4 shrink-0 items-center justify-center">{TASK_ICON[t.status]}</span>
+          <span className="flex size-4 shrink-0 items-center justify-center"><IconSwap>{TASK_ICON[t.status]}</IconSwap></span>
           <span className={cn("min-w-0 truncate", t.status === "in_progress" ? "text-foreground" : "text-muted-foreground")}>{t.text}</span>
         </div>
       ))}
@@ -682,16 +711,16 @@ type Kind = {
   key: string;
   verb: string;
   meta?: (n: number) => string;
-  /** Counts distinct files; with only one, the summary names it ("edited items.tsx"). */
-  files?: boolean;
+  /** Counts distinct files, and up to how many the summary names ("edited items.tsx and api.ts"). */
+  files?: number;
 };
 
 /** The Claude app's words for each built-in kind of step. Kinds without a count repeat as "searched code 3 times". */
 const KINDS: Record<string, Kind> = {
-  Read: { key: "read", verb: "read", meta: FILES, files: true },
-  Edit: { key: "edit", verb: "edited", meta: FILES, files: true },
-  MultiEdit: { key: "edit", verb: "edited", meta: FILES, files: true },
-  NotebookEdit: { key: "notebook", verb: "edited", meta: counted("a notebook", "notebooks"), files: true },
+  Read: { key: "read", verb: "read", meta: FILES, files: 1 },
+  Edit: { key: "edit", verb: "edited", meta: FILES, files: 2 },
+  MultiEdit: { key: "edit", verb: "edited", meta: FILES, files: 2 },
+  NotebookEdit: { key: "notebook", verb: "edited", meta: counted("a notebook", "notebooks"), files: 1 },
   Bash: { key: "bash", verb: "ran", meta: counted("a command", "commands") },
   PowerShell: { key: "bash", verb: "ran", meta: counted("a command", "commands") },
   Grep: { key: "grep", verb: "searched code" },
@@ -702,9 +731,10 @@ const KINDS: Record<string, Kind> = {
   Task: { key: "agent", verb: "ran", meta: counted("a subagent", "subagents") },
 };
 
+const CREATE: Kind = { key: "create", verb: "created", meta: FILES, files: 2 };
+
 /** A Write that made the file is "created"; one over an existing file, "edited", as the app counts it. */
-const writeKind = (t: AgentToolItem): Kind =>
-  /created successfully/i.test(t.output ?? "") ? { key: "create", verb: "created", meta: FILES, files: true } : KINDS.Edit;
+const writeKind = (t: AgentToolItem): Kind => (/created successfully/i.test(t.output ?? "") ? CREATE : KINDS.Edit);
 
 const FILE_TOOLS = ["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"];
 
@@ -716,10 +746,10 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
  */
 function groupSummary(tools: AgentToolItem[]): Segment[] {
   const parts = new Map<string, { kind: Kind; ids: Set<string>; n: number; failed: number }>();
-  const add = (kind: Kind, id: string, failed: boolean) => {
+  const add = (kind: Kind, id: string, failed: boolean, steps = 1) => {
     const p = parts.get(kind.key) ?? { kind, ids: new Set<string>(), n: 0, failed: 0 };
     p.ids.add(id);
-    p.n++;
+    p.n += steps;
     p.failed += +failed;
     parts.set(kind.key, p);
   };
@@ -732,6 +762,11 @@ function groupSummary(tools: AgentToolItem[]): Segment[] {
       });
       continue;
     }
+    // A command that changed files is an edit, as the app counts it; one that failed is both.
+    if (t.files?.length) {
+      t.files.forEach((f, i) => add(f.created ? CREATE : KINDS.Edit, f.path, false, i ? 0 : 1));
+      if (!t.isError) continue;
+    }
     const kind = t.name === "Write" ? writeKind(t) : KINDS[t.name];
     if (kind) {
       add(kind, kind.files ? str(t.input?.file_path ?? t.input?.notebook_path) || t.id : t.id, t.isError);
@@ -742,10 +777,10 @@ function groupSummary(tools: AgentToolItem[]): Segment[] {
   }
   return summarize(
     [...parts.values()].map(({ kind, ids, n, failed }) => {
-      const one = kind.files && ids.size === 1 ? [...ids][0] : null;
+      const named = kind.files && ids.size <= kind.files ? [...ids].map(baseName) : undefined;
       return {
-        words: one ? kind.verb : kind.meta ? `${kind.verb} ${kind.meta(kind.files ? ids.size : n)}` : kind.verb,
-        file: one ? baseName(one) : undefined,
+        words: named ? kind.verb : kind.meta ? `${kind.verb} ${kind.meta(kind.files ? ids.size : n)}` : kind.verb,
+        files: named,
         // Words without a count say how often instead.
         times: kind.meta ? 1 : n,
         n,
@@ -800,11 +835,15 @@ const PANEL_CONTENT = "mt-1.5 mb-0 ml-0 border-l-0 pr-0 pl-0";
 
 /**
  * A line in the conversation (tool calls, thinking, notices). Lines in a row sit closer
- * together than the gap between replies (conversation.tsx).
+ * together than the gap between replies (conversation.tsx), except one with `pictures` at its end,
+ * which is as tall as they are.
  */
-function Line(props: ComponentProps<typeof Trace>) {
-  return <Trace data-line="" {...props} />;
+function Line({ pictures = false, ...props }: ComponentProps<typeof Trace> & { pictures?: boolean }) {
+  return <Trace data-line={pictures ? "pictures" : ""} {...props} />;
 }
+
+/** The height of a line with pictures at its end: theirs (Thumbnails). */
+const PICTURE_LINE = "min-h-7";
 
 /** The line's sentence, in the tense of the call's state, as shadcn's Tool writes it. */
 function ToolTitle({ item, state, prefix }: { item: AgentToolItem; state: string; prefix?: string }) {
@@ -856,9 +895,13 @@ const lineCount = (out: string | null) => /^\((\d+) lines?\)$/.exec(out?.trim() 
 
 const EDIT_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
 
+type Stat = { added: number; removed: number };
+
 /** Lines a file change added and removed, or null when it isn't one (or it failed). */
-function editStat(item: AgentToolItem): { added: number; removed: number } | null {
+function editStat(item: AgentToolItem): Stat | null {
   const input = item.input ?? {};
+  // A command can fail after it changed files.
+  if (item.files?.length) return addStats(filesOf(item).map((f) => f.stat));
   if (item.isError) return null;
   if (item.patch?.length) {
     const lines = item.patch.flatMap((h) => h.lines);
@@ -874,17 +917,20 @@ function editStat(item: AgentToolItem): { added: number; removed: number } | nul
   return null;
 }
 
-/** Lines added and removed across several changes, or null if none changed a file. */
-function sumStats(tools: AgentToolItem[]) {
-  const stats = tools.map(editStat).filter((s) => s !== null);
+/** Several counts as one, or null when none is known. */
+function addStats(all: (Stat | null)[]): Stat | null {
+  const stats = all.filter((s) => s !== null);
   return stats.length ? { added: stats.reduce((n, s) => n + s.added, 0), removed: stats.reduce((n, s) => n + s.removed, 0) } : null;
 }
 
+/** Lines added and removed across several tool calls, or null if none changed a file. */
+const sumStats = (tools: AgentToolItem[]) => addStats(tools.map(editStat));
+
 /** The secondary text after a line's title: lines changed, or a file's length. */
 function toolDescription(item: AgentToolItem): ReactNode {
-  if (item.isError) return null;
   const stat = editStat(item);
   if (stat) return <DiffStat {...stat} />;
+  if (item.isError) return null;
   const lines = lineCount(item.output);
   if (lines) return plural(Number(lines), "line", "lines");
   return null;
@@ -932,6 +978,10 @@ function toolDetails(item: AgentToolItem, shorten: (t: string) => string, flat =
     if (cmd.includes("\n") || cmd.length > 80) parts.push(<CodeSection key="cmd" title="Command" icon={IconTerminal2} code={cmd} language="bash" wrap maxHeight="20rem" />);
   } else if (!["Read", "Grep", "Glob", "TodoWrite"].includes(item.name) && Object.keys(input).length) {
     parts.push(<CodeSection key="input" title="Input" icon={IconBraces} code={str(input)} language="json" maxHeight="20rem" />);
+  }
+  // The files a command changed, each under its name: the line above says what ran, not which.
+  for (const f of item.files ?? []) {
+    if (f.patch?.length) parts.push(<FileDiff key={`file:${f.path}`} file={shorten(f.path)} rows={rowsFromPatch(f.patch)} language={langOf(f.path)} flat={flat} />);
   }
   // A successful edit's "Edited" says nothing the line doesn't.
   const editDone = ["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(item.name) && !item.isError;
@@ -1012,7 +1062,7 @@ function ToolLine({ item, running, row = false }: { item: AgentToolItem; running
   const details = row || !own?.diffOnly ? toolDetails(item, shorten, true, row, false) : own;
   const pics = item.images ?? [];
   const line = (
-    <TraceLine status={status}>
+    <TraceLine status={status} className={!row && pics.length ? PICTURE_LINE : undefined}>
       <TraceIcon>
         <I />
       </TraceIcon>
@@ -1059,7 +1109,7 @@ function Pictures({ images }: { images: string[] }) {
 function Thumbnails({ images, float = false }: { images: string[]; float?: boolean }) {
   if (!images.length) return null;
   return (
-    <span className={cn("flex shrink-0 gap-1.5", float ? "pointer-events-none absolute -top-1 right-0" : "ml-1")}>
+    <span className={cn("flex shrink-0 gap-1.5", float ? "pointer-events-none absolute top-0 right-0" : "ml-1")}>
       {images.map((src, i) => (
         <img key={i} src={src} alt="" className="h-7 w-11 rounded-[4px] border object-cover object-top" />
       ))}
@@ -1067,9 +1117,37 @@ function Thumbnails({ images, float = false }: { images: string[]; float?: boole
   );
 }
 
-/** A run of tool calls as one summary line (shadcn's Chain of Thought); open it for each call. */
-function ToolGroup({ tools, running }: { tools: AgentToolItem[]; running: boolean }) {
+/** A step in a group's panel. */
+const StepRow = ({ item, running }: { item: Step; running: boolean }) =>
+  item.kind === "tool" ? <ToolLine item={item} running={running} row /> : <ThinkingRow item={item} />;
+
+/** Thinking in a group's panel, as the Claude app shows it there: its first words, opening to all of it. */
+function ThinkingRow({ item }: { item: AgentThinkingItem }) {
+  return (
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger className="w-full rounded-none px-3.5 py-3 focus-visible:ring-inset">
+        <TraceLine status={item.streaming ? "running" : undefined}>
+          <TraceIcon>
+            <IconBrain />
+          </TraceIcon>
+          <TraceTitle>{firstWords(item.text) || "Thinking"}</TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      {/* Lined up with the words above: the row's padding, icon and gap. */}
+      <TraceCollapsibleContent className="m-0 border-l-0 pt-0 pr-3.5 pb-3 pl-[38px]">
+        <Markdown text={item.text} streaming={item.streaming} className="text-muted-foreground" />
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+/** The start of a thought as plain text, for one line. */
+const firstWords = (text: string) => text.slice(0, 300).replace(/[*`#]+/g, "").replace(/\s+/g, " ").trim();
+
+/** A run of steps as one summary line (shadcn's Chain of Thought); open it for each one. */
+function ToolGroup({ steps, running }: { steps: Step[]; running: boolean }) {
   const shorten = useShorten();
+  const tools = steps.filter(isTool);
   const working = running && tools.some((t) => t.output === null && t.approval?.state !== "denied");
   const failed = tools.filter((t) => t.isError).length;
   const last = tools[tools.length - 1];
@@ -1077,11 +1155,11 @@ function ToolGroup({ tools, running }: { tools: AgentToolItem[]; running: boolea
   // The latest pictures the steps sent back, as the Claude app shows them on the line.
   const pics = tools.flatMap((t) => t.images ?? []).slice(-2);
   return (
-    <Line className="relative">
+    <Line className="relative" pictures={pics.length > 0}>
       {/* Closed while it works too: the line says what it's doing now. */}
       <TraceCollapsible>
         <TraceCollapsibleTrigger>
-          <TraceLine status={working ? "running" : undefined}>
+          <TraceLine status={working ? "running" : undefined} className={pics.length ? PICTURE_LINE : undefined}>
             <TraceIcon>
               <IconStack2 />
             </TraceIcon>
@@ -1096,8 +1174,8 @@ function ToolGroup({ tools, running }: { tools: AgentToolItem[]; running: boolea
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className={PANEL_CONTENT}>
           <div className={cn(PANEL, "divide-y")}>
-            {tools.map((t) => (
-              <ToolLine key={t.id} item={t} running={running} row />
+            {steps.map((s) => (
+              <StepRow key={s.id} item={s} running={running} />
             ))}
           </div>
         </TraceCollapsibleContent>
@@ -1107,15 +1185,15 @@ function ToolGroup({ tools, running }: { tools: AgentToolItem[]; running: boolea
   );
 }
 
-/** Claude's thinking (shadcn's Reasoning): "Thinking" while it streams, then "Thought for 4s"; open it to read it. */
-function Thinking({ item }: { item: Extract<AgentItem, { kind: "thinking" }> }) {
+/** Claude's thinking (shadcn's Reasoning): "Thinking" while it streams, then "Thought for 4s" (or, without a time, the Claude app's "Thought process"); open it to read it. */
+function Thinking({ item }: { item: AgentThinkingItem }) {
   const secs = item.durationMs ? Math.max(1, Math.round(item.durationMs / 1000)) : null;
   const line = (
     <TraceLine status={item.streaming ? "running" : undefined}>
       <TraceIcon>
         <IconBrain />
       </TraceIcon>
-      <TraceTitle>{item.streaming ? "Thinking" : secs ? `Thought for ${secs}s` : "Thought"}</TraceTitle>
+      <TraceTitle>{item.streaming ? "Thinking" : secs ? `Thought for ${secs}s` : "Thought process"}</TraceTitle>
     </TraceLine>
   );
   // Nothing to open until the first words arrive.
@@ -1238,7 +1316,7 @@ function UserMessage({ item }: { item: UserItem }) {
                 <Tip label="Rewind to here" align="end">
                   <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon-2xs" className="text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5" aria-label="Rewind to here" disabled={busy}>
-                      {busy ? <Spinner /> : <IconArrowBackUp />}
+                      <IconSwap>{busy ? <Spinner /> : <IconArrowBackUp />}</IconSwap>
                     </Button>
                   </DropdownMenuTrigger>
                 </Tip>
@@ -1347,7 +1425,7 @@ export function ItemView({ item, running }: { item: AgentItem; running: boolean 
     case "tool":
       // Waiting on you: it's in the dock above the message box (PendingDock), not here.
       if (item.approval?.state === "pending") return null;
-      if (item.name === "AskUserQuestion") return <AnsweredQuestions item={item} questions={questionsOf(item)} />;
+      if (item.name === "AskUserQuestion") return isAnswered(item) ? <AnswerCard item={item} questions={questionsOf(item)} /> : <UnansweredQuestions item={item} questions={questionsOf(item)} />;
       if (item.name === "ExitPlanMode") return <PlanLine item={item} />;
       if (cards.ids.has(item.id))
         return (
@@ -1362,7 +1440,7 @@ export function ItemView({ item, running }: { item: AgentItem; running: boolean 
           </Line>
         );
       return (
-        <Line className="relative">
+        <Line className="relative" pictures={!!item.images?.length}>
           <ToolLine item={item} running={running} />
         </Line>
       );
@@ -1396,6 +1474,9 @@ function StatusLine({ icon: I, error, children }: { icon: Icon; error: boolean; 
   );
 }
 
+/** What Claude is told for a question you skipped. */
+const SKIPPED = "(skipped)";
+
 /** The questions an AskUserQuestion call carries, without empty ones. */
 const questionsOf = (item: AgentToolItem) => ((item.input?.questions as AgentQuestion[] | undefined) ?? []).filter((q) => q?.question);
 
@@ -1415,8 +1496,7 @@ export function replyInstead(item: AgentToolItem, text: string) {
 /**
  * The request waiting on you, docked above the message box as in the Claude app: a question, a
  * tool call to allow, or Claude's plan. It floats, so it wears the right-click menu's frosted glass
- * (styles.css, .menu-glass), its 14px corner and 8px padding, rows, sliding hover pill and
- * engraved dividers. Inner cards take the corner less the padding: 6px.
+ * (styles.css, .menu-glass), its 14px corner and 8px padding, and engraved dividers. Inner cards take the corner less the padding: 6px.
  */
 export function PendingDock({ item, projectPath, onOpenPlan }: { item: AgentToolItem; projectPath?: string; onOpenPlan?: () => void }) {
   return (
@@ -1718,10 +1798,10 @@ function AcceptSplit({ onAccept }: { onAccept: (mode: PlanAccept) => void }) {
 
 /**
  * Claude asking you something (AskUserQuestion), one question at a time: its options as menu rows
- * numbered 1 to n, then a row to type your own answer. Click an option or press its number to
- * answer and move on; the last answer sends them all. ‹ › (or the arrow keys) page back and
- * forth, keeping what you picked; × or Esc sets the questions aside. A question that takes several
- * answers ticks them instead, and Next moves on.
+ * numbered 1 to n, then a row to type your own answer. Click an option or press its number to mark
+ * it; Next (or Enter) moves on, and after the last question Send sends them all. A double-click or
+ * a held key counts once, so it never reaches the question after. ‹ › (or the arrow keys) page back
+ * and forth, keeping what you picked; × or Esc sets the questions aside.
  */
 function QuestionDock({ item }: { item: AgentToolItem }) {
   const questions = useMemo(() => questionsOf(item), [item]);
@@ -1730,8 +1810,11 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
   const [picks, setPicks] = useState<number[][]>(() => questions.map(() => []));
   const [typed, setTyped] = useState<string[]>(() => questions.map(() => ""));
   const host = useRef<HTMLDivElement>(null);
-  // Keys go to the dock, not the message box, as soon as a question arrives.
-  useEffect(() => host.current?.focus({ preventScroll: true }), []);
+  // Keys go to the dock, not the message box, as soon as a question arrives, and stay with it when
+  // the focused option isn't in the next one.
+  useEffect(() => {
+    if (!host.current?.contains(document.activeElement)) host.current?.focus({ preventScroll: true });
+  }, [at]);
   if (!n) return null;
   const q = questions[at];
 
@@ -1739,7 +1822,7 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
     answer(item, {
       allow: true,
       answers: Object.fromEntries(
-        questions.map((q, i) => [q.question, t[i].trim() || p[i].map((j) => q.options[j]?.label).filter(Boolean).join(", ") || "(skipped)"]),
+        questions.map((q, i) => [q.question, t[i].trim() || p[i].map((j) => q.options[j]?.label).filter(Boolean).join(", ") || SKIPPED]),
       ),
     });
   /** On to the next question, or send them all after the last. */
@@ -1751,7 +1834,6 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
     const t = typed.map((x, i) => (i === at ? "" : x));
     setPicks(p);
     setTyped(t);
-    if (!q.multiSelect) next(p, t);
   };
   const skip = () => {
     const p = picks.map((x, i) => (i === at ? [] : x));
@@ -1766,6 +1848,7 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
   return (
     <div
       ref={host}
+      data-slot="question-dock"
       tabIndex={-1}
       className="flex min-h-0 flex-col outline-none"
       onKeyDown={(e) => {
@@ -1774,7 +1857,15 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
         if (e.target instanceof HTMLInputElement) return;
         if (/^[1-9]$/.test(e.key)) {
           e.preventDefault();
-          choose(Number(e.key) - 1);
+          if (!e.repeat) choose(Number(e.key) - 1);
+        } else if (e.key === "Enter") {
+          // Enter picks the focused option; once it's picked, Enter is Next or Send. Held down, it does neither.
+          const option = (e.target as Element).closest('[data-slot="dock-option"]');
+          if (e.repeat) e.preventDefault();
+          else if (answered && (e.target === host.current || option?.getAttribute("aria-checked") === "true")) {
+            e.preventDefault();
+            next();
+          }
         } else if (e.key === "ArrowLeft" && at > 0) setAt(at - 1);
         else if (e.key === "ArrowRight" && at < n - 1) setAt(at + 1);
       }}
@@ -1806,8 +1897,9 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
         {q.question}
       </DockHeader>
       <DockDivider />
-      <DockResize role={q.multiSelect ? "group" : "radiogroup"} aria-label={q.question} className="relative isolate">
-        <SidebarHoverPill rows='[data-slot="dock-option"]' className="menu-hover-pill" />
+      <DockResize role={q.multiSelect ? "group" : "radiogroup"} aria-label={q.question} className="relative isolate flex flex-col gap-1">
+        {/* The sidebar's hover and selected row, not the menus': a pick stays on show, so it's kept quiet. */}
+        <SidebarHoverPill rows='[data-slot="dock-option"]' active='[aria-checked="true"]' />
         {q.options.map((o, j) => {
           const on = picks[at].includes(j);
           return (
@@ -1818,7 +1910,7 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
               aria-checked={on}
               data-slot="dock-option"
               onClick={() => choose(j)}
-              className="relative flex w-full cursor-default items-center gap-2.5 rounded-md corner-smooth py-2.5 pr-8 pl-2.5 text-left text-sm outline-hidden select-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="relative flex w-full cursor-default items-center gap-2.5 rounded-md corner-smooth py-2.5 pr-8 pl-2.5 text-left text-sm outline-hidden select-none focus-visible:ring-1 focus-visible:ring-ring aria-checked:bg-sidebar-accent aria-checked:shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--sidebar-foreground)_10%,transparent)]"
             >
               <span className="dock-key">{j + 1}</span>
               <span className="min-w-0 flex-1">
@@ -1843,12 +1935,13 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
             // Your own words stand in for the options.
             if (v && picks[at].length) setPicks(picks.map((x, i) => (i === at ? [] : x)));
           }}
-          onKeyDown={(e) => e.key === "Enter" && typed[at].trim() && next()}
+          onKeyDown={(e) => e.key === "Enter" && !e.repeat && typed[at].trim() && next()}
           placeholder="Something else"
           aria-label="Your own answer"
           className="h-9.5 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
         />
-        <Button size="sm" variant={answered ? "default" : "ghost"} onClick={() => (answered ? next() : skip())}>
+        {/* A double-click's second click would land on the next question's Skip, so it's ignored. */}
+        <Button size="sm" variant={answered ? "default" : "ghost"} onClick={(e) => e.detail < 2 && (answered ? next() : skip())}>
           {!answered ? "Skip" : at < n - 1 ? "Next" : "Send"}
         </Button>
       </div>
@@ -1856,12 +1949,43 @@ function QuestionDock({ item }: { item: AgentToolItem }) {
   );
 }
 
-/** An answered question, as a line that opens to the questions and your answers. */
-function AnsweredQuestions({ item, questions }: { item: AgentToolItem; questions: AgentQuestion[] }) {
-  const answers = item.approval?.answers;
-  const skipped = item.approval?.state !== "allowed";
-  const first = questions[0];
-  const title = skipped ? "Skipped Claude's question" : questions.length === 1 ? `Answered: ${answers?.[first.question] ?? ""}` : `Answered ${questions.length} questions`;
+/** The questions Claude asked and what you answered, as the changed-files card's sibling. */
+function AnswerCard({ item, questions }: { item: AgentToolItem; questions: AgentQuestion[] }) {
+  const answerTo = (q: AgentQuestion) => {
+    const a = item.approval?.answers?.[q.question];
+    return a === SKIPPED ? undefined : a;
+  };
+  const total = questions.length;
+  const answered = questions.filter(answerTo).length;
+  const Icon = answered ? IconCircleCheck : IconHelpCircle;
+  const noun = total === 1 ? "question" : "questions";
+  return (
+    // Outlined, no fill, with the changed-files card's header, paddings and corners. The icon is the
+    // grey of the sidebar's icons.
+    <div className="divide-y overflow-hidden rounded-[10px] border text-sm" aria-label="Your answers">
+      <div className="flex items-center gap-2.5 px-3.5 py-3">
+        <span className="shrink-0 text-foreground/70">
+          <Icon aria-hidden className="size-4" />
+        </span>
+        {answered === 0 ? `Asked ${total} ${noun}` : answered === total ? `Answered ${total} ${noun}` : `Answered ${answered} of ${total} ${noun}`}
+      </div>
+      {questions.map((q) => {
+        const answer = answerTo(q);
+        return (
+          <div key={q.question} className="flex flex-col gap-0.5 px-3.5 py-2.5 wrap-break-word">
+            <p className="text-muted-foreground">{q.question}</p>
+            <p className={answer ? "whitespace-pre-wrap" : "text-muted-foreground"}>{answer || "No answer"}</p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Questions without an answer, as a line that opens to them. */
+function UnansweredQuestions({ item, questions }: { item: AgentToolItem; questions: AgentQuestion[] }) {
+  // Asked in another app, which hasn't saved an answer (yet).
+  const open = !item.approval && item.output === null;
   return (
     <Line>
       <TraceCollapsible>
@@ -1870,14 +1994,14 @@ function AnsweredQuestions({ item, questions }: { item: AgentToolItem; questions
             <TraceIcon>
               <IconHelpCircle />
             </TraceIcon>
-            <TraceTitle>{title}</TraceTitle>
+            <TraceTitle>{open ? "Asked you a question" : "Skipped Claude's question"}</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className={PANEL_CONTENT}>
           <div className={cn(PANEL, "divide-y")}>
             {questions.map((q) => (
               <PanelRow key={q.question} icon={IconHelpCircle}>
-                {q.question} <strong>{answers?.[q.question] ?? "(no answer)"}</strong>
+                {q.question}
               </PanelRow>
             ))}
             <OutcomeRow item={item} />

@@ -177,9 +177,8 @@
     /* Tasks' columns: the sidebar grey, a step below the canvas. */
     --column: var(--sidebar);
     --card-hover: color-mix(in srgb, var(--accent) 50%, var(--card));
-    /* The track behind a segmented control (TabsList): the sidebar grey, so it stays visible on
-       the canvas. */
-    --track: var(--sidebar);
+    /* The track behind every segmented control (TabsList), the same shade as the box round split tabs. */
+    --track: var(--sidebar-well);
     --popover: oklch(1 0 0);
     --popover-foreground: oklch(0.34 0 0);
     --primary: var(--brand);
@@ -250,6 +249,10 @@
     /* A step below --canvas (0.965) so the framed panel still stands off the sidebar. The selected
        item and the border are a step below the sidebar in turn. */
     --sidebar: oklch(0.935 0 0);
+    /* A step darker than the sidebar: the box round split tabs, and every switch's track (--track). */
+    --sidebar-well: oklch(0.9275 0 0);
+    /* Its outline on the sidebar, which it's nearly the shade of: half the sidebar's border. */
+    --sidebar-well-border: color-mix(in srgb, var(--sidebar-border) 50%, transparent);
     --sidebar-foreground: oklch(0.34 0 0);
     --sidebar-primary: var(--brand);
     --sidebar-primary-foreground: var(--brand-foreground);
@@ -299,7 +302,7 @@
     /* No rim and no separate canvas in dark mode (yet). */
     --card-highlight: transparent;
     --canvas: var(--background);
-    --track: var(--muted);
+    --track: var(--sidebar-well);
     --popover: #262626;
     --popover-foreground: oklch(0.96 0 0);
     --primary: var(--brand);
@@ -358,6 +361,8 @@
     --scrim: rgb(0 0 0 / 60%);
     --scrim-media: rgb(0 0 0 / 55%);
     --sidebar: #0c0c0c;
+    --sidebar-well: #0a0a0a;
+    --sidebar-well-border: color-mix(in srgb, var(--sidebar-border) 50%, transparent);
     --sidebar-foreground: oklch(0.96 0 0);
     --sidebar-primary: var(--brand);
     --sidebar-primary-foreground: var(--brand-foreground);
@@ -424,7 +429,7 @@
      tab, command and sidebar items. Text sitting bare in a row next to an icon has no box to
      trim: wrap it in a span. A label the rule can't see (it holds markup, or its icon is
      inside a wrapper such as a key cap) gets data-label by hand. */
-  :where(.items-center:has(> svg)) > :where(span, div, p, label):not(:has(*), [data-slot]),
+  :where(.items-center:has(> :is(svg, [data-icon-swap]))) > :where(span, div, p, label):not(:has(*), [data-slot]),
   [data-label],
   /* A one-line toast's title (its icon and title sit in separate wrappers). With a
      description, the icon stays centred on the two lines. */
@@ -712,6 +717,169 @@
 }
 .drop-zone[data-kind="delete"] {
   --zone: var(--chip-red);
+}
+.drop-zone[data-kind="split"] {
+  --zone: var(--chip-blue);
+}
+/* The split cards over the page while a tab is dragged across it (browser/split-drop.tsx), sized and timed as the
+   user's Zen theme has them. They grow once the pointer is near a side, its card most. */
+.split-card {
+  --card-w: 200px;
+  --card-h: 336px;
+  position: absolute;
+  top: 50%;
+  width: min(var(--card-w), 45%);
+  height: min(var(--card-h), 86%);
+  translate: var(--pull-x, 0px) calc(-50% + var(--pull-y, 0px));
+  transition: width 0.26s cubic-bezier(0.2, 0.9, 0.3, 1), height 0.26s cubic-bezier(0.2, 0.9, 0.3, 1), translate 0.2s cubic-bezier(0.2, 0.9, 0.3, 1),
+    scale 0.2s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.18s ease, background-color 0.15s ease, color 0.15s ease;
+  @starting-style {
+    opacity: 0;
+    scale: 0.94;
+  }
+  &[data-split-card="left"] { left: 44px; }
+  &[data-split-card="right"] { right: 44px; }
+  .split-cards[data-side] & {
+    --card-w: 300px;
+    --card-h: 500px;
+  }
+  .split-cards[data-side] &[data-active] {
+    --card-w: 350px;
+    --card-h: 580px;
+    z-index: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: opacity 0.18s ease;
+  }
+}
+/* A split page's grip: a tab hanging from the middle of its strip, in the strip's colour, with the strip's bottom line
+   running round it, so the two are one shape. The page opens and closes round it (browser/pane-grip.tsx), so it's drawn before that and
+   until after. */
+.pane-grip {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--site-ink, var(--muted-foreground));
+  cursor: grab;
+  touch-action: none;
+  & .pane-grip-shape {
+    position: absolute;
+    left: 0;
+  }
+  & .pane-grip-fill {
+    fill: var(--site-bg, var(--background));
+    transition: fill 0.15s ease;
+  }
+  /* (As the strip's: a groove with a light edge under it in light, one line in dark or in a site's colour.) */
+  & .pane-grip-groove {
+    stroke: var(--border);
+  }
+  & .pane-grip-line {
+    stroke: var(--card-highlight);
+  }
+  .dark &, [data-site-tint] & {
+    & .pane-grip-groove {
+      display: none;
+    }
+    & .pane-grip-line {
+      stroke: var(--site-line, var(--border));
+    }
+  }
+  & > svg:not(.pane-grip-shape) {
+    /* (Over the shape, which is positioned, at full opacity too.) */
+    position: relative;
+    opacity: 0.7;
+    transition: opacity 0.15s ease;
+  }
+  &:hover > svg:not(.pane-grip-shape), &[data-held] > svg:not(.pane-grip-shape) {
+    opacity: 1;
+  }
+  &:not([data-shown]) {
+    visibility: hidden;
+    pointer-events: none;
+    /* (Until the page has closed over it.) */
+    transition: visibility 0s 0.05s;
+  }
+}
+/* A split's two pages: side by side, or one above the other, 8px apart (browser-page.tsx, HALF_GAP). */
+[data-place] {
+  position: absolute;
+  inset: 0;
+  &[data-place="left"] { right: calc(50% + 4px); }
+  &[data-place="right"] { left: calc(50% + 4px); }
+  &[data-place="top"] { bottom: calc(50% + 4px); }
+  &[data-place="bottom"] { top: calc(50% + 4px); }
+}
+/* A split's page dragged by its grip (browser/pane-grip.tsx), after the user's Zen theme: the two dim where they are,
+   the one in hand most, and once it's let go they glide to their new places. */
+[data-pane-drag] > [data-pane] {
+  transition: inset 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
+  & > :is(.pane-strip, .pane-page) {
+    transition: opacity 0.2s ease-out;
+  }
+}
+[data-pane-drag="held"] > [data-pane] > :is(.pane-strip, .pane-page) {
+  opacity: 0.85;
+}
+[data-pane-drag="held"] > [data-dragged] > :is(.pane-strip, .pane-page) {
+  opacity: 0.2;
+}
+/* (The page's picture keeps its size, from the corner, until there's one of the page at its new size.) */
+[data-pane-drag] .page-still {
+  background-image: none !important;
+  & > :is(img, canvas) {
+    width: var(--picture-w, 100%);
+    height: var(--picture-h, 100%);
+    max-width: none;
+  }
+}
+/* Where it would go: the half of the other page by the edge it's near, or all of it to change the two over. The
+   split cards' surface (.split-card), just inside the page's edge. */
+.pane-zone {
+  z-index: 1;
+  pointer-events: none;
+  & > .drop-zone {
+    position: absolute;
+    inset: 0;
+    margin: 3px;
+    border-radius: 7px;
+    transition: inset 0.26s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.15s ease;
+    @starting-style {
+      opacity: 0;
+    }
+    &[data-to="left"] { right: 50%; }
+    &[data-to="right"] { left: 50%; }
+    &[data-to="top"] { bottom: 50%; }
+    &[data-to="bottom"] { top: 50%; }
+  }
+  & .drop-zone-line {
+    border-radius: 4px;
+  }
+}
+.pane-picture {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-overlay);
+  width: 160px;
+  height: 90px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #fff;
+  pointer-events: none;
+  & > img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: left top;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-pane-drag] > [data-pane], [data-pane-drag] > [data-pane] > :is(.pane-strip, .pane-page), .pane-zone > .drop-zone {
+    transition: none;
+  }
 }
 .drop-zone-line {
   position: absolute;
@@ -1149,6 +1317,23 @@ html.menu-layer #root {
   border-left: 1px solid var(--menu-groove);
   border-right: 1px solid var(--menu-groove-light);
 }
+/* Either divider, a little stronger, for flat surfaces rather than glass (Settings, the sidebar's footer).
+   Each theme lifts the edge that shows there: the groove in light, the light edge in dark. In dark the
+   groove is also 1.5px, as 1px of it is lost against a near-black surface. The dark variant, not .dark, so
+   it covers Mixed's dark sidebar too; the groove is set again there because Mixed inherits the light one. */
+.menu-divider-strong {
+  --menu-groove: var(--border-strong);
+  @variant dark {
+    --menu-groove: rgb(0 0 0 / 45%);
+    --menu-groove-light: var(--input);
+    &.menu-divider {
+      border-top-width: 1.5px;
+    }
+    &.menu-divider-upright {
+      border-left-width: 1.5px;
+    }
+  }
+}
 /* The request dock's keys (code/items.tsx QuestionDock): an option's number, or the pencil on the
    typing row, in a 20px chip as tall as the row's line, a faint step of the text colour on the glass
    with the rows' 6px corner less a little. */
@@ -1368,7 +1553,8 @@ html.menu-layer #root {
   color: var(--cb-text);
 }
 /* (the glyph takes the tile's text colour, unless it has its own, like a status icon) */
-.cb-tile > svg {
+.cb-tile > :is(svg, [data-icon-swap]),
+.cb-tile > [data-icon-swap] svg {
   width: 14px;
   height: 14px;
 }
@@ -1949,6 +2135,38 @@ html.menu-layer #root {
   margin-top: 8px;
 }
 
+/* Lists: the bullet or number starts at the reply's left edge and wrapped lines hang under the
+   text. Drawn here because the browser's own marker can't be placed exactly. */
+.reply-md :is(ul, ol) {
+  padding-inline-start: 0;
+  list-style: none;
+}
+.reply-md li:not(.task-list-item) {
+  position: relative;
+}
+.reply-md ul > li:not(.task-list-item) {
+  padding-left: 13px;
+}
+.reply-md ol > li:not(.task-list-item) {
+  padding-left: 1.75em;
+}
+.reply-md ul > li:not(.task-list-item)::before {
+  content: "";
+  position: absolute;
+  top: calc(0.5lh - 2.5px);
+  left: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.reply-md ol > li:not(.task-list-item)::before {
+  content: counter(list-item) ".";
+  position: absolute;
+  left: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Quotes: upright text, and in place of Streamdown's square 4px border a 3px bar with round
    ends, 10px from the text. */
 .reply-md blockquote {
@@ -2071,6 +2289,38 @@ html.menu-layer #root {
   color: var(--site-ink);
 }
 
+/* Split tabs: each page is a card with a strip of its own (browser-page.tsx, title-bar.tsx). The address is centred,
+   the strip's two ends as wide as the left one's four buttons; a narrow card gives it what its buttons leave. */
+[data-pane] {
+  container: pane / inline-size;
+}
+.pane-strip {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  /* The title gives way before the site does. */
+  .docked-label {
+    padding-inline: 2rem;
+  }
+  .docked-title {
+    max-width: none;
+    flex-shrink: 10000;
+  }
+}
+@container pane (min-width: 30rem) {
+  .pane-strip {
+    grid-template-columns: minmax(130px, 1fr) minmax(0, 44rem) minmax(130px, 1fr);
+  }
+}
+@container pane (max-width: 34rem) {
+  .pane-strip .docked-title {
+    display: none;
+  }
+}
+@container pane (max-width: 30rem) {
+  .pane-strip .docked-label {
+    padding-inline: 1rem;
+  }
+}
+
 /* The loading glow in the docked address bar, from Zen's (Zia's zia-urlbar.css): a 1.5px line along the
    bottom with a soft glow at its head, moving left to right with --load-p (loading-glow.tsx). The head's
    glow is two half-ellipses either side of the line's end, the tint a wider one behind it; the whole thing
@@ -2179,7 +2429,7 @@ html.menu-layer #root {
 
 /* Browser tabs respond individually; Relay's other sidebar rows still share their sliding pill.
    Like Zen, tabs grow subtly on hover using scale independently of Motion's layout transform. */
-[data-browser-tab], [data-tab-ghost] {
+:is([data-browser-tab], [data-tab-ghost], .split-box) {
   --tab-hover-scale: 1.03;
   --tab-close-inset: 4px;
   --tab-close-size: 28px;
@@ -2219,6 +2469,28 @@ html.menu-layer #root {
   background-color: var(--tab-selected-fill);
 }
 :is([data-browser-tab]:is(:hover, :has(:focus-visible)), [data-tab-ghost]:not([data-fades])) .browser-tab-button { padding-right: calc(var(--tab-close-size) + var(--tab-close-inset) + 4px); }
+/* A split's two tabs sit in one box, a little bigger than they are and a step darker than the sidebar. The tabs look
+   and grow like any others, and the box grows round them while either is hovered. Its row has no height: the list's
+   gaps on both sides of it are the room above, and the margin after the tabs is the room below. */
+.split-box {
+  --split-pad: 4px;
+  position: relative;
+  height: 0;
+  & > div {
+    position: absolute;
+    inset-inline: calc(-1 * var(--split-pad));
+    top: 0;
+    height: calc(2 * 2.25rem + 0.25rem + 2 * var(--split-pad));
+    border-radius: calc(var(--radius-md) + var(--split-pad));
+    background-color: var(--sidebar-well);
+    box-shadow: inset 0 0 0 1px var(--sidebar-well-border);
+    transition: scale 100ms ease-out;
+  }
+}
+[data-split="second"]:not([data-tab-exiting]) + * { margin-top: 4px; }
+@media (hover: hover) {
+  .split-box:is(:hover, :has(+ [data-split]:hover), :has(+ * + [data-split]:hover)) > div { scale: var(--tab-hover-scale); }
+}
 /* Unloaded: a grey, faded icon and a dimmer label, clearly apart from loaded tabs. */
 .browser-tab-unloaded > :is(img, svg, span) { transition: opacity 200ms var(--ease-out-soft), filter 200ms var(--ease-out-soft); }
 .browser-tab-unloaded > :is(img, svg) { opacity: .25; filter: grayscale(1); }
@@ -2240,7 +2512,7 @@ html.menu-layer #root {
 [data-browser-tab] .browser-tab-close:is(:hover, :focus-visible) { opacity: 1; background-color: color-mix(in srgb, var(--sidebar-foreground) 10%, transparent); }
 [data-browser-tab] .browser-tab-close:is(:hover, :focus-visible) > svg { scale: 1.12; }
 @media (prefers-reduced-motion: reduce) {
-  [data-browser-tab], [data-tab-ghost] { --tab-hover-scale: 1; transition: none; }
+  :is([data-browser-tab], [data-tab-ghost], .split-box) { --tab-hover-scale: 1; transition: none; }
   :root:not([data-dragging-card]) [data-browser-tab]:has(.browser-tab-button:active):not([data-tab-exiting]) { scale: none; }
   [data-browser-tab] .browser-tab-close > svg { scale: 1; transition: none; }
 }
