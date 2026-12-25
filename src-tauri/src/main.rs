@@ -285,6 +285,7 @@ fn main() {
             agent::agent_connections,
             agent::agent_session_context,
             agent::agent_items,
+            agent::agent_deleted_elsewhere,
             agent::agent_send,
             agent::agent_stop,
             agent::agent_answer,

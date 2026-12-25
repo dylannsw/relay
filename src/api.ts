@@ -527,6 +527,8 @@ export const api = {
     /** How full a session's context window is; read now for one that isn't running (the session event follows). */
     context: (sessionId: string, force = false) => call<ContextUsage | null>("agent_session_context", { sessionId, force }),
     items: (sessionId: string) => call<AgentConversation>("agent_items", { sessionId }),
+    /** Which of these are imported chats their own app has deleted. */
+    deletedElsewhere: (sessionIds: string[]) => call<string[]>("agent_deleted_elsewhere", { sessionIds }),
     /** `model` and `effort` are the composer's picks; null leaves them to Claude Code's defaults. */
     /** `images`: pictures attached to the message, as data URLs. */
     send: (sessionId: string, text: string, model: string | null = null, effort: string | null = null, images: string[] = []) =>

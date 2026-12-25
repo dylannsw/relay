@@ -3,13 +3,11 @@ import { IconTrash } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { errorText } from "@/api";
 import { deleteSession } from "@/agent/store";
-import type { AgentProvider, AgentSession } from "@/agent/types";
+import { AGENTS } from "@/agent/model-pick";
+import type { AgentSession } from "@/agent/types";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FlapBoard } from "./flap-board";
-
-/** Where each agent's chats are imported from, and so deleted. */
-const APP: Record<AgentProvider, string> = { claude: "Claude", codex: "Codex", gemini: "Antigravity" };
 
 /**
  * An imported chat its own app has deleted. Relay only ever reads that app's copy, so there's nothing
@@ -32,7 +30,7 @@ export function MissingChat({ session }: { session: AgentSession }) {
           <FlapBoard />
         </EmptyMedia>
         <EmptyTitle>Session deleted</EmptyTitle>
-        <EmptyDescription>This session was deleted in {APP[session.provider]}, it can no longer be shown or continued in Relay.</EmptyDescription>
+        <EmptyDescription>This session was deleted in {AGENTS[session.provider].app}, it can no longer be shown or continued in Relay.</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
         <Button variant="destructive" disabled={busy} onClick={remove}>

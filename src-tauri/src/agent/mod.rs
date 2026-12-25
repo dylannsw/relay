@@ -1456,10 +1456,14 @@ impl Agent {
         let items = self.items(session_id)?;
         // Read first: a chat that still gives its messages is there, wherever its app keeps it now.
         // One that gives none may only have failed to read (Codex didn't start), so its file decides.
-        let missing = self.live_for(session_id).is_none()
-            && !items.iter().any(|i| matches!(i.body, ItemBody::User { .. }))
-            && self.db(|c| store::session(c, session_id)).is_ok_and(|s| s.is_imported() && !self.still_saved(&s));
+        let missing = !items.iter().any(|i| matches!(i.body, ItemBody::User { .. })) && self.deleted_elsewhere(session_id);
         Ok(Conversation { items, missing })
+    }
+
+    /// Whether this is an imported chat its own app has deleted.
+    fn deleted_elsewhere(&self, session_id: &str) -> bool {
+        self.live_for(session_id).is_none()
+            && self.db(|c| store::session(c, session_id)).is_ok_and(|s| s.is_imported() && !self.still_saved(&s))
     }
 
     /// Whether the app an imported chat came from still has its file. When there's no telling where
@@ -2351,6 +2355,16 @@ pub async fn agent_codex_models(agent: Ag<'_>) -> Result<Vec<codex::Model>> {
         .map_err(|e| msg(e.to_string()))?
 }
 
+/// Which of these sessions are imported chats their own app has deleted. Only looks for their files,
+/// so it's quick enough to ask before a dialog opens.
+#[tauri::command]
+pub async fn agent_deleted_elsewhere(agent: Ag<'_>, session_ids: Vec<String>) -> Result<Vec<String>> {
+    let agent = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || session_ids.into_iter().filter(|id| agent.deleted_elsewhere(id)).collect())
+        .await
+        .map_err(|e| msg(e.to_string()))
+}
+
 #[tauri::command]
 pub async fn agent_items(agent: Ag<'_>, session_id: String) -> Result<Conversation> {
     let agent = agent.inner().clone();
@@ -2681,6 +2695,7 @@ mod tests {
         // Its file deleted by the other app, it's missing rather than an empty chat, and the UI is
         // told. A card Relay kept for it doesn't make it look alive. Back again, it opens as before.
         assert!(!agent.conversation(id).unwrap().missing);
+        assert!(!agent.deleted_elsewhere(id));
         agent.check_files();
         let saved = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
@@ -2690,6 +2705,7 @@ mod tests {
         let changes = Item { id: "ch1".into(), session_id: id.into(), seq: 0, created_at: 1, body: ItemBody::Changes { files: vec![] } };
         agent.db(|c| store::save_changes(c, &changes)).unwrap();
         assert!(agent.conversation(id).unwrap().missing);
+        assert!(agent.deleted_elsewhere(id));
         std::fs::write(&path, saved).unwrap();
         assert!(!agent.conversation(id).unwrap().missing);
 

@@ -10,11 +10,11 @@ import type { AgentProvider, AgentSession } from "./types";
 /** Who makes a model, for its icon. */
 export type Provider = "anthropic" | "openai" | "google";
 
-/** Each agent's maker (for its icon) and its name in the UI. */
-export const AGENTS: Record<AgentProvider, { maker: Provider; name: string }> = {
-  claude: { maker: "anthropic", name: "Claude" },
-  codex: { maker: "openai", name: "Codex" },
-  gemini: { maker: "google", name: "Gemini" },
+/** Each agent's maker (for its icon), its name in the UI, and the app its chats are imported from. */
+export const AGENTS: Record<AgentProvider, { maker: Provider; name: string; app: string }> = {
+  claude: { maker: "anthropic", name: "Claude", app: "Claude" },
+  codex: { maker: "openai", name: "Codex", app: "Codex" },
+  gemini: { maker: "google", name: "Gemini", app: "Antigravity" },
 };
 
 /** Every agent, in the order the model menu lists them. */

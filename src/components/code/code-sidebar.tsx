@@ -48,9 +48,28 @@ import { ease } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { Tip } from "@/components/tip";
 
-/** What's waiting for you to confirm deleting: one session, or every session in a project. */
-type Deleting = { sessions: AgentSession[]; project?: AgentProject } | null;
+/** What to delete: one session, or every session in a project. */
+type Doomed = { sessions: AgentSession[]; project?: AgentProject };
 
+/** What the delete dialog says will happen. `gone`: imported chats already deleted in their own app. */
+function deleteText({ sessions, project }: Doomed, gone: string[]) {
+  const imported = sessions.filter(isImported);
+  const kept = imported.length - gone.length;
+  if (!project) {
+    const s = sessions[0]!;
+    const title = `"${s.title || "New session"}"`;
+    if (!imported.length) return `${title} and its history will be deleted for good. Archive it instead to keep it.`;
+    if (kept) return `${title} will be removed from Relay. The chat itself stays in the app it came from, and you can import it again.`;
+    return `${title} will be removed from Relay. It was already deleted in ${AGENTS[s.provider].app}, so you can't import it again.`;
+  }
+  const every = `Every session in ${project.name}`;
+  if (imported.length === sessions.length) {
+    if (!kept) return `${every} will be removed from Relay. The chats were already deleted in the apps they came from, so you can't import them again.`;
+    return `${every} will be removed from Relay. The chats stay in the apps they came from, and you can import them again${gone.length ? ", except any already deleted there" : ""}.`;
+  }
+  const except = kept ? `, except chats you imported, which stay in the apps they came from${gone.length ? " unless already deleted there" : ""}` : "";
+  return `${every} and their history will be deleted for good${except}. Archive them instead to keep them.`;
+}
 
 /**
  * At the foot of the sidebar in Code mode: the sessions you archived, read when it opens. Picking one
@@ -304,7 +323,7 @@ function ProjectItem({ project, sessions, all, selectedId, done, onDelete, onRem
   all: AgentSession[];
   selectedId: string | null;
   done: Record<string, true>;
-  onDelete: (d: Deleting) => void;
+  onDelete: (d: Doomed) => void;
   onRemove: () => void;
 }) {
   const [open, setOpenState] = useState(() => !readClosed().includes(project.id));
@@ -412,7 +431,14 @@ export function CodeSidebarItems() {
     selectedId: useAgent((s) => s.selectedId),
     done: useAgent((s) => s.done),
   };
-  const [deleting, setDeleting] = useState<Deleting>(null);
+  // Waiting for you to confirm, with what the dialog says about it.
+  const [deleting, setDeleting] = useState<(Doomed & { text: string }) | null>(null);
+  // Asked before the dialog opens, so its words never change under you.
+  const askDelete = async (doomed: Doomed) => {
+    const imported = doomed.sessions.filter(isImported).map((s) => s.id);
+    const gone = imported.length ? await api.agent.deletedElsewhere(imported).catch(() => []) : [];
+    setDeleting({ ...doomed, text: deleteText(doomed, gone) });
+  };
   const [busy, setBusy] = useState(false);
   // The folder waiting for you to confirm removing it, with its sessions.
   const [removing, setRemoving] = useState<{ project: AgentProject; sessions: AgentSession[] } | null>(null);
@@ -437,9 +463,6 @@ export function CodeSidebarItems() {
     }
   };
   const one = deleting?.sessions.length === 1 && !deleting.project;
-  // Chats imported from another app are only removed from Relay; theirs stay.
-  const allImported = !!deleting?.sessions.length && deleting.sessions.every(isImported);
-  const someImported = !!deleting?.sessions.some(isImported);
   const [importing, setImporting] = useState(false);
 
   return (
@@ -477,7 +500,7 @@ export function CodeSidebarItems() {
               all={agent.sessions}
               selectedId={agent.selectedId}
               done={agent.done}
-              onDelete={setDeleting}
+              onDelete={(d) => void askDelete(d)}
               onRemove={() => {
                 const sessions = byProject.get(p.id) ?? [];
                 // With nothing in it, it just goes; with sessions, you confirm first.
@@ -515,13 +538,7 @@ export function CodeSidebarItems() {
               {one ? "Delete session?" : `Delete ${deleting?.sessions.length} sessions?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {one
-                ? allImported
-                  ? `"${deleting?.sessions[0]?.title || "New session"}" will be removed from Relay. The chat itself stays in the app it came from, and you can import it again.`
-                  : `"${deleting?.sessions[0]?.title || "New session"}" and its history will be deleted for good. Archive it instead to keep it.`
-                : allImported
-                  ? `Every session in ${deleting?.project?.name} will be removed from Relay. The chats stay in the apps they came from, and you can import them again.`
-                  : `Every session in ${deleting?.project?.name} and their history will be deleted for good${someImported ? ", except chats you imported, which stay in the apps they came from" : ""}. Archive them instead to keep them.`}
+              {deleting?.text}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
