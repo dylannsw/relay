@@ -676,6 +676,10 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "history_clear":
       if (args.sinceMs == null) mockHistory.length = 0;
       return delay(undefined) as Promise<T>;
+    case "default_browser":
+      return delay("other") as Promise<T>;
+    case "open_default_browser_settings":
+      return delay(undefined) as Promise<T>;
     case "history_count":
       return delay(mockHistory.length) as Promise<T>;
     case "save_history_config":

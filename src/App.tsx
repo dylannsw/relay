@@ -8,6 +8,7 @@ import { folderLabel } from "@/folders";
 import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } from "@/shortcuts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { PageToasts } from "@/browser/page-toasts";
+import { useWebLinks } from "@/browser/default-browser";
 import { toggleLibrary } from "@/library/store";
 import { startDownloads } from "@/downloads/store";
 import { WindowStrip } from "@/components/title-bar";
@@ -105,6 +106,10 @@ export default function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>();
   const [syncing, setSyncing] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  /** A link from another app came during the sign-in: with Relay the default browser, Google's page is that link. */
+  const [signInHere, setSignInHere] = useState(false);
+  /** The sign-in's dialog steps aside for its page in a tab, and is back (with Cancel) on any other page. */
+  const signInDialog = signingIn && !(signInHere && view.kind === "browser");
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandMode, setCommandMode] = useState<CommandBarMode>("search");
   /** Clean up: the account being tidied (null = every account) and which folder's senders. */
@@ -616,6 +621,7 @@ export default function App() {
   // ----- accounts & sync -----
 
   const addAccount = async () => {
+    setSignInHere(false);
     setSigningIn(true);
     try {
       const a = await api.addAccount();
@@ -726,7 +732,7 @@ export default function App() {
   keyHandler.current = (e: KeyboardEvent) => {
     // A key replayed from a web page (browser store) may come from window, which isn't an element.
     const t = e.target instanceof HTMLElement ? e.target : document.body;
-    if (draft || settingsOpen || signingIn) return;
+    if (draft || settingsOpen || signInDialog) return;
     if (t.closest("[role=dialog]:not([data-reader]), [role=alertdialog]")) return;
     // Ctrl+Tab / Ctrl+Shift+Tab: the next or previous sidebar item, from anywhere (even while typing).
     // In Code the sidebar lists sessions, so it steps through those instead.
@@ -867,12 +873,20 @@ export default function App() {
 
   // ----- render -----
 
+  // A link opened in another app shows at once, over Settings or the command bar. A message being written stays open.
+  useWebLinks(() => {
+    setSettingsOpen(false);
+    setSettingsSection(undefined);
+    setCommandOpen(false);
+    setSignInHere(true);
+  });
+
   // A Raycast link opens Add bookmark once nothing else is in the way.
   useEffect(() => {
-    if (!bookmarkHandoff.url || draft || settingsOpen || commandOpen || signingIn || bookmarkUi().dialog) return;
+    if (!bookmarkHandoff.url || draft || settingsOpen || commandOpen || signInDialog || bookmarkUi().dialog) return;
     openBookmarkDialog({ kind: "add", url: bookmarkHandoff.url });
     bookmarkHandoff.close();
-  }, [bookmarkHandoff, draft, settingsOpen, commandOpen, signingIn, bookmarkRequests.dialog]);
+  }, [bookmarkHandoff, draft, settingsOpen, commandOpen, signInDialog, bookmarkRequests.dialog]);
 
   // A board asked for from anywhere opens Bookmarks; the page selects the board itself.
   const destinationSeq = bookmarkRequests.destination?.seq;
@@ -1186,7 +1200,7 @@ export default function App() {
         />
         </Suspense>
       )}
-      {signingIn && <SignInDialog onCancel={() => void api.cancelSignIn()} />}
+      {signInDialog && <SignInDialog onCancel={() => void api.cancelSignIn()} />}
 
       {/* The window-wide shockwave: over the whole app (title bar, sidebar, page) and under toasts. It
           frames itself against this box, takes the window's corners for its edge line, and lights the

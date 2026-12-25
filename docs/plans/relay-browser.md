@@ -42,6 +42,7 @@ The two opt-in tests create hidden windows with temporary profiles. The first us
 
 | Date | Done |
 | --- | --- |
+| 2026-12-25 | Relay can be Windows' default browser. The installer registers it for http and https (`src-tauri/windows/installer-hooks.nsh`; removed on uninstall, kept through updates). Windows starts Relay with the link; `src-tauri/src/default_browser.rs` accepts a lone web address, from a first start or one handed over by a second, and `src/browser/default-browser.ts` opens it in a tab in front, closing Settings and the command bar. Settings > Browser > Default browser shows the state and opens Relay's page in Windows Settings; "Open links in" is hidden while Relay is the default. The Google sign-in dialog steps aside while its page is a Relay tab. |
 | 2026-12-25 | The title bar's buttons have Relay's own tooltips (`StripTip`, strip-tip.tsx) instead of the system's, on every screen. One is 5px below its button, as any tooltip is (below the title bar by the hovered button's own gap was tried and looked too far), and stays within the bar's padding. Over a page the layer draws it (surface `tooltip`); its shadow stops at the button's edge (`data-layer-top`), or the layer would take the pointer from the button. |
 | 2026-12-25 | Reopen Closed Tab: Ctrl+Shift+T (not Ctrl+Shift+Z, which is Redo on many sites) anywhere but in a text field (with a page in focus too, can be rebound), in a tab's menu and in the command bar. The last 25 closed are kept on the device through restarts (`closed-tabs.ts`), and come back one at a time, in front and where they were. Clearing history or browser data forgets them. A page that closed itself isn't kept. The address and title come back, not the tab's back and forward history: WebView2 can't restore it. |
 | 2026-12-25 | Copy the page's link: an icon at the left end of the docked address, on hover like Site settings at the right, and Ctrl+Shift+C (`copyLink`, with a page in focus too, can be rebound). Tasks' copy-as-prompt has the same default, so a shortcut can now belong to one page (`only`, shortcuts.ts) and two for different pages can share a key. The text is put on the clipboard from Rust (`clipboard_write_text`): the web clipboard refuses while a page has the keyboard. |
@@ -172,7 +173,7 @@ Native tabs, sidebar navigation, shared command and address bar, bookmarks, link
 - [ ] Library: the Filter panel (When, Sort by), a row's right-click menu (Forget Site Data) and Ctrl-click to open in the background. Zen's Closed tabs source was left out.
 - [ ] Add find in page, zoom controls and per-site permission management.
 - [ ] Validate look-alike domain handling and full-screen warnings.
-- [ ] Offer registration as a Windows default-browser candidate.
+- [x] Offer registration as a Windows default-browser candidate (web links only, not `.html` or PDF files). Still to check on the installed app: links while Relay is closed, and adding a Gmail account with Relay as the default.
 
 ## Stage 3: Extras (when wanted)
 

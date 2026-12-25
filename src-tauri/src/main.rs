@@ -13,6 +13,7 @@ mod commands;
 mod config;
 mod crypt;
 mod db;
+mod default_browser;
 mod dictation;
 mod error;
 mod feeds;
@@ -45,7 +46,8 @@ fn main() {
     // the first plugin. Left out of dev builds, which share the identifier and would otherwise
     // just focus the installed Relay.
     #[cfg(any(not(debug_assertions), all(windows, not(dev))))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        default_browser::receive(app, args);
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.unminimize();
             let _ = w.show();
@@ -56,6 +58,7 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_deep_link::init());
     builder
         .manage(bookmark_handoff::PendingHandoffs::default())
+        .manage(default_browser::PendingLinks::default())
         .register_asynchronous_uri_scheme_protocol(bookmarks::MEDIA_SCHEME, bookmarks::respond)
         // The Code page's previews and visuals, in an origin of their own (see frames.rs).
         .register_uri_scheme_protocol(frames::SCHEME, frames::respond)
@@ -88,6 +91,7 @@ fn main() {
         .setup(|app| {
             #[cfg(windows)]
             bookmark_handoff::register(app.handle())?;
+            default_browser::receive(app.handle(), std::env::args());
             let state = Arc::new(state::AppState::init(app.handle())?);
             app.manage(state.clone());
             sync::spawn_background(app.handle().clone(), state.clone());
@@ -119,6 +123,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bookmark_handoff::take_bookmark_handoffs,
+            default_browser::take_web_links,
+            default_browser::default_browser,
+            default_browser::open_default_browser_settings,
             browser::browser_clear,
             bookmarks::capture::bookmark_image_preview,
             browser::browser_decide,

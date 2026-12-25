@@ -293,7 +293,7 @@ pub struct Opened {
 }
 
 /// Only web addresses: no `file:`, `javascript:`, `data:` or app schemes from Relay's side.
-fn web_url(url: &str) -> Result<url::Url> {
+pub(crate) fn web_url(url: &str) -> Result<url::Url> {
     let parsed = url::Url::parse(url).map_err(|_| crate::error::msg("That isn't a web address."))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(crate::error::msg("Remove credentials from the web address."));

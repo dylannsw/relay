@@ -74,6 +74,12 @@ export interface Config {
   history: HistoryConfig;
 }
 
+/** A link opened in another app while Relay is the default browser. */
+export type WebLink = { kind: "open"; url: string } | { kind: "invalid" };
+
+/** What opens web links in Windows; `unregistered` when Windows doesn't list Relay as a browser. */
+export type DefaultBrowser = "relay" | "other" | "unregistered";
+
 /** Settings > Browser > History. */
 export interface HistoryConfig {
   /** Remember the pages you visit. */

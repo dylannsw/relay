@@ -20,6 +20,8 @@ import type {
   Place,
   Config,
   HistoryConfig,
+  DefaultBrowser,
+  WebLink,
   HistorySuggestion,
   HistoryVisit,
   FileInfo,
@@ -398,6 +400,12 @@ export const api = {
     count: () => call<number>("history_count"),
     saveConfig: (history: HistoryConfig) => call<Config>("save_history_config", { history }),
   },
+
+  takeWebLinks: () => isTauri ? invoke<WebLink[]>("take_web_links") : Promise.resolve([]),
+  onWebLinkQueued: (cb: () => void): Promise<() => void> =>
+    isTauri ? listen("web-link-queued", () => cb()) : Promise.resolve(() => {}),
+  defaultBrowser: () => call<DefaultBrowser>("default_browser"),
+  openDefaultBrowserSettings: () => call<void>("open_default_browser_settings"),
 
   openExternal: (url: string) =>
     isTauri ? openUrl(url) : Promise.resolve(void window.open(url, "_blank", "noopener")),

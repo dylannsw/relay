@@ -117,6 +117,7 @@ import { clearSiteColors, TINTS, useTintMode, setTintMode, type TintMode } from 
 import { forgetClosed } from "@/browser/closed-tabs";
 import { clearBrowserSession } from "@/browser/session";
 import { setTitleOnly, useTitleOnly } from "@/browser/bar";
+import { useDefaultBrowser } from "@/browser/default-browser";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
@@ -1289,24 +1290,40 @@ function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: Chat
   );
 }
 
-/** Browser > General: where links open, the toolbar, and sleeping and unloading tabs. */
+const DEFAULT_BROWSER = {
+  relay: "Links from your other apps open in Relay.",
+  other: "Open links from your other apps in Relay. You make the choice in Windows Settings.",
+  unregistered: "Windows doesn't list Relay as a browser yet. Installing the latest version of Relay adds it.",
+} as const;
+
+/** Browser > General: the default browser, where links open, the toolbar, and sleeping and unloading tabs. */
 function BrowserTab() {
+  const defaultBrowser = useDefaultBrowser();
   const target = useLinkTarget();
   const times = useSleepTimes();
   const tint = useTintMode();
   const titleOnly = useTitleOnly();
   return (
     <div className="flex flex-col divide-y">
-      <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
-        <Select value={target} onValueChange={(v) => setLinkTarget(v as LinkTarget)}>
-          <SelectTrigger aria-label="Open links in"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {(Object.keys(LINK_TARGETS) as LinkTarget[]).map((id) => (
-              <SelectItem key={id} value={id}>{LINK_TARGETS[id]}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <SettingRow title="Default browser" description={DEFAULT_BROWSER[defaultBrowser ?? "other"]}>
+        <Button size="sm" variant="outline" disabled={!defaultBrowser || defaultBrowser === "unregistered"}
+          onClick={() => void api.openDefaultBrowserSettings().catch((e) => toast.error(errorText(e)))}>
+          {defaultBrowser === "relay" ? "Change" : "Set as default"}
+        </Button>
       </SettingRow>
+      {/* With Relay the default browser, both choices are Relay. */}
+      {defaultBrowser !== "relay" && (
+        <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
+          <Select value={target} onValueChange={(v) => setLinkTarget(v as LinkTarget)}>
+            <SelectTrigger aria-label="Open links in"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {(Object.keys(LINK_TARGETS) as LinkTarget[]).map((id) => (
+                <SelectItem key={id} value={id}>{LINK_TARGETS[id]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+      )}
       <SettingRow title="Show only the page title" description="The address bar shows the page's title instead of its domain and title. Pages without a title still show their domain.">
         <Switch checked={titleOnly} onCheckedChange={setTitleOnly} aria-label="Show only the page title" />
       </SettingRow>
