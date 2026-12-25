@@ -242,7 +242,7 @@ export function MailReader(p: Props) {
                               <button
                                 type="button"
                                 onClick={() => p.onDownload(a.id)}
-                                className="flex min-w-0 items-center gap-3 rounded-xl border p-3 text-left transition-colors duration-150 hover:bg-accent/60"
+                                className="flex min-w-0 items-center gap-3 rounded-xl border p-3 text-left hover:bg-accent/60"
                               >
                                 <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
                                   <IconFile />

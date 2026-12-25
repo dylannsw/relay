@@ -214,7 +214,7 @@ const Section = memo(function Section({
                 type="button"
                 onClick={() => onPick(st)}
                 aria-label={st.emoji ? `${st.emoji} sticker` : "Sticker"}
-                className="group/tile flex aspect-square items-center justify-center rounded-lg transition-colors hover:bg-tint-hover"
+                className="group/tile flex aspect-square items-center justify-center rounded-lg hover:bg-tint-hover"
               >
                 <Tile sticker={st} size={56} hover root={root} />
               </button>

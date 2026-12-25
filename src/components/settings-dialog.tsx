@@ -263,7 +263,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
                   value={x.id}
                   // Browser and Code each have a General page.
                   aria-label={x.label === "General" ? `${x.group}: General` : undefined}
-                  className="h-9 flex-none scroll-my-8 justify-start gap-1.5 px-3 text-foreground/75 transition-colors duration-150 hover:text-foreground data-active:transition-none data-active:bg-tint-pressed data-active:text-foreground data-active:shadow-none group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-tint-pressed"
+                  className="h-9 flex-none scroll-my-8 justify-start gap-1.5 px-3 text-foreground/75 transition-none hover:text-foreground data-active:bg-tint-pressed data-active:text-foreground data-active:shadow-none group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-tint-pressed"
                 >
                   <x.icon />
                   {x.label}
@@ -1554,7 +1554,7 @@ function NumberField({ label, value, min, max, onCommit }: {
       // Keep focus in the field, so typing carries on after a click.
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => step(by)}
-      className="flex h-4 w-5 items-center justify-center rounded-[3px] text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground"
+      className="flex h-4 w-5 items-center justify-center rounded-[3px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground"
     >
       <Icon className="size-3.5" />
     </button>

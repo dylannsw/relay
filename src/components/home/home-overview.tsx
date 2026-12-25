@@ -150,7 +150,7 @@ export function Stat({ icon, label, value, valueClassName, onClick, children }: 
   );
   const tile = "flex min-w-0 flex-col items-start gap-2.5 overflow-hidden bg-card px-5 py-4 text-left";
   return onClick ? (
-    <button type="button" onClick={onClick} className={cn(tile, "outline-none transition-colors duration-150 hover:bg-muted/40 focus-visible:bg-muted/60")}>
+    <button type="button" onClick={onClick} className={cn(tile, "outline-none hover:bg-muted/40 focus-visible:bg-muted/60")}>
       {body}
     </button>
   ) : (

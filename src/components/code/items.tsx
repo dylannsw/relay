@@ -616,7 +616,7 @@ function ChangedFiles({ files }: { files: TurnFile[] }) {
   const openChange = useContext(OpenChange);
   const [more, setMore] = useState(false);
   const shown = more ? files : files.slice(0, FILES_SHOWN);
-  const row = "flex w-full items-center gap-2.5 rounded-[4px] px-2 py-1.5 text-left transition-colors outline-none hover:bg-tint-hover focus-visible:ring-3 focus-visible:ring-ring/50";
+  const row = "flex w-full items-center gap-2.5 rounded-[4px] px-2 py-1.5 text-left outline-none hover:bg-tint-hover focus-visible:ring-3 focus-visible:ring-ring/50";
   return (
     // Outlined, no fill: the rows are the page's own.
     <div className="overflow-hidden rounded-[10px] border text-sm" aria-label="Changed files">

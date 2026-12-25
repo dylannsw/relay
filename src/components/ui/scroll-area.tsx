@@ -336,7 +336,7 @@ function ScrollBar({
         data-slot="scroll-area-thumb"
         onPointerDown={startDrag}
         className={cn(
-          "pointer-events-auto absolute rounded-full transition-[width,height,background-color] duration-150 ease-(--ease-out-soft) motion-reduce:transition-none",
+          "pointer-events-auto absolute rounded-full transition-[width,height] duration-150 ease-(--ease-out-soft) motion-reduce:transition-none",
           dragging ? "bg-foreground/60" : hover ? "bg-foreground/50" : always ? "bg-foreground/40" : "bg-foreground/30",
         )}
         style={vertical

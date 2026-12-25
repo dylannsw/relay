@@ -7,8 +7,11 @@ import { wrapLabels } from "@/lib/labels"
 /** The frosted-glass button: .menu-glass paints the surface, styles.css the hover (see "Glass buttons"). Also used by SelectTrigger. */
 export const GLASS_BUTTON = "menu-glass text-popover-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring/60"
 
+// Hover and pressed colours switch in one step, with no fade: Chromium runs a background-color fade off the
+// page's thread and can paint the old colour again for a moment as it ends, which showed as a random flash.
+// So keep background-color out of the transition here, and on anything else with a see-through hover fill.
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-semibold whitespace-nowrap transition-[color,background-color,border-color,box-shadow,opacity,scale] outline-none select-none active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4.5",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-semibold whitespace-nowrap transition-[box-shadow,opacity,scale] outline-none select-none active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4.5",
   {
     variants: {
       variant: {

@@ -1064,7 +1064,7 @@ function Reactions({ list, onReact, disabled }: { list: TgReaction[]; onReact: (
           onClick={() => onReact(r.emoji)}
           onDoubleClick={(e) => e.stopPropagation()}
           className={cn(
-            "inline-flex h-7 items-center gap-1 rounded-full border pr-2.5 pl-1.5 text-xs leading-none font-medium tabular-nums transition-colors duration-150",
+            "inline-flex h-7 items-center gap-1 rounded-full border pr-2.5 pl-1.5 text-xs leading-none font-medium tabular-nums",
             r.mine ? "border-selected-border bg-selected text-foreground hover:bg-selected-hover" : "bg-background text-muted-foreground hover:bg-tint-hover",
           )}
         >

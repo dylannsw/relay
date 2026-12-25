@@ -157,6 +157,6 @@ export const stripButton = () => cn(ZEN_TILE, "hover:bg-black/7 dark:hover:bg-wh
 const ZEN_TILE = cn(
   "size-7 rounded-[14px] [corner-shape:superellipse(2.3)]!",
   "text-muted-foreground",
-  "transition-[scale,background-color,color] duration-[160ms,150ms,150ms] ease-[cubic-bezier(0.2,0.9,0.3,1),ease-out,ease-out]",
+  "transition-[scale] duration-160 ease-[cubic-bezier(0.2,0.9,0.3,1)]",
   "hover:scale-105 active:not-aria-[haspopup]:scale-[0.97]",
 );

@@ -235,7 +235,7 @@ export function SaveButton({ chatId, messageId, compact = false }: {
           size={compact ? "icon-sm" : "icon"}
           disabled={saving}
           onClick={save}
-          className={compact ? "shrink-0" : "size-10 rounded-full shadow-lg transition-[background-color,scale] duration-50 hover:scale-[1.02]"}
+          className={compact ? "shrink-0" : "size-10 rounded-full shadow-lg transition-[scale] duration-50 hover:scale-[1.02]"}
         >
           <IconSwap>{saving ? <Spinner /> : <IconDownload />}</IconSwap>
           <span className="sr-only">Save to Downloads</span>

@@ -1000,9 +1000,6 @@
 .selection-bar .sb-chip {
   background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
 }
-.selection-bar .sb-action {
-  transition: background-color 0.15s ease;
-}
 .selection-bar .sb-action:hover {
   background-color: color-mix(in srgb, var(--foreground) 10%, transparent);
 }
@@ -1083,7 +1080,6 @@
   color: var(--toast-title);
   font-size: 13px;
   font-weight: 600;
-  transition: background-color 0.15s;
 }
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button][data-action]:hover {
   background: var(--toast-tile-hover);
@@ -1239,7 +1235,6 @@ html.menu-layer #root {
 .menu-glass[data-variant="glass"] {
   /* A plain round corner, like the action bar's (Button and SelectTrigger add corner-smooth). */
   corner-shape: round;
-  transition: background-color 150ms var(--ease-out-soft);
 }
 .menu-glass[data-variant="glass"]:is(:hover, [aria-expanded="true"]):not(:disabled) {
   background-color: color-mix(in srgb, var(--foreground) 8%, var(--menu-bg));
@@ -2453,7 +2448,7 @@ html.menu-layer #root {
 }
 :is([data-browser-tab], [data-tab-ghost]) .browser-tab-button {
   padding-right: 8px;
-  transition: padding-right 150ms var(--ease-out-soft), color 150ms var(--ease-out-soft), background-color 150ms var(--ease-out-soft);
+  transition: padding-right 150ms var(--ease-out-soft);
 }
 :is([data-browser-tab], [data-tab-ghost]) .browser-tab-button > svg { width: 16px; height: 16px; }
 .hover-pill-host [data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-button,
@@ -2504,7 +2499,7 @@ html.menu-layer #root {
   top: 50%;
   translate: 0 -50%;
   background-color: transparent;
-  transition: opacity 250ms var(--ease-out-soft), background-color 150ms var(--ease-out-soft);
+  transition: opacity 250ms var(--ease-out-soft);
 }
 [data-browser-tab]:is(:hover, :has(:focus-visible)) .browser-tab-close { opacity: .4; pointer-events: auto; }
 [data-tab-ghost]:not([data-fades]) .browser-tab-close { opacity: .4; }
