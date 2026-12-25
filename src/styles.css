@@ -1750,6 +1750,20 @@ html.menu-layer #root {
 .iso-dots[data-tone="mid"] circle { opacity: 0.45; }
 .iso-dots[data-tone="lo"] circle { opacity: 0.22; }
 .iso-dots[data-tone="faint"] circle { opacity: 0.12; }
+/* The filing cabinet's moving drawer: from the other fronts' tones when shut (--fc-out 0) to the lit ones when out (1). */
+.fc-front > .iso-solid[data-lit] {
+  --lit: calc(var(--fc-out, 0) * 100%);
+  > .iso-fill { fill: color-mix(in oklab, var(--anatomy-face) var(--lit), var(--anatomy-paper)); }
+  > .iso-top { fill: color-mix(in oklab, var(--anatomy-lit-top) var(--lit), var(--anatomy-top)); }
+  > .iso-shade { fill: color-mix(in oklab, var(--anatomy-lit-shade) var(--lit), var(--shut)); }
+  > .iso-shade[data-shade="0"] { --shut: var(--anatomy-shade-0); }
+  > .iso-shade[data-shade="1"] { --shut: var(--anatomy-shade-1); }
+  > .iso-shade[data-shade="2"] { --shut: var(--anatomy-shade-2); }
+  > .iso-shade[data-shade="3"] { --shut: var(--anatomy-shade-3); }
+  > .iso-edge { stroke: color-mix(in oklab, var(--anatomy-lit) var(--lit), var(--shut)); }
+  > .iso-edge[data-tone="hi"] { --shut: var(--anatomy-hi); }
+  > .iso-edge[data-tone="mid"] { --shut: var(--anatomy-mid); }
+}
 .fc-cavity { stroke: none; }
 .fc-cavity[data-depth="0"] { fill: var(--anatomy-cavity-0); }
 .fc-cavity[data-depth="1"] { fill: var(--anatomy-cavity-1); }

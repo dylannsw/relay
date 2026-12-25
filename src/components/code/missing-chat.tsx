@@ -27,13 +27,12 @@ export function MissingChat({ session }: { session: AgentSession }) {
   };
   return (
     <Empty>
-      <EmptyHeader className="w-full max-w-120">
-        {/* Smaller in a short window, so the button under it always fits. */}
-        <EmptyMedia variant="illustration" className="w-[min(100%,66vh)]">
+      <EmptyHeader>
+        <EmptyMedia variant="illustration">
           <FlapBoard />
         </EmptyMedia>
         <EmptyTitle>Session deleted</EmptyTitle>
-        <EmptyDescription className="max-w-sm">This session was deleted in {APP[session.provider]}, it can no longer be shown or continued in Relay.</EmptyDescription>
+        <EmptyDescription>This session was deleted in {APP[session.provider]}, it can no longer be shown or continued in Relay.</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
         <Button variant="destructive" disabled={busy} onClick={remove}>

@@ -66,6 +66,14 @@ import { Tip } from "@/components/tip";
 
 export type Filter = "all" | "unread" | "starred";
 
+/** The list that is showing: its key, empty until the first one loads, and what it was asked for. */
+export interface Listed {
+  key: string;
+  folder: Folder;
+  filter: Filter;
+  search: string;
+}
+
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "unread", label: "Unread" },
@@ -77,19 +85,19 @@ interface Props {
   /** Shown as a chip after the title when viewing one account's folder. */
   account?: Account;
   folder: Folder;
-  /** Changes whenever a different list is shown, so it can fade in as a whole. */
-  listKey: string;
+  /** Its key changes whenever a different list is shown, so it can fade in as a whole. */
+  listed: Listed;
   isDemo: boolean;
   syncing: boolean;
   onSync: () => void;
   onCompose: () => void;
-  search: string;
   /** Empties the sidebar search (the empty "No results" state offers it). */
   onClearSearch?: () => void;
   filter: Filter;
   onFilter: (f: Filter) => void;
   messages: MessageSummary[];
   accounts: Account[];
+  accountsLoaded: boolean;
   accountById: Map<string, Account>;
   selectedId: string | null;
   checked: Set<string>;
@@ -282,7 +290,8 @@ export function MailList(p: Props) {
       </PageHeader>
 
       <motion.div
-        key={`${p.listKey}|${mode}`}
+        // From one empty list to another the picture stays put and only its words change.
+        key={p.listed.key && !gv && total === 0 ? "empty" : `${p.listed.key}|${mode}`}
         className="flex min-h-0 flex-1 flex-col"
         // Only fades: moving it too restyles every row on every frame.
         initial={{ opacity: 0 }}
@@ -712,6 +721,7 @@ function GroupToolbar({ s, p, nChecked }: { s: SendersProps & { group: SenderGro
 
 function ListEmpty(p: Props) {
   if (p.accounts.length === 0) {
+    if (!p.accountsLoaded) return null;
     return (
       <Empty>
         <EmptyHeader>
@@ -729,28 +739,35 @@ function ListEmpty(p: Props) {
       </Empty>
     );
   }
-  const [title, description] = p.search
+  // Nothing has loaded yet, so there's nothing to call empty.
+  if (!p.listed.key) return null;
+  // Worded for the list that is showing, not the one on its way.
+  const { folder, filter, search } = p.listed;
+  const [title, description] = search.trim()
     ? ["No Results", "Nothing in your loaded mail matches that search."]
-    : p.filter === "unread"
+    : filter === "unread"
       ? ["All Caught Up", "You have no unread messages here."]
-      : p.filter === "starred"
+      : filter === "starred"
         ? ["Nothing Starred", "Messages you star show up here."]
-        : p.folder === "inbox"
+        : folder === "inbox"
           ? ["Inbox Is Empty", "New mail appears here after the next sync."]
-          : [`Nothing in ${folderLabel(p.folder)}`, "Messages in this folder will show up here."];
+          : [`Nothing in ${folderLabel(folder)}`, "Messages in this folder will show up here."];
   // A filtered list that's empty can step back out to everything in the folder.
-  const exit = p.search
+  const exit = search.trim()
     ? p.onClearSearch && { label: "Clear search", run: p.onClearSearch }
-    : p.filter !== "all" && { label: "Show all mail", run: () => p.onFilter("all") };
+    : filter !== "all" && { label: "Show all mail", run: () => p.onFilter("all") };
   return (
     <Empty>
-      <EmptyHeader>
-        <EmptyMedia variant="illustration">
-          <FilingCabinetArt />
-        </EmptyMedia>
-        <EmptyTitle>{title}</EmptyTitle>
-        <EmptyDescription>{description}</EmptyDescription>
-      </EmptyHeader>
+      {/* Glides when the button under it comes or goes. */}
+      <motion.div layout="position" layoutDependency={title} transition={glide} className="flex w-full justify-center">
+        <EmptyHeader>
+          <EmptyMedia variant="illustration">
+            <FilingCabinetArt />
+          </EmptyMedia>
+          <EmptyTitle>{title}</EmptyTitle>
+          <EmptyDescription>{description}</EmptyDescription>
+        </EmptyHeader>
+      </motion.div>
       {exit && (
         <EmptyContent>
           <Button variant="outline" onClick={exit.run}>

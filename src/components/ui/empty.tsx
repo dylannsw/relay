@@ -20,7 +20,7 @@ function EmptyHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="empty-header"
-      className={cn("flex max-w-sm flex-col items-center gap-2 group-has-data-[variant=illustration]/empty:gap-1", className)}
+      className={cn("flex max-w-sm flex-col items-center gap-2 group-has-data-[variant=illustration]/empty:w-full group-has-data-[variant=illustration]/empty:max-w-120 group-has-data-[variant=illustration]/empty:gap-1", className)}
       {...props}
     />
   )
@@ -33,8 +33,8 @@ const emptyMediaVariants = cva(
       variant: {
         default: "bg-transparent",
         icon: "flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground [&_svg:not([class*='size-'])]:size-5",
-        // An isometric drawing (components/iso) above a larger title.
-        illustration: "mb-2 w-80",
+        // A drawing above a larger title, smaller in a short window so the button under it always fits.
+        illustration: "mb-2 w-[min(100%,66vh)]",
       },
     },
     defaultVariants: {
@@ -76,7 +76,7 @@ function EmptyDescription({ className, ...props }: React.ComponentProps<"p">) {
     <div
       data-slot="empty-description"
       className={cn(
-        "text-sm/relaxed text-muted-foreground group-has-data-[variant=illustration]/empty:text-sm/snug [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
+        "text-sm/relaxed text-muted-foreground group-has-data-[variant=illustration]/empty:max-w-sm group-has-data-[variant=illustration]/empty:text-sm/snug [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
         className
       )}
       {...props}

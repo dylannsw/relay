@@ -1,7 +1,8 @@
 /**
  * The filing cabinet drawn on the mail empty states: three drawers on a plinth, the middle one
  * sliding out to show it holds nothing. Built once with the isometric kit (world units are about a
- * centimetre: a wide lateral cabinet, 64 wide, 48 deep, 77 tall); only the middle drawer is redrawn as it moves.
+ * centimetre: a wide lateral cabinet, 64 wide, 48 deep, 77 tall). Nothing is redrawn as it moves: the
+ * middle drawer is drawn shut and slides as one piece.
  *
  * World axes: x runs to the right-hand side panel, y to the drawer fronts, z up. The drawers face +y,
  * which the camera (azimuth 55°) turns towards the viewer's left, like a cabinet seen from its front
@@ -9,8 +10,8 @@
  */
 import * as k from "./iso-kit";
 
-export const WIDTH = 220;
-export const HEIGHT = 196;
+const WIDTH = 220;
+const HEIGHT = 196;
 
 /** How far the middle drawer slides out when open. */
 export const OPEN = 20;
@@ -42,6 +43,25 @@ export const P = k.fitProjection(
 );
 
 const at = (point: k.Point3) => k.iso(point, P);
+
+/** The feet, back to front. */
+const FEET = k.corners(PLINTH, 3).sort((a, b) => k.depthOf([a[0], a[1], 0], P) - k.depthOf([b[0], b[1], 0], P));
+const FOOT = 2.4;
+
+/**
+ * The frame around it, with the departure board's width and margins (code/flap-board.tsx). From its top's
+ * far corner to its nearest foot the cabinet stands a tenth taller than the board, as it's so much narrower.
+ */
+export const VIEW = (() => {
+  const board = { width: 352, height: 204, top: 8, tall: 180 };
+  const tall = board.tall * 1.1;
+  const [x, y] = FEET[FEET.length - 1]!;
+  const top = Math.min(...k.ringOf(TOP, 4).map(([px, py]) => at([px, py, CASE_TOP + 1.4])[1]));
+  const bottom = Math.max(...k.circleRing(x, y, FOOT, 20).map(([px, py]) => at([px, py, 0])[1]));
+  const unit = (bottom - top) / tall;
+  const width = board.width * unit;
+  return [(WIDTH - width) / 2, top - board.top * unit, width, (board.height - board.tall + tall) * unit].map((n) => +n.toFixed(2)).join(" ");
+})();
 const S = (paths: k.SolidPaths, style?: k.SolidStyle) => k.solidSvg(paths, style);
 const L = (d: string, style?: k.LineStyle) => k.lineSvg(d, style);
 const D = (points: k.Point3[], style?: { size?: number; tone?: k.Tone }) => k.dotsSvg(k.pointsAt(points, P), style);
@@ -68,9 +88,8 @@ function sideSlot(x: number, y0: number, y1: number, z: number, r: number) {
 
 function base() {
   const out = [`<path class="iso-halo" d="${k.haloOf(k.insetPlan(CASE, -2), 0, 2, P)}"/>`];
-  const feet = k.corners(PLINTH, 3).sort((a, b) => k.depthOf([a[0], a[1], 0], P) - k.depthOf([b[0], b[1], 0], P));
-  for (const [x, y] of feet) {
-    out.push(S(k.cylinder(x, y, 2.4, 0, 0.9, P, 20), { tone: "mid", crease: "lo" }));
+  for (const [x, y] of FEET) {
+    out.push(S(k.cylinder(x, y, FOOT, 0, 0.9, P, 20), { tone: "mid", crease: "lo" }));
     out.push(S(k.cylinder(x, y, 1.3, 0.9, 1.4, P, 16), { tone: "mid", crease: "none" }));
   }
   out.push(S(k.slabOf(PLINTH, 2.3, CASE_Z - 2.3, P, 3), { tone: "mid", crease: "lo" }));
@@ -91,9 +110,9 @@ function body() {
   return out.join("");
 }
 
-/** One drawer front, `dy` out from closed: panel, pressed border, label holder, pull and (top drawer) lock. */
-function front(z0: number, dy: number, { lit = false, lock = false } = {}) {
-  const y = FRONT_Y + dy;
+/** One drawer front, shut: panel, pressed border, label holder, pull and (top drawer) lock. */
+function front(z0: number, { lit = false, lock = false } = {}) {
+  const y = FRONT_Y;
   const face = y + FRONT_D;
   const out: string[] = [];
   out.push(S(k.slabOf({ x: FX0, y, w: FX1 - FX0, d: FRONT_D, r: 0.5 }, z0, BAND, P, 3, 0.4), { tone: "hi", crease: "mid", lit }));
@@ -109,7 +128,7 @@ function front(z0: number, dy: number, { lit = false, lock = false } = {}) {
   out.push(S(k.slabOf({ x: CX - 8.6, y: face, w: 17.2, d: 0.5, r: 0.3 }, hz, 5, P, 2), { tone: "mid", crease: "faint" }));
   out.push(D([[CX - 7.6, face + 0.5, hz + 2.5], [CX + 7.6, face + 0.5, hz + 2.5]], { size: 0.35, tone: "mid" }));
   for (const px of [CX - 5.6, CX + 4.4]) out.push(S(k.slabOf({ x: px, y: face + 0.5, w: 1.2, d: 2.2, r: 0.3 }, hz + 1.8, 1.4, P, 2), { tone: "mid", crease: "none" }));
-  out.push(S(k.slabOf({ x: CX - 6.4, y: face + 1.9, w: 12.8, d: 1.2, r: 0.55 }, hz + 1.6, 1.8, P, 3, 0.2), { tone: lit ? "hi" : "mid", crease: "faint", lit }));
+  out.push(S(k.slabOf({ x: CX - 6.4, y: face + 1.9, w: 12.8, d: 1.2, r: 0.55 }, hz + 1.6, 1.8, P, 3, 0.2), { tone: "mid", crease: "faint", lit }));
   if (lock) {
     const c: k.Point3 = [FX1 - 4.5, face, z0 + BAND - 4.5];
     out.push(S(k.slabOf({ x: c[0] - 1.6, y: face, w: 3.2, d: 0.7, r: 1.55 }, c[2] - 1.6, 3.2, P, 6), { tone: "mid", crease: "none" }));
@@ -119,69 +138,67 @@ function front(z0: number, dy: number, { lit = false, lock = false } = {}) {
   return out.join("");
 }
 
+const Z0 = BANDS[1];
+const Z1 = Z0 + BAND;
+/** The opening's right edge, just inside the drawer front's rounded corner so the shut front hides it. */
+const JAMB = FX1 - 0.3;
 /** The opening behind the middle drawer, on the case front. */
-const OPENING = onFrontFace(FRONT_Y, FX0, FX1, BANDS[1], BANDS[1] + BAND);
+const OPENING = onFrontFace(FRONT_Y, FX0, JAMB, Z0, Z1);
+/** Its edges, split around the drawer: the box comes out over the near pair and passes behind the far pair. */
+const NEAR_EDGES = k.pathOf([at([FX0, FRONT_Y, Z1]), at([FX0, FRONT_Y, Z0]), at([JAMB, FRONT_Y, Z0])]);
+const FAR_EDGES = k.pathOf([at([FX0, FRONT_Y, Z1]), at([JAMB, FRONT_Y, Z1]), at([JAMB, FRONT_Y, Z0])]);
+
+/**
+ * Where the drawer box can be seen: the opening, swept out as far as the drawer travels. The camera looks
+ * down from the front right, so whatever is still inside the case and shows in this shape is seen through
+ * the opening. One cut therefore serves the whole box, in and out, with no join at the case front.
+ */
+const REACH = k.slabOf({ x: FX0, y: FRONT_Y, w: JAMB - FX0, d: OPEN + FRONT_D, r: 0 }, Z0, BAND, P).fill;
 
 /** The case's inside behind the opening: back wall, floor and the left wall, darkest first. */
 function cavity() {
-  const z0 = BANDS[1];
-  const z1 = z0 + BAND;
   return [
-    `<path class="fc-cavity" data-depth="0" d="${onFrontFace(1, FX0, FX1, z0, z1)}"/>`,
-    `<path class="fc-cavity" data-depth="1" d="${k.onTop([[FX0, 1], [FX1, 1], [FX1, FRONT_Y], [FX0, FRONT_Y]], z0, P, true)}"/>`,
-    `<path class="fc-cavity" data-depth="2" d="${onSideFace(FX0, 1, FRONT_Y, z0, z1)}"/>`,
+    `<path class="fc-cavity" data-depth="0" d="${onFrontFace(1, FX0, FX1, Z0, Z1)}"/>`,
+    `<path class="fc-cavity" data-depth="1" d="${k.onTop([[FX0, 1], [FX1, 1], [FX1, FRONT_Y], [FX0, FRONT_Y]], Z0, P, true)}"/>`,
+    `<path class="fc-cavity" data-depth="2" d="${onSideFace(FX0, 1, FRONT_Y, Z0, Z1)}"/>`,
   ].join("");
 }
 
-/**
- * The drawer box, cut to the stretch from y0 to y1. Drawn whole inside the opening's clip,
- * and again cut at the case front for the part that has come out of it.
- */
-function box(y0: number, y1: number, whole: boolean) {
-  const { x0, x1, floor, wall, t } = BOX;
+/** The drawer box, shut: open-topped, with the slide's inner member on its outer side. */
+function box() {
+  const { x0, x1, back: y, floor, wall, t } = BOX;
   const top = floor + 1 + wall;
-  const d = y1 - y0;
-  if (d <= 0.05) return "";
-  const out: string[] = [];
-  out.push(S(k.slabOf({ x: x0, y: y0, w: x1 - x0, d, r: 0 }, floor, 1, P, 2), { tone: "mid", crease: "faint" }));
-  if (whole) {
-    out.push(S(k.slabOf({ x: x0, y: y0, w: x1 - x0, d: t, r: 0 }, floor + 1, wall, P, 2), { tone: "mid", crease: "faint" }));
-  }
-  out.push(S(k.slabOf({ x: x0, y: y0, w: t, d, r: 0 }, floor + 1, wall, P, 2), { tone: "mid", crease: "faint" }));
-  out.push(S(k.slabOf({ x: x0, y: y0, w: 1.8, d, r: 0 }, top, 0.6, P, 2), { tone: "mid", crease: "none" }));
-  out.push(S(k.slabOf({ x: x1 - t, y: y0, w: t, d, r: 0 }, floor + 1, wall, P, 2), { tone: "mid", crease: "faint" }));
-  out.push(S(k.slabOf({ x: x1 - 1.8, y: y0, w: 1.8, d, r: 0 }, top, 0.6, P, 2), { tone: "mid", crease: "none" }));
-  // The slide on the box's outer side: the inner member, its ball cage showing where it leaves the case.
-  out.push(S(k.slabOf({ x: x1, y: y0, w: 0.5, d, r: 0 }, floor + 5, 3, P, 2), { tone: "mid", crease: "faint" }));
-  if (!whole) {
-    const balls = [1.2, 2.8, 4.4].filter((s) => s < d - 0.6).map((s): k.Point3 => [x1 + 0.5, FRONT_Y + s, floor + 6.5]);
-    out.push(D(balls, { size: 0.35, tone: "mid" }));
-  }
-  return out.join("");
+  const d = FRONT_Y - y;
+  return [
+    S(k.slabOf({ x: x0, y, w: x1 - x0, d, r: 0 }, floor, 1, P, 2), { tone: "mid", crease: "faint" }),
+    S(k.slabOf({ x: x0, y, w: x1 - x0, d: t, r: 0 }, floor + 1, wall, P, 2), { tone: "mid", crease: "faint" }),
+    S(k.slabOf({ x: x0, y, w: t, d, r: 0 }, floor + 1, wall, P, 2), { tone: "mid", crease: "faint" }),
+    S(k.slabOf({ x: x0, y, w: 1.8, d, r: 0 }, top, 0.6, P, 2), { tone: "mid", crease: "none" }),
+    S(k.slabOf({ x: x1 - t, y, w: t, d, r: 0 }, floor + 1, wall, P, 2), { tone: "mid", crease: "faint" }),
+    S(k.slabOf({ x: x1 - 1.8, y, w: 1.8, d, r: 0 }, top, 0.6, P, 2), { tone: "mid", crease: "none" }),
+    S(k.slabOf({ x: x1, y, w: JAMB - x1, d, r: 0 }, floor + 5, 3, P, 2), { tone: "mid", crease: "faint" }),
+  ].join("");
 }
 
-/** The middle drawer, `dy` out (0 to OPEN). `clip` is the id of the opening's clip path. */
-export function drawer(dy: number, clip: string) {
-  const z0 = BANDS[1];
-  if (dy < 0.05) return front(z0, 0);
-  const out = [
-    `<g clip-path="url(#${clip})">${cavity()}${box(BOX.back + dy, FRONT_Y + dy, true)}</g>`,
-    L(OPENING, { tone: "mid" }),
-    box(FRONT_Y, FRONT_Y + dy, false),
-    front(z0, dy, { lit: true }),
-  ];
-  return out.join("");
-}
+/** The slide's ball cage, showing where it leaves the case. It stays put, and the drawer's front uncovers it. */
+const cage = () => D([1.2, 2.8, 4.4].map((s): k.Point3 => [JAMB, FRONT_Y + s, BOX.floor + 6.5]), { size: 0.35, tone: "mid" });
 
-/** Everything that never moves, split around the middle drawer so it paints in the right order. */
-export function staticSvg(clip: string) {
-  return {
-    behind: [
-      `<defs><clipPath id="${clip}"><path d="${OPENING}"/></clipPath></defs>`,
-      base(),
-      body(),
-      front(BANDS[0], 0),
-      front(BANDS[2], 0, { lock: true }),
-    ].join(""),
-  };
+/** How the drawer's parts (`data-slide`) are moved when it is `dy` out, 0 to OPEN. */
+export const slide = (dy: number) => k.translateAlong(P, [0, dy, 0]);
+
+/** The whole cabinet, shut, in painting order. `id` keeps its clip paths apart from another cabinet's. */
+export function cabinetSvg(id: string) {
+  return [
+    `<defs><clipPath id="${id}-opening"><path d="${OPENING}"/></clipPath><clipPath id="${id}-reach"><path d="${REACH}"/></clipPath></defs>`,
+    base(),
+    body(),
+    front(BANDS[0]),
+    front(BANDS[2], { lock: true }),
+    `<g clip-path="url(#${id}-opening)">${cavity()}</g>`,
+    L(NEAR_EDGES, { tone: "mid" }),
+    `<g clip-path="url(#${id}-reach)"><g data-slide>${box()}</g></g>`,
+    cage(),
+    L(FAR_EDGES, { tone: "mid" }),
+    `<g class="fc-front" data-slide>${front(Z0, { lit: true })}</g>`,
+  ].join("");
 }

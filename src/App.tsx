@@ -19,7 +19,7 @@ import { BookmarkDialogs } from "@/components/bookmarks/bookmark-dialogs";
 import { bookmarkUi, openBookmarkDialog, useBookmarkUi } from "@/bookmarks/ui";
 import { useBookmarkHandoffs } from "@/bookmarks/handoff";
 import { Shockwave, type ShockwaveHandle } from "@/components/home/shockwave";
-import { MailList, type Filter } from "@/components/mail-list";
+import { MailList, type Filter, type Listed } from "@/components/mail-list";
 import type { SendersProps } from "@/components/sender-list";
 import { MailReader } from "@/components/mail-reader";
 import { AddressBar, CommandBar, type CommandBarMode } from "@/components/command-bar";
@@ -80,6 +80,8 @@ export default function App() {
   const bookmarkHandoff = useBookmarkHandoffs();
   const bookmarkRequests = useBookmarkUi();
   const [accounts, setAccounts] = useState<Account[]>([]);
+  /** False until the accounts have been asked for once, so an empty list isn't taken for having none. */
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [view, setView] = useState<View>({ kind: "home" });
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
@@ -89,8 +91,9 @@ export default function App() {
   const [messages, setMessages] = useState<MessageSummary[]>([]);
   /** How many messages the shown list has in all, loaded or not. */
   const [total, setTotal] = useState(0);
-  /** Identifies which list `messages` holds; the list fades in as a whole when it changes. */
-  const [listKey, setListKey] = useState("");
+  /** Which list `messages` holds and what it was asked for: these trail the view and filter until its mail arrives. */
+  const [listed, setListed] = useState<Listed>({ key: "", folder: "inbox", filter: "all", search: "" });
+  const listKey = listed.key;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** Rows ticked for bulk actions (separate from the highlighted row). */
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
@@ -158,6 +161,8 @@ export default function App() {
       setAccounts(await api.listAccounts());
     } catch (e) {
       toast.error(errorText(e));
+    } finally {
+      setAccountsLoaded(true);
     }
   }, []);
 
@@ -210,11 +215,11 @@ export default function App() {
       setTotal(count);
       // Set together with the data (not when the view changes), so a new folder's list
       // replaces the old one in one step instead of the old rows animating out first.
-      setListKey(wantedKey);
+      setListed({ key: wantedKey, folder, filter: listFilter, search: debouncedSearch });
     } catch (e) {
       toast.error(errorText(e));
     }
-  }, [scopeQuery, fromEmails, wantedKey]);
+  }, [scopeQuery, fromEmails, wantedKey, folder, listFilter, debouncedSearch]);
 
   /** The next page, appended as the list scrolls near its end. */
   const loadingMore = useRef(false);
@@ -1112,14 +1117,14 @@ export default function App() {
             title={titleOf(shown)}
             account={accountOf(shown)}
             folder={folder}
-            listKey={listKey}
+            listed={listed}
             isDemo={!isTauri}
             syncing={syncing}
-            search={search}
             filter={listFilter}
             onFilter={setFilter}
             messages={messages}
             accounts={accounts}
+            accountsLoaded={accountsLoaded}
             accountById={accountById}
             selectedId={selectedId}
             checked={checked}

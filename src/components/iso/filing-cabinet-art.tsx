@@ -1,6 +1,6 @@
-import { useEffect, useId, useMemo, useRef } from "react";
+import { useId, useLayoutEffect, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
-import { HEIGHT, OPEN, WIDTH, drawer, staticSvg } from "./filing-cabinet";
+import { OPEN, VIEW, cabinetSvg, slide } from "./filing-cabinet";
 
 /** How long the drawer rests shut, then open, before it moves again (ms). */
 const SHUT_FOR = 1800;
@@ -16,15 +16,15 @@ const DRAG = 2 * Math.sqrt(STIFF) * 0.92;
  * back. It moves only while on screen, and holds still (half open) when Windows animations are off.
  */
 export function FilingCabinetArt({ className }: { className?: string }) {
-  const clip = `fc-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const art = useMemo(() => staticSvg(clip), [clip]);
-  const moving = useRef<SVGGElement>(null);
+  const id = `fc-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const art = useMemo(() => ({ __html: cabinetSvg(id) }), [id]);
   const root = useRef<SVGSVGElement>(null);
 
-  useEffect(() => {
-    const g = moving.current;
+  // Before the first paint, so with animations off it is never seen shut.
+  useLayoutEffect(() => {
     const svg = root.current;
-    if (!g || !svg) return;
+    if (!svg) return;
+    const parts = svg.querySelectorAll<SVGGElement>("[data-slide]");
     const still = matchMedia("(prefers-reduced-motion: reduce)");
     let x = 0;
     let v = 0;
@@ -36,10 +36,13 @@ export function FilingCabinetArt({ className }: { className?: string }) {
     let drawn = -1;
 
     const draw = () => {
-      const at = Math.round(x * 20) / 20;
-      if (at === drawn) return;
-      drawn = at;
-      g.innerHTML = drawer(Math.max(0, at), clip);
+      const out = Math.max(0, x);
+      if (out === drawn) return;
+      drawn = out;
+      const move = slide(out);
+      for (const part of parts) part.setAttribute("transform", move);
+      // Its outline brightens with the travel, so nothing switches as it leaves or meets the case.
+      svg.style.setProperty("--fc-out", Math.min(1, out / OPEN).toFixed(3));
     };
 
     const tick = (now: number) => {
@@ -105,18 +108,16 @@ export function FilingCabinetArt({ className }: { className?: string }) {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [clip]);
+  }, [id]);
 
   return (
     <svg
       ref={root}
       className={cn("iso iso-svg", className)}
-      viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+      viewBox={VIEW}
       role="img"
       aria-label="An empty filing cabinet with its middle drawer sliding open"
-    >
-      <g dangerouslySetInnerHTML={{ __html: art.behind }} />
-      <g ref={moving} />
-    </svg>
+      dangerouslySetInnerHTML={art}
+    />
   );
 }
