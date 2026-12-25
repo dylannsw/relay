@@ -16,9 +16,9 @@ function run<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-async function activeVault(vault: string) {
+async function freshSnapshot() {
   const fresh = await api.bookmarksLoad();
-  if (fresh.vaultPath !== vault || fresh.error) throw new Error(fresh.error ?? "The connected vault changed.");
+  if (fresh.error) throw new Error(fresh.error);
   return fresh;
 }
 
@@ -50,23 +50,23 @@ export function equalBookmarkValues(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && equalBookmarkValues(left[key], right[key]));
 }
 
-async function patchNotes(vault: string, notes: Bookmark[], changes: Changes): Promise<Pick<Operation, "notes" | "failed">> {
+async function patchNotes(notes: Bookmark[], changes: Changes): Promise<Pick<Operation, "notes" | "failed">> {
   const edits: NoteUndo[] = [];
   let failed = 0;
   for (const note of notes) {
     const after = changes(note).filter((change) => !equalBookmarkValues(change, previous(note, change)));
     if (!after.length) continue;
     try {
-      saved(await api.bookmarksWriteNote(vault, note.bookmarkId, note.notePath, note.revision, after));
+      saved(await api.bookmarksWriteNote(note.bookmarkId, note.notePath, note.revision, after));
       edits.push({ id: note.bookmarkId, after, before: after.map((change) => previous(note, change)) });
     } catch { failed++; }
   }
   return { notes: edits, failed };
 }
 
-async function undoNotes(vault: string, edits: NoteUndo[]) {
+async function undoNotes(edits: NoteUndo[]) {
   let failed = 0;
-  const fresh = await activeVault(vault);
+  const fresh = await freshSnapshot();
   for (const edit of edits) {
     const note = fresh.bookmarks.find((item) => item.bookmarkId === edit.id);
     if (!note) { failed++; continue; }
@@ -76,15 +76,15 @@ async function undoNotes(vault: string, edits: NoteUndo[]) {
     );
     if (inverse.length !== edit.before.length) failed++;
     if (inverse.length) {
-      try { saved(await api.bookmarksWriteNote(vault, note.bookmarkId, note.notePath, note.revision, inverse)); }
+      try { saved(await api.bookmarksWriteNote(note.bookmarkId, note.notePath, note.revision, inverse)); }
       catch { if (inverse.length === edit.before.length) failed++; }
     }
   }
   return failed;
 }
 
-async function undoBoard(vault: string, change: BoardChange) {
-  const fresh = await activeVault(vault);
+async function undoBoard(change: BoardChange) {
+  const fresh = await freshSnapshot();
   const before = new Map(change.before.map((board) => [board.id, board]));
   const after = new Map(change.after.map((board) => [board.id, board]));
   const created = change.after.find((board) => !before.has(board.id));
@@ -125,7 +125,7 @@ async function undoBoard(vault: string, change: BoardChange) {
       return result;
     });
   }
-  if (!equalBookmarkValues(next, fresh.boards)) saved(await api.bookmarksWriteBoards(vault, fresh.boardsRevision, next));
+  if (!equalBookmarkValues(next, fresh.boards)) saved(await api.bookmarksWriteBoards(fresh.boardsRevision, next));
   return failed;
 }
 
@@ -142,7 +142,7 @@ function undoToast(title: string, failures: number, undo: () => Promise<void>) {
   });
 }
 
-function report(vault: string, title: string, operation: Operation) {
+function report(title: string, operation: Operation) {
   if (!operation.notes.length && !operation.board) {
     if (operation.failed) toast.error(`${operation.failed} ${operation.failed === 1 ? "item changed" : "items changed"} or could not be saved.`);
     return;
@@ -151,64 +151,62 @@ function report(vault: string, title: string, operation: Operation) {
     const board = operation.board;
     const deleted = board?.before.find((item) => !board.after.some((next) => item.id === next.id));
     let conflicts = 0;
-    if (board && deleted && await undoBoard(vault, board).catch(() => true)) conflicts++;
-    conflicts += await undoNotes(vault, operation.notes);
-    if (board && !deleted && await undoBoard(vault, board).catch(() => true)) conflicts++;
+    if (board && deleted && await undoBoard(board).catch(() => true)) conflicts++;
+    conflicts += await undoNotes(operation.notes);
+    if (board && !deleted && await undoBoard(board).catch(() => true)) conflicts++;
     if (conflicts) toast.error(`Undo could not restore ${conflicts} ${conflicts === 1 ? "item" : "items"} that changed.`);
     else toast.success("Bookmark changes undone");
   });
 }
 
-export function editBookmarks(vault: string, notes: Bookmark[], changes: Changes, title = "Bookmark properties saved") {
+export function editBookmarks(notes: Bookmark[], changes: Changes, title = "Bookmark properties saved") {
   return run(async () => {
-    const result = await patchNotes(vault, notes, changes);
-    report(vault, title, result);
+    const result = await patchNotes(notes, changes);
+    report(title, result);
     return !result.failed;
   });
 }
 
 export function editBoards(snapshot: BookmarksSnapshot, after: BookmarkBoard[], title: string) {
   return run(async () => {
-    await activeVault(snapshot.vaultPath);
+    await freshSnapshot();
     if (equalBookmarkValues(after, snapshot.boards)) return;
-    saved(await api.bookmarksWriteBoards(snapshot.vaultPath, snapshot.boardsRevision, after));
-    report(snapshot.vaultPath, title, { board: { before: snapshot.boards, after }, notes: [], failed: 0 });
+    saved(await api.bookmarksWriteBoards(snapshot.boardsRevision, after));
+    report(title, { board: { before: snapshot.boards, after }, notes: [], failed: 0 });
   });
 }
 
 export function createBoardAndMove(snapshot: BookmarksSnapshot, board: BookmarkBoard, notes: Bookmark[]) {
   return run(async () => {
-    const vault = snapshot.vaultPath;
     const after = [...snapshot.boards, board];
-    saved(await api.bookmarksWriteBoards(vault, snapshot.boardsRevision, after));
-    const result = await patchNotes(vault, notes, () => [{ field: "boardId", value: board.id }]);
-    report(vault, notes.length - result.failed ? "Board created and bookmarks moved" : "Board created", { ...result, board: { before: snapshot.boards, after } });
+    saved(await api.bookmarksWriteBoards(snapshot.boardsRevision, after));
+    const result = await patchNotes(notes, () => [{ field: "boardId", value: board.id }]);
+    report(notes.length - result.failed ? "Board created and bookmarks moved" : "Board created", { ...result, board: { before: snapshot.boards, after } });
   });
 }
 
 export function deleteBookmarkBoard(snapshot: BookmarksSnapshot, id: string) {
   return run(async () => {
-    const vault = snapshot.vaultPath;
-    const fresh = await activeVault(vault);
+    const fresh = await freshSnapshot();
     if (fresh.boardsRevision !== snapshot.boardsRevision) throw new Error("The board changed. Open Manage boards and try again.");
     const after = fresh.boards.filter((board) => board.id !== id);
     if (after.length === fresh.boards.length) return;
-    const result = await patchNotes(vault, fresh.bookmarks.filter((note) => note.boardId === id), () => [{ field: "boardId", value: null }]);
+    const result = await patchNotes(fresh.bookmarks.filter((note) => note.boardId === id), () => [{ field: "boardId", value: null }]);
     if (result.failed) {
-      report(vault, "Some bookmarks moved to Home", result);
+      report("Some bookmarks moved to Home", result);
       return;
     }
-    try { saved(await api.bookmarksWriteBoards(vault, fresh.boardsRevision, after)); }
+    try { saved(await api.bookmarksWriteBoards(fresh.boardsRevision, after)); }
     catch (e) {
-      report(vault, "Bookmarks moved to Home", { ...result, failed: 1 });
+      report("Bookmarks moved to Home", { ...result, failed: 1 });
       throw e;
     }
-    report(vault, "Board removed", { ...result, board: { before: fresh.boards, after } });
+    report("Board removed", { ...result, board: { before: fresh.boards, after } });
   });
 }
 
 /** "Bookmark saved", with Undo while the note is still as it was saved. */
-export function offerUndoAdd(vault: string, id: string, revision: string, title = "Bookmark added", description?: string) {
+export function offerUndoAdd(id: string, revision: string, title = "Bookmark added", description?: string) {
   let used = false;
   toast(title, {
     duration: UNDO_DELETE_MS,
@@ -217,24 +215,24 @@ export function offerUndoAdd(vault: string, id: string, revision: string, title 
       if (used) return;
       used = true;
       void run(async () => {
-        const fresh = await activeVault(vault);
+        const fresh = await freshSnapshot();
         const note = fresh.bookmarks.find((item) => item.bookmarkId === id);
         if (!note || note.revision !== revision) throw new Error("The bookmark changed after it was added.");
-        saved(await api.recoverBookmark(vault, target(note)));
+        saved(await api.recoverBookmark(target(note)));
         toast.success("Bookmark removed");
       }).catch((e) => toast.error(errorText(e)));
     } },
   });
 }
 
-export const pendingBookmarkKey = (vault: string, note: Bookmark) => `bookmark:${vault}:${note.bookmarkId}`;
+export const pendingBookmarkKey = (note: Bookmark) => `bookmark:${note.bookmarkId}`;
 
-export function removeBookmarks(vault: string, notes: Bookmark[]) {
+export function removeBookmarks(notes: Bookmark[]) {
   if (!notes.length) return;
-  queueDelete(notes.map((note) => pendingBookmarkKey(vault, note)), notes.length === 1 ? "Bookmark removed" : `${notes.length} bookmarks removed`, () => run(async () => {
+  queueDelete(notes.map((note) => pendingBookmarkKey(note)), notes.length === 1 ? "Bookmark removed" : `${notes.length} bookmarks removed`, () => run(async () => {
     let failures = 0;
     for (const note of notes) {
-      try { saved(await api.recoverBookmark(vault, target(note))); }
+      try { saved(await api.recoverBookmark(target(note))); }
       catch { failures++; }
     }
     if (failures) toast.error(`Could not remove ${failures} ${failures === 1 ? "bookmark" : "bookmarks"} that changed or could not be moved.`);

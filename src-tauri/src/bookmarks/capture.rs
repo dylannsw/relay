@@ -391,9 +391,9 @@ async fn read_source(url: Url) -> std::result::Result<Source, FetchError> {
     Ok(Source { submitted: url, key, found, direct: None, screenshot })
 }
 
-pub async fn capture(app: AppHandle, state: Arc<AppState>, vault: String, capture_id: String, request: CaptureRequest) -> Result<CaptureOutcome> {
+pub async fn capture(app: AppHandle, state: Arc<AppState>, home: PathBuf, capture_id: String, request: CaptureRequest) -> Result<CaptureOutcome> {
     let cx = Context { app: &app, capture_id: &capture_id };
-    let root = collection(&vault, true)?;
+    let root = collection(&home, true)?;
     let mut staging = Staging::new(&root.join("Attachments"))?;
     let mut warnings = Vec::new();
 
@@ -540,10 +540,7 @@ pub async fn capture(app: AppHandle, state: Arc<AppState>, vault: String, captur
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = state.bookmark_writes.lock().map_err(|_| msg("Bookmark write lock poisoned"))?;
-        if state.config().tasks.vault_path != vault {
-            return Ok(CaptureOutcome::failed("The connected vault changed while saving.", false));
-        }
-        publish_capture(&vault, staging, draft)
+        publish_capture(&home, staging, draft)
     })
     .await
     .map_err(|e| msg(e.to_string()))?
@@ -561,9 +558,9 @@ struct Draft {
     warnings: Vec<String>,
 }
 
-fn publish_capture(vault: &str, mut staging: Staging, draft: Draft) -> Result<CaptureOutcome> {
+fn publish_capture(home: &Path, mut staging: Staging, draft: Draft) -> Result<CaptureOutcome> {
     let Draft { mut found, submitted, key, poster, avatar, board_id, warnings } = draft;
-    let root = collection(vault, true)?;
+    let root = collection(home, true)?;
     if let Some(key) = &key {
         if let Some(existing) = find_existing(&root, key)? {
             return Ok(duplicate(existing, &root));
@@ -696,15 +693,14 @@ mod tests {
 
     #[test]
     fn local_files_publish_as_one_note_and_repeat_links_are_found() {
-        let vault = tempfile::tempdir().unwrap();
-        let vault_path = vault.path().to_str().unwrap();
-        let root = collection(vault_path, true).unwrap();
-        let picture = vault.path().join("Holiday.png");
+        let home = tempfile::tempdir().unwrap();
+        let root = collection(home.path(), true).unwrap();
+        let picture = home.path().join("Holiday.png");
         fs::write(&picture, b"\x89PNG\r\n\x1a\nrest").unwrap();
         let mut staging = Staging::new(&root.join("Attachments")).unwrap();
         let saved = copy_local(&mut staging, picture.to_str().unwrap()).unwrap();
         staging.saved.push(saved);
-        assert!(copy_local(&mut staging, vault.path().to_str().unwrap()).is_err());
+        assert!(copy_local(&mut staging, home.path().to_str().unwrap()).is_err());
         let draft = Draft {
             found: Found { title: Some("Holiday".into()), ..Found::default() },
             submitted: Some("https://example.com/a?utm_source=x".into()),
@@ -712,14 +708,14 @@ mod tests {
             board_id: Some("missing".into()),
             ..Draft::default()
         };
-        let outcome = publish_capture(vault_path, staging, draft).unwrap();
+        let outcome = publish_capture(home.path(), staging, draft).unwrap();
         let CaptureOutcome::Saved { id, board_id, note_path, .. } = outcome else { panic!("not saved") };
         assert_eq!(board_id, None);
-        let note = fs::read_to_string(vault.path().join(&note_path)).unwrap();
+        let note = fs::read_to_string(home.path().join(&note_path)).unwrap();
         assert!(note.contains(&format!("![[Relay/Bookmarks/Attachments/{id}/Holiday.png]]")));
         assert!(note.contains("url: https://example.com/a?utm_source=x"));
         assert!(root.join("Attachments").join(&id).join("Holiday.png").exists());
-        let snapshot = super::super::snapshot(vault_path.to_owned());
+        let snapshot = super::super::snapshot(home.path());
         assert_eq!(snapshot.bookmarks.len(), 1);
         assert!(serde_json::to_value(&snapshot.bookmarks[0]).unwrap()["media"][0]["mediaPath"].is_string());
         let again = find_existing(&root, &page::capture_key(&Url::parse("https://www.example.com/a/").unwrap())).unwrap();

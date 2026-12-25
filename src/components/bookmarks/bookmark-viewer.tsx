@@ -124,7 +124,7 @@ function ViewerContents({ bookmark, hasPrevious, hasNext, step, onClose, onEdit,
         <SelectionBarAction label="Reveal media file in folder" text="Reveal in Folder" icon={<IconFolderOpen />} disabled={!mediaPath}
           onClick={() => mediaPath && safe(() => api.revealBookmarkMedia(mediaPath))} />
         <SelectionBarAction label="Move to board" text="Move" icon={<IconFolderSymlink />} onClick={onMove} />
-        <SelectionBarAction label="Open Obsidian note" icon={<IconBookmark />} onClick={() => safe(() => api.openBookmarkNote(bookmark.notePath))} />
+        <SelectionBarAction label="Reveal note in folder" icon={<IconBookmark />} onClick={() => safe(() => api.revealBookmarkNote(bookmark.notePath))} />
         <SelectionBarAction label={exporting ? "Exporting…" : "Export media"} icon={<IconDownload />} disabled={!mediaPath || exporting} onClick={() => mediaPath && onExport(mediaPath)} />
         <SelectionBarSeparator />
         <SelectionBarAction label="Remove bookmark" icon={<IconTrash />} destructive disabled={exporting} onClick={onRemove} />

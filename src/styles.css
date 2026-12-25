@@ -559,6 +559,50 @@
   box-shadow: 0 0 0 var(--smooth-ring-width, 1px) var(--smooth-ring-color);
 }
 
+/* ==== Frosted window (Settings > Appearance, src/frost.ts) ====
+   Windows draws a live blur of what's behind Relay beneath the webview, and the page's own background is the one
+   tint over it: the sidebar's colour at 80% (--frost-tint), as in the user's Zen theme, with a fifth of a chosen
+   colour mixed in (--frost-color), little enough that the sidebar's text stays readable on any. What fills the window with the sidebar's
+   colour lets it through; panels, cards and dialogs in that colour stay solid. */
+/* Not inherited: they change with every move of their controls, and only the body reads them. */
+@property --frost-tint { syntax: "*"; inherits: false; }
+@property --frost-color { syntax: "*"; inherits: false; }
+html[data-frosted] {
+  background-color: transparent;
+  /* A dark scheme gives a see-through page a dark canvas behind everything, so it starts at the body instead.
+     (!important: next-themes writes the scheme on <html> itself.) */
+  color-scheme: light !important;
+}
+html[data-frosted] body {
+  background-color: color-mix(in srgb, color-mix(in srgb, var(--frost-color, var(--sidebar)) 20%, var(--sidebar)) var(--frost-tint, 80%), transparent);
+  color-scheme: light;
+}
+html[data-frosted] [data-slot="dialog-overlay"] {
+  transition: opacity 200ms var(--ease-out-soft);
+}
+html[data-frosted][data-frost-tuning] [data-slot="dialog-overlay"] {
+  opacity: 0;
+}
+html[data-frosted]:is(.dark, .mixed) body {
+  color-scheme: dark;
+}
+html[data-frosted] :is([data-slot="sidebar-wrapper"], [data-slot="sidebar-inner"]) {
+  background-color: transparent;
+}
+/* On the frost, the sidebar's fills are the same steps drawn as washes of black or white, so they stay a step off
+   whatever shows through, and its section headers read a little stronger over a bright or dark window. */
+html[data-frosted] [data-slot="sidebar"] {
+  --sidebar-accent: rgb(0 0 0 / 5.5%);
+  --sidebar-well: rgb(0 0 0 / 1.5%);
+  --track: var(--sidebar-well);
+  --sidebar-label: oklch(0.45 0 0);
+}
+html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
+  --sidebar-accent: rgb(255 255 255 / 5%);
+  --sidebar-well: rgb(0 0 0 / 17%);
+  --sidebar-label: oklch(0.68 0 0);
+}
+
 /* A card's white rim, 1px inside its edge. Drawn over the card's children (an inset shadow on the
    card itself would sit under their backgrounds, e.g. Home's stat tiles). ::before because
    .halo-glint-inset uses ::after. Transparent in dark mode. List cards, whose children have no
@@ -601,6 +645,12 @@
   }
 }
 
+/* The height of a switch and a setting's slider: 30px, rounded to whole screen pixels so the two are always
+   drawn equally tall (--device-px: lib/device-pixel.ts). The engine cuts sizes down to 1/64 of a pixel, so the
+   hair on top keeps a whole number from landing just under itself. */
+@utility h-control {
+  height: calc(round(1.875rem, var(--device-px, 1px)) + 0.005px);
+}
 /* Light corner smoothing: the curve eases into the straight edges a little instead of meeting
    them as a circular arc. 1 is a plain round corner, 2 a full squircle; keep it subtle. */
 @utility corner-smooth {
@@ -946,8 +996,9 @@
     animation: none;
   }
 }
-/* The effort slider (ui/slider.tsx): the thumb and its fill glide between steps and the step
-   ticks fade. The glide waits for data-ready so the thumb doesn't slide in when the menu opens.
+/* Sliders (ui/slider.tsx, ui/value-slider.tsx): the thumb and its fill glide between steps and the step ticks fade. The glide
+   waits for data-ready so the thumb doesn't slide in when a menu opens, and stops while the thumb is dragged:
+   restarted by every move, it would never get anywhere.
    The tints are the colours of the efforts above Low, walking back from Ultra's rose and Max's purple through
    indigo and blue to teal; Low stays grey. */
 :root {
@@ -967,16 +1018,45 @@
 .slider-tick {
   transition: opacity 250ms var(--ease-out-soft), background-color 250ms var(--ease-out-soft);
 }
-[data-slot="slider"][data-ready] > span:has(> [data-slot="slider-thumb"]) {
+[data-slot="slider"][data-ready]:not([data-dragging]) > span:has(> [data-slot="slider-thumb"]) {
   transition: left 240ms var(--ease-out-soft);
 }
 [data-slot="slider"][data-ready] [data-slot="slider-range"] {
   transition: right 240ms var(--ease-out-soft), background-color 250ms var(--ease-out-soft);
 }
+[data-slot="slider"][data-ready]:not([data-dragging]) [data-slot="slider-fill"] {
+  transition: width 240ms var(--ease-out-soft);
+}
+/* The value on a setting's slider sits at the right, and glides to the left end when the handle comes to it.
+   Both spans move by a share of their own width, so it stays flush with its end whatever it says. */
+[data-slot="slider-value"],
+[data-slot="slider-value"] > span {
+  display: block;
+  transform: translateX(100%);
+}
+[data-slot="slider-value"] > span {
+  width: fit-content;
+  transform: translateX(-100%);
+}
+[data-slot="slider-value"][data-aside],
+[data-slot="slider-value"][data-aside] > span {
+  transform: none;
+}
+[data-slot="slider"][data-ready] [data-slot="slider-value"],
+[data-slot="slider"][data-ready] [data-slot="slider-value"] > span {
+  transition: transform 200ms var(--ease-out-soft);
+}
+[data-slot="slider"][data-dragging] [data-slot="slider-range"] {
+  transition-property: background-color;
+  transition-duration: 250ms;
+}
 @media (prefers-reduced-motion: reduce) {
   .slider-tick,
   [data-slot="slider"] > span:has(> [data-slot="slider-thumb"]),
-  [data-slot="slider"] [data-slot="slider-range"] {
+  [data-slot="slider"] [data-slot="slider-range"],
+  [data-slot="slider"] [data-slot="slider-fill"],
+  [data-slot="slider"] [data-slot="slider-value"],
+  [data-slot="slider"] [data-slot="slider-value"] > span {
     transition: none !important;
   }
 }
@@ -1205,12 +1285,13 @@ html.menu-layer #root {
    frost like stickers. The track is sunk into the glass instead, an inset well: the etched divider's groove
    (--menu-groove, darker than the frost) as its fill, inside the glass's own hairline rim (--menu-rim). The
    selected pill is the hover pill's fill and hairline ring, raised out of that well. Only lists holding a
-   sliding pill: the Settings window is glass too, and its section list is a tab list with no track. */
-.menu-glass [data-slot="tabs-list"][data-variant="default"]:has([data-pill-tab]) {
+   sliding pill: the Settings window is glass too, and its section list is a tab list with no track. A setting's
+   slider (ui/value-slider.tsx) is the same well, with its fill as the pill. */
+.menu-glass :is([data-slot="tabs-list"][data-variant="default"]:has([data-pill-tab]), [data-slot="slider-track"]) {
   background-color: var(--menu-groove);
   box-shadow: inset 0 0 0 1px var(--menu-rim);
 }
-.menu-glass [data-pill-tab] {
+.menu-glass :is([data-pill-tab], [data-slot="slider-fill"]) {
   background-color: color-mix(in srgb, var(--foreground) 12%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
 }
@@ -2398,11 +2479,14 @@ html.menu-layer #root {
    the picture and on the sound bars. The colours are registered so they ease from one track to the next. */
 @property --media-a { syntax: "<color>"; inherits: true; initial-value: transparent; }
 @property --media-b { syntax: "<color>"; inherits: true; initial-value: transparent; }
+/* The first light alone, always on, in the colour each sets for itself: the text half of Settings' picture
+   card, and the top of each provider's card. */
+[data-lit-card] { isolation: isolate; }
 [data-media-card] {
   isolation: isolate;
   transition: --media-a 600ms var(--ease-out-soft), --media-b 600ms var(--ease-out-soft);
 }
-[data-media-card]::before {
+:is([data-media-card], [data-lit-card])::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -2413,11 +2497,10 @@ html.menu-layer #root {
   /* Wide and faint, one from each side, so they meet across the whole card; the steps ease the fade,
      which would otherwise show where it ends. */
   background:
-    radial-gradient(120% 130% at 0 0, color-mix(in srgb, var(--media-a) 13%, transparent), color-mix(in srgb, var(--media-a) 7%, transparent) 35%, color-mix(in srgb, var(--media-a) 2%, transparent) 70%, transparent),
+    radial-gradient(120% var(--lit-height, 130%) at 0 0, color-mix(in srgb, var(--media-a) 13%, transparent), color-mix(in srgb, var(--media-a) 7%, transparent) 35%, color-mix(in srgb, var(--media-a) 2%, transparent) 70%, transparent),
     radial-gradient(110% 120% at 100% 0, color-mix(in srgb, var(--media-b) 7%, transparent), color-mix(in srgb, var(--media-b) 4%, transparent) 35%, color-mix(in srgb, var(--media-b) 1%, transparent) 70%, transparent);
-  opacity: 0;
-  transition: opacity 300ms var(--ease-out-soft);
 }
+[data-media-card]::before { opacity: 0; transition: opacity 300ms var(--ease-out-soft); }
 [data-media-card][data-open]::before { opacity: 1; }
 /* Four bars that move with the sound, stand still while it's paused and shrink to dots while it's muted. Each
    is scaled, not resized, so moving them costs the page no drawing. */

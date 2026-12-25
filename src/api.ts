@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { pageBackground } from "./browser/page-background";
 import type {
-  BookmarkBoard, BookmarkMedia, BookmarkNoteChange, BookmarksConfig, BookmarksSnapshot, BookmarkWriteOutcome, OrikoPreview, OrikoResult,
+  BookmarkBoard, BookmarkMedia, BookmarkNoteChange, BookmarksConfig, BookmarksSnapshot, BookmarkWriteOutcome,
   BookmarkTarget, NewBookmark, BookmarkHandoff, CaptureOutcome, CaptureRequest, CaptureStage,
 } from "./bookmarks/types";
 import type { AgentAnswer, AgentCli, AgentCliStatus, AgentConnection, AgentConversation, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel, ContextUsage } from "./agent/types";
@@ -135,6 +135,8 @@ function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
 }
 
 export const api = {
+  /** Draws (or hides) the blur behind Relay's window, `blur` steps softer; false when this Windows can't (src/frost.ts). */
+  setWindowFrost: (on: boolean, blur: number) => call<boolean>("set_window_frost", { on, blur }),
   getConfig: () => call<Config>("get_config"),
   saveConfig: (config: Config) => call<Config>("save_config", { config }),
   saveDisplayName: (name: string) => call<Config>("save_display_name", { name }),
@@ -250,16 +252,16 @@ export const api = {
   onBookmarkHandoffQueued: (cb: () => void): Promise<() => void> =>
     isTauri ? listen("bookmark-handoff-queued", () => cb()) : Promise.resolve(() => {}),
   saveBookmarksConfig: (patch: Partial<BookmarksConfig>) => call<Config>("save_bookmarks_config", { patch }),
-  previewOriko: (vaultPath: string, source: string) => call<OrikoPreview>("bookmarks_preview_oriko", { vaultPath, source }),
-  importOriko: (vaultPath: string, source: string, expected: string) => call<OrikoResult>("bookmarks_import_oriko", { vaultPath, source, expected }),
-  bookmarksWriteBoards: (vaultPath: string, expected: string | null, boards: BookmarkBoard[]) =>
-    call<BookmarkWriteOutcome>("bookmarks_write_boards", { vaultPath, expected, boards }),
-  bookmarksWriteNote: (vaultPath: string, id: string, notePath: string, expected: string, changes: BookmarkNoteChange[]) =>
-    call<BookmarkWriteOutcome>("bookmarks_write_note", { vaultPath, id, notePath, expected, changes }),
-  createBookmark: (vaultPath: string, bookmark: NewBookmark) =>
-    call<BookmarkWriteOutcome>("bookmarks_create", { vaultPath, bookmark }),
-  captureBookmark: (vaultPath: string, captureId: string, request: CaptureRequest) =>
-    call<CaptureOutcome>("bookmarks_capture", { vaultPath, captureId, request }),
+  /** Opens the bookmarks folder in Explorer. */
+  openBookmarksFolder: () => call<void>("bookmarks_open_folder"),
+  bookmarksWriteBoards: (expected: string | null, boards: BookmarkBoard[]) =>
+    call<BookmarkWriteOutcome>("bookmarks_write_boards", { expected, boards }),
+  bookmarksWriteNote: (id: string, notePath: string, expected: string, changes: BookmarkNoteChange[]) =>
+    call<BookmarkWriteOutcome>("bookmarks_write_note", { id, notePath, expected, changes }),
+  createBookmark: (bookmark: NewBookmark) =>
+    call<BookmarkWriteOutcome>("bookmarks_create", { bookmark }),
+  captureBookmark: (captureId: string, request: CaptureRequest) =>
+    call<CaptureOutcome>("bookmarks_capture", { captureId, request }),
   onBookmarkCaptureProgress: (cb: (progress: { captureId: string; stage: CaptureStage }) => void): Promise<() => void> =>
     isTauri ? listen<{ captureId: string; stage: CaptureStage }>("bookmark-capture-progress", (e) => cb(e.payload)) : Promise.resolve(() => {}),
   /** Pictures and videos chosen in Windows' file picker; empty if cancelled. */
@@ -272,9 +274,9 @@ export const api = {
     });
     return Array.isArray(picked) ? picked : picked ? [picked] : [];
   },
-  recoverBookmark: (vaultPath: string, target: BookmarkTarget) =>
-    call<BookmarkWriteOutcome>("bookmarks_recover_note", { vaultPath, target }),
-  openBookmarkNote: (path: string) => call<void>("bookmark_open_note", { path }),
+  recoverBookmark: (target: BookmarkTarget) =>
+    call<BookmarkWriteOutcome>("bookmarks_recover_note", { target }),
+  revealBookmarkNote: (path: string) => call<void>("bookmark_reveal_note", { path }),
   revealBookmarkMedia: (mediaPath: string) => call<void>("bookmark_reveal_media", { mediaPath }),
   exportBookmarks: (mediaPaths: string[]) => call<{ exported: string[]; errors: string[] }>("bookmarks_export", { mediaPaths }),
   sampleBookmarkImage: async (mediaPath: string): Promise<Blob> => {
@@ -329,7 +331,9 @@ export const api = {
     /** Cuts a notch in the top edge of tab `id`'s page (physical pixels), where what Relay draws there shows; null fills it in. */
     notch: (id: number, notch: { x: number; width: number; height: number; radius: number } | null) => invoke<void>("browser_notch", { id, notch }),
     onTab: (cb: (t: BrowserTabInfo) => void) => listen<BrowserTabInfo>("browser-tab", (e) => cb(e.payload)),
-    onOpened: (cb: (o: { id: number; opener: number }) => void) => listen<{ id: number; opener: number }>("browser-opened", (e) => cb(e.payload)),
+    /** A page opened a tab; `middle`: with a middle click. */
+    onOpened: (cb: (o: { id: number; opener: number; middle: boolean }) => void) =>
+      listen<{ id: number; opener: number; middle: boolean }>("browser-opened", (e) => cb(e.payload)),
     onClosed: (cb: (id: number) => void) => listen<number>("browser-closed", (e) => cb(e.payload)),
     /** A picture (JPEG) of the page in front as it is on screen; empty when it isn't showing or takes too long. */
     still: (id: number) => invoke<ArrayBuffer>("browser_still", { id }),

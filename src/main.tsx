@@ -6,11 +6,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import App from "./App";
 import { initAppearance } from "./appearance";
+import { initFrost } from "./frost";
 import { initCaretGlide } from "./lib/caret-glide";
+import { initDevicePixel } from "./lib/device-pixel";
 import "./styles.css";
 
-// Accent colour and font, before the first paint.
+// Accent colour, font and frosted background, before the first paint.
+initDevicePixel();
 initAppearance();
+initFrost();
 initCaretGlide();
 
 // "Match Windows" was replaced by Mixed: keep whatever it looked like for people who chose it.

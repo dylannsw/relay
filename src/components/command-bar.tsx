@@ -584,7 +584,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
   };
 
   const bookmarks = useBookmarks(p.open).snapshot;
-  const bookmarkVault = bookmarks && !bookmarks.error ? bookmarks.vaultPath : "";
+  const bookmarksReady = !!bookmarks && !bookmarks.error;
   const actions: Entry[] = useMemo(
     () => [
       { id: "add-task", label: "Add task", keywords: "new todo to-do tick", icon: <IconChecklist />, shortcut: "addTask", keepOpen: true, run: () => enterTask("") },
@@ -611,12 +611,12 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
       { id: "add-bookmark", label: "Add bookmark", keywords: "save link page picture video bookmarks", icon: <IconBookmark />, run: () => openBookmarkDialog({ kind: "add" }) },
       {
         id: "bookmark-clipboard", label: "Save bookmark from clipboard", keywords: "paste link picture bookmarks", icon: <IconBookmark />,
-        run: () => (bookmarkVault ? void captureClipboard(bookmarkVault, null) : openBookmarkDialog({ kind: "add" })),
+        run: () => (bookmarksReady ? void captureClipboard(null) : openBookmarkDialog({ kind: "add" })),
       },
       { id: "new-bookmark-board", label: "New bookmark board", keywords: "create collection bookmarks", icon: <IconBookmark />, run: () => openBookmarkDialog({ kind: "board" }) },
-      { id: "bookmark-settings", label: "Bookmark settings", keywords: "bookmarks preferences vault appearance", icon: <IconBookmark />, run: () => p.onSettings("bookmarks") },
+      { id: "bookmark-settings", label: "Bookmark settings", keywords: "bookmarks preferences folder appearance", icon: <IconBookmark />, run: () => p.onSettings("bookmarks") },
     ],
-    [p.onCompose, p.onSync, p.onFilter, p.onSettings, onModeChange, resolvedTheme, setTheme, toggleSidebar, bookmarkVault],
+    [p.onCompose, p.onSync, p.onFilter, p.onSettings, onModeChange, resolvedTheme, setTheme, toggleSidebar, bookmarksReady],
   );
 
   const destinations: Entry[] = useMemo(() => {

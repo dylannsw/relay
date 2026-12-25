@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
 import { bindingOf, keyToEvent } from "@/shortcuts";
 import { toUrl } from "./address";
+import { middleClick } from "./middle-click";
 import { sendTracking } from "./tracking";
 import { afterTab, besideOnSide, clearOfSplits, joinTabs, OPPOSITE, settleSplits, sideOf, splitOf, splitPartner, type Side, type Split } from "./split";
 import { hasClosed, keepClosed, takeClosed } from "./closed-tabs";
@@ -651,6 +652,9 @@ export function activateRestored() {
   void ordered(() => selectController(pending.id, false, pending.request));
 }
 
+/** The last tab opened behind the page in front, which the next one goes after; over once another tab is chosen. */
+let opened: { opener: number; last: number; selection: number } | undefined;
+
 function start() {
   if (started || typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
   started = true;
@@ -689,12 +693,14 @@ function start() {
     waking.delete(id);
     set({ tabs: state.tabs.map((t) => (t.id === id ? { ...t, unloaded: true, loading: false } : t)) });
   }),
-  api.browser.onOpened(({ id, opener }) => {
-    // Right after the tab that opened it, in front.
+  api.browser.onOpened(({ id, opener, middle }) => {
+    // Right after the tab that opened it, or after those it has opened behind it since it came to the front.
     const tabs = [...state.tabs];
-    tabs.splice(afterTab(tabs, state.splits, opener), 0, blank(id));
+    const follows = opened?.opener === opener && opened.selection === selection && tabs.some((t) => t.id === opened?.last);
+    tabs.splice(afterTab(tabs, state.splits, follows ? opened!.last : opener), 0, blank(id));
     set({ tabs });
-    activate(id, true);
+    if (middle && middleClick() === "background") opened = { opener, last: id, selection };
+    else activate(id, true);
   }),
   listen<[number, string]>("browser-failed", ({ payload: [id, url] }) => {
     set({ tabs: state.tabs.map(t => t.id === id ? { ...blank(id, url), failed: true, loading: false } : t),

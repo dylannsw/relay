@@ -37,13 +37,13 @@ fn note_relative(note_path: &str) -> Result<PathBuf> {
         .ok_or_else(|| msg("Invalid bookmark note path."))
 }
 
-pub fn resolve_note(vault: &str, note_path: &str) -> Result<PathBuf> {
-    let notes = collection(vault, false)?.join("Notes");
+pub fn resolve_note(home: &Path, note_path: &str) -> Result<PathBuf> {
+    let notes = collection(home, false)?.join("Notes");
     file_at(&notes, &note_relative(note_path)?)?
         .ok_or_else(|| msg("This bookmark note is no longer available."))
 }
 
-pub fn create_note(vault: &str, bookmark: NewBookmark) -> Result<WriteOutcome> {
+pub fn create_note(home: &Path, bookmark: NewBookmark) -> Result<WriteOutcome> {
     let title = bookmark.title.trim();
     if title.is_empty() {
         return Err(msg("Enter a title for the bookmark."));
@@ -53,7 +53,7 @@ pub fn create_note(vault: &str, bookmark: NewBookmark) -> Result<WriteOutcome> {
             return Err(msg("Enter an HTTP or HTTPS address."));
         }
     }
-    let root = collection(vault, true)?;
+    let root = collection(home, true)?;
     if let Some(board) = &bookmark.board_id {
         let text = read_at(&root, Path::new(BOARD_FILE))?
             .ok_or_else(|| msg("The selected board is no longer available."))?;
@@ -93,8 +93,8 @@ pub fn create_note(vault: &str, bookmark: NewBookmark) -> Result<WriteOutcome> {
     )
 }
 
-pub fn recover_note(vault: &str, target: NoteTarget) -> Result<WriteOutcome> {
-    let root = collection(vault, false)?;
+pub fn recover_note(home: &Path, target: NoteTarget) -> Result<WriteOutcome> {
+    let root = collection(home, false)?;
     let notes = root.join("Notes");
     let path = note_relative(&target.path)?;
     let Some(text) = read_at(&notes, &path)? else {
@@ -157,12 +157,12 @@ mod tests {
 
     #[test]
     fn create_edit_and_recover_a_bookmark_without_overwriting_external_changes() {
-        let vault = tempfile::tempdir().unwrap();
-        let vault_path = vault.path().to_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
         let id = Uuid::new_v4();
         let reference = format!("Relay/Bookmarks/Notes/{id}.md");
         let creation = create_note(
-            vault_path,
+            home,
             NewBookmark {
                 id,
                 title: "New bookmark".into(),
@@ -174,12 +174,12 @@ mod tests {
         let WriteOutcome::Saved { revision: initial } = creation else {
             panic!("create conflicted");
         };
-        let note = resolve_note(vault_path, &reference).unwrap();
+        let note = resolve_note(home, &reference).unwrap();
         assert!(fs::read_to_string(&note)
             .unwrap()
             .contains("https://example.test"));
         let updated = write_note(
-            vault_path,
+            home,
             &id.to_string(),
             &reference,
             &initial,
@@ -200,7 +200,7 @@ mod tests {
         let doc = Document::parse(&text).unwrap();
         assert_eq!(doc.fields["projects"][1], "two");
         assert!(write_note(
-            vault_path,
+            home,
             &id.to_string(),
             &reference,
             &edited,
@@ -217,16 +217,16 @@ mod tests {
             expected,
         };
         assert!(matches!(
-            recover_note(vault_path, target(initial)).unwrap(),
+            recover_note(home, target(initial)).unwrap(),
             WriteOutcome::Conflict { .. }
         ));
         assert!(note.exists());
         assert!(matches!(
-            recover_note(vault_path, target(edited)).unwrap(),
+            recover_note(home, target(edited)).unwrap(),
             WriteOutcome::Saved { .. }
         ));
         assert!(!note.exists());
-        let recovery = collection(vault_path, false).unwrap().join("Recovery");
+        let recovery = collection(home, false).unwrap().join("Recovery");
         let recovered = fs::read_dir(recovery)
             .unwrap()
             .next()
@@ -235,7 +235,7 @@ mod tests {
             .path()
             .join(format!("{id}.md"));
         assert_eq!(fs::read_to_string(recovered).unwrap(), text);
-        assert!(resolve_note(vault_path, "Relay/Bookmarks/Notes/../private.md").is_err());
+        assert!(resolve_note(home, "Relay/Bookmarks/Notes/../private.md").is_err());
     }
 
     #[test]

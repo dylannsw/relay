@@ -77,8 +77,12 @@ export interface Config {
 /** A link opened in another app while Relay is the default browser. */
 export type WebLink = { kind: "open"; url: string } | { kind: "invalid" };
 
-/** What opens web links in Windows; `unregistered` when Windows doesn't list Relay as a browser. */
-export type DefaultBrowser = "relay" | "other" | "unregistered";
+export interface DefaultBrowser {
+  /** `unregistered`: Windows doesn't list Relay as a browser. */
+  status: "relay" | "other" | "unregistered";
+  /** The browser that opens web links now, when it isn't Relay and Windows can name it. `icon` is an image URL. */
+  current: { name: string; icon: string | null } | null;
+}
 
 /** Settings > Browser > History. */
 export interface HistoryConfig {
@@ -118,7 +122,7 @@ export interface CalendarConfig {
 }
 
 export interface TasksConfig {
-  /** The shared Tasks and Bookmarks vault ("" = not set up). */
+  /** The Obsidian vault with the task notes ("" = not set up). */
   vaultPath: string;
   /** The Home banner: Relay's own copy of the picture ("" = none). Not synced. */
   bannerImage: string;

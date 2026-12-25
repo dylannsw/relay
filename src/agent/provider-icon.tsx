@@ -21,6 +21,12 @@ const MARKS: Record<Provider, { color: string; path: string; gradient?: [string,
   },
 };
 
+/** The mark's colour, or null for one drawn in the text colour. */
+export const providerColor = (provider: Provider) => {
+  const { color } = MARKS[provider];
+  return color === "currentColor" ? null : color;
+};
+
 export function ProviderIcon({ provider, ...props }: { provider: Provider } & ComponentProps<"svg">) {
   const { color, path, gradient } = MARKS[provider];
   const id = useId();

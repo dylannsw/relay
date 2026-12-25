@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn download_history_survives_restart_without_stale_transfers() {
         let dir = tempfile::tempdir().unwrap();
-        let start = || AppState::init_in(dir.path().join("data"), dir.path().join("config")).unwrap();
+        let start = || AppState::init_in(dir.path().join("data"), dir.path().join("config"), dir.path().join("documents")).unwrap();
         let path = dir.path().join("notes.txt");
         let path = path.to_str().unwrap();
         let url = "https://example.org/notes.txt";

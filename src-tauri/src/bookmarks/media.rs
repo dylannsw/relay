@@ -1,6 +1,5 @@
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::UNIX_EPOCH;
@@ -47,38 +46,14 @@ fn mime(path: &Path) -> Option<(Kind, &'static str)> {
     )
 }
 
-pub(super) fn is_media(path: &Path) -> bool {
-    mime(path).is_some()
-}
-
-pub(super) struct Embed {
-    pub target: String,
-    pub span: Range<usize>,
-    pub markdown: Option<(String, String)>,
-}
-
-pub(super) fn embeds(body: &str) -> Vec<Embed> {
+/// The files a note's body embeds, in order, whether as Markdown images or `![[links]]`.
+fn embeds(body: &str) -> Vec<String> {
     let mut refs = Vec::new();
     let mut ignored = Vec::new();
     for (event, span) in Parser::new(body).into_offset_iter() {
         match event {
-            Event::Start(Tag::Image {
-                dest_url, title, ..
-            }) => {
-                let raw = &body[span.clone()];
-                let label = raw
-                    .rfind("](")
-                    .or_else(|| raw.rfind("]["))
-                    .or_else(|| raw.strip_suffix(']').map(str::len));
-                if let Some(label) = label {
-                    refs.push(Embed {
-                        target: percent_decode_str(&dest_url)
-                            .decode_utf8_lossy()
-                            .into_owned(),
-                        span: span.clone(),
-                        markdown: Some((raw[..=label].to_owned(), title.into_string())),
-                    });
-                }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                refs.push((span.start, percent_decode_str(&dest_url).decode_utf8_lossy().into_owned()));
                 ignored.push(span);
             }
             Event::Start(Tag::CodeBlock(_))
@@ -99,24 +74,18 @@ pub(super) fn embeds(body: &str) -> Vec<Embed> {
             % 2
             == 1;
         if !escaped && !ignored.iter().any(|range| range.contains(&start)) {
-            let content = capture.get(1).unwrap();
-            let target = content
-                .as_str()
+            let target = capture[1]
                 .split(['|', '#'])
                 .next()
                 .unwrap_or_default();
-            refs.push(Embed {
-                target: target.trim().to_owned(),
-                span: content.start()..content.start() + target.len(),
-                markdown: None,
-            });
+            refs.push((start, target.trim().to_owned()));
         }
     }
-    refs.sort_by_key(|reference| reference.span.start);
-    refs
+    refs.sort_by_key(|(start, _)| *start);
+    refs.into_iter().map(|(_, target)| target).collect()
 }
 
-pub(super) fn cover_target(cover: &str) -> &str {
+fn cover_target(cover: &str) -> &str {
     cover
         .strip_prefix("![[")
         .or_else(|| cover.strip_prefix("[["))
@@ -153,7 +122,7 @@ struct Resolved {
 
 pub(super) struct Attachments {
     root: PathBuf,
-    vault_key: String,
+    collection_key: String,
     files: Vec<PathBuf>,
 }
 
@@ -167,7 +136,7 @@ impl Attachments {
         Ok(Self {
             files: files(&root)?,
             root,
-            vault_key: collection_key(collection),
+            collection_key: collection_key(collection),
         })
     }
 
@@ -219,7 +188,7 @@ impl Attachments {
             .map(|(width, height)| Dimensions { width, height });
         Some(Resolved {
             kind,
-            path: format!("{}/{}", self.vault_key, path_text(paths)),
+            path: format!("{}/{}", self.collection_key, path_text(paths)),
             revision: format!("{modified}-{}", metadata.len()),
             dimensions,
         })
@@ -230,7 +199,7 @@ impl Attachments {
         cover
             .into_iter()
             .map(|cover| cover_target(cover).to_owned())
-            .chain(embeds(body).into_iter().map(|embed| embed.target))
+            .chain(embeds(body))
             .filter(|reference| !reference.trim().is_empty())
             .filter_map(|reference| {
                 let resolved = self.resolve(&reference);
@@ -269,22 +238,16 @@ fn media(reference: String, resolved: Option<Resolved>) -> Media {
     }
 }
 
-fn find_media(vault: &str, uri_path: &str) -> Option<(PathBuf, &'static str)> {
-    if vault.is_empty() {
-        return None;
-    }
+fn find_media(home: &Path, uri_path: &str) -> Option<(PathBuf, &'static str)> {
     let decoded = percent_decode_str(uri_path.strip_prefix('/')?)
         .decode_utf8()
         .ok()?;
-    resolve_media(vault, &decoded)
+    resolve_media(home, &decoded)
 }
 
-fn resolve_media(vault: &str, reference: &str) -> Option<(PathBuf, &'static str)> {
-    if vault.is_empty() {
-        return None;
-    }
+fn resolve_media(home: &Path, reference: &str) -> Option<(PathBuf, &'static str)> {
     let (key, path) = reference.split_once('/')?;
-    let collection = collection(vault, false).ok()?;
+    let collection = collection(home, false).ok()?;
     if key != collection_key(&collection) {
         return None;
     }
@@ -293,14 +256,14 @@ fn resolve_media(vault: &str, reference: &str) -> Option<(PathBuf, &'static str)
     Some((path, mime))
 }
 
-pub fn attachment_path(vault: &str, reference: &str) -> Result<PathBuf> {
-    resolve_media(vault, reference)
+pub fn attachment_path(home: &Path, reference: &str) -> Result<PathBuf> {
+    resolve_media(home, reference)
         .map(|(path, _)| path)
         .ok_or_else(|| crate::error::msg("This bookmark attachment is no longer available."))
 }
 
-pub fn sample_image(vault: &str, reference: &str) -> Result<Vec<u8>> {
-    let path = attachment_path(vault, reference)?;
+pub fn sample_image(home: &Path, reference: &str) -> Result<Vec<u8>> {
+    let path = attachment_path(home, reference)?;
     if !matches!(mime(&path), Some((Kind::Image, _))) {
         return Err(crate::error::msg("Choose an image or video poster."));
     }
@@ -413,10 +376,11 @@ pub fn respond(
 ) {
     let app = ctx.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.try_state::<Arc<AppState>>().map(|s| Arc::clone(&s));
-        let vault = state.map_or_else(String::new, |state| state.config().tasks.vault_path);
+        let Some(state) = app.try_state::<Arc<AppState>>().map(|s| Arc::clone(&s)) else {
+            return responder.respond(Response::builder().status(StatusCode::NOT_FOUND).body(Vec::new()).unwrap());
+        };
         let tiles = app.path().app_cache_dir().ok().map(|dir| dir.join("bookmark-tiles"));
-        let response = serve(&vault, &request, tiles.as_deref()).unwrap_or_else(|_| {
+        let response = serve(state.documents_dir(), &request, tiles.as_deref()).unwrap_or_else(|_| {
             Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
                 .body(Vec::new())
@@ -426,7 +390,7 @@ pub fn respond(
     });
 }
 
-fn serve(vault: &str, request: &Request<Vec<u8>>, tiles: Option<&Path>) -> std::io::Result<Response<Vec<u8>>> {
+fn serve(home: &Path, request: &Request<Vec<u8>>, tiles: Option<&Path>) -> std::io::Result<Response<Vec<u8>>> {
     let response = Response::builder()
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
@@ -440,7 +404,7 @@ fn serve(vault: &str, request: &Request<Vec<u8>>, tiles: Option<&Path>) -> std::
             .body(Vec::new())
             .unwrap());
     }
-    let Some((path, mime)) = find_media(vault, request.uri().path()) else {
+    let Some((path, mime)) = find_media(home, request.uri().path()) else {
         return Ok(response
             .status(StatusCode::NOT_FOUND)
             .body(Vec::new())
@@ -530,8 +494,8 @@ mod tests {
 
     #[test]
     fn serves_only_active_attachments_and_supports_seeking() {
-        let vault = tempfile::tempdir().unwrap();
-        let path = vault.path().to_str().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
         let root = collection(path, true).unwrap();
         fs::write(root.join("Attachments/clip one.mp4"), b"0123456789").unwrap();
         fs::write(root.join("Notes/secret.mp4"), b"secret").unwrap();
@@ -556,7 +520,7 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            serve("", &request("clip%20one.mp4", "bytes=0-2"), None)
+            serve(&path.join("elsewhere"), &request("clip%20one.mp4", "bytes=0-2"), None)
                 .unwrap()
                 .status(),
             StatusCode::NOT_FOUND

@@ -579,71 +579,54 @@ pub fn save_bookmarks_config(state: St<'_>, patch: BookmarksConfigPatch) -> Resu
 
 #[tauri::command]
 pub async fn bookmarks_load(state: St<'_>) -> Result<bookmarks::Snapshot> {
-    let vault = state.config().tasks.vault_path;
-    tauri::async_runtime::spawn_blocking(move || bookmarks::snapshot(vault))
-        .await.map_err(|e| msg(e.to_string()))
-}
-
-#[tauri::command]
-pub async fn bookmarks_preview_oriko(state: St<'_>, vault_path: String, source: String) -> Result<bookmarks::oriko::OrikoPreview> {
-    if vault_path.is_empty() || state.config().tasks.vault_path != vault_path {
-        return Err(msg("Connect the destination vault before previewing the import."));
-    }
-    tauri::async_runtime::spawn_blocking(move || bookmarks::oriko::preview(&vault_path, &source))
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || Ok(bookmarks::snapshot(bookmarks::home(&state)?)))
         .await.map_err(|e| msg(e.to_string()))?
 }
 
-#[tauri::command]
-pub async fn bookmarks_import_oriko(
-    app: AppHandle, state: St<'_>, vault_path: String, source: String, expected: String,
-) -> Result<bookmarks::oriko::OrikoResult> {
-    let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = state.bookmark_writes.lock().map_err(|_| msg("Bookmark write lock poisoned"))?;
-        if vault_path.is_empty() || state.config().tasks.vault_path != vault_path {
-            return Err(msg("The connected vault changed. Preview the import again."));
-        }
-        let result = bookmarks::oriko::import(&vault_path, &source, &expected);
-        // Completed files may be visible after a partial failure.
-        let _ = app.emit(bookmarks::CHANGED, ());
-        result
-    }).await.map_err(|e| msg(e.to_string()))?
+/// Opens the bookmarks folder in Explorer, making it first if nothing has been saved yet.
+#[tauri::command(async)]
+pub fn bookmarks_open_folder(app: AppHandle, state: St<'_>) -> Result<()> {
+    let home = bookmarks::home(&state)?;
+    bookmarks::collection(home, true)?;
+    let folder = home.join("Relay").join("Bookmarks");
+    app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(|e| msg(e.to_string()))
 }
 
 #[tauri::command]
 pub async fn bookmarks_write_boards(
-    app: AppHandle, state: St<'_>, vault_path: String, expected: Option<String>, boards: Vec<Board>,
+    app: AppHandle, state: St<'_>, expected: Option<String>, boards: Vec<Board>,
 ) -> Result<WriteOutcome> {
-    run_bookmark_write(app, Arc::clone(&state), vault_path, move |vault| {
-        bookmarks::write_boards(vault, expected, boards)
+    run_bookmark_write(app, Arc::clone(&state), move |home| {
+        bookmarks::write_boards(home, expected, boards)
     }).await
 }
 
 #[tauri::command]
 pub async fn bookmarks_write_note(
-    app: AppHandle, state: St<'_>, vault_path: String, id: String, note_path: String,
+    app: AppHandle, state: St<'_>, id: String, note_path: String,
     expected: String, changes: Vec<NoteChange>,
 ) -> Result<WriteOutcome> {
-    run_bookmark_write(app, Arc::clone(&state), vault_path, move |vault| {
-        bookmarks::write_note(vault, &id, &note_path, &expected, changes)
+    run_bookmark_write(app, Arc::clone(&state), move |home| {
+        bookmarks::write_note(home, &id, &note_path, &expected, changes)
     }).await
 }
 
 #[tauri::command]
 pub async fn bookmarks_create(
-    app: AppHandle, state: St<'_>, vault_path: String, bookmark: bookmarks::NewBookmark,
+    app: AppHandle, state: St<'_>, bookmark: bookmarks::NewBookmark,
 ) -> Result<WriteOutcome> {
-    run_bookmark_write(app, Arc::clone(&state), vault_path, move |vault| bookmarks::create_note(vault, bookmark)).await
+    run_bookmark_write(app, Arc::clone(&state), move |home| bookmarks::create_note(home, bookmark)).await
 }
 
 #[tauri::command]
 pub async fn bookmarks_capture(
-    app: AppHandle, state: St<'_>, vault_path: String, capture_id: String, request: bookmarks::capture::CaptureRequest,
+    app: AppHandle, state: St<'_>, capture_id: String, request: bookmarks::capture::CaptureRequest,
 ) -> Result<bookmarks::capture::CaptureOutcome> {
-    if vault_path.is_empty() || state.config().tasks.vault_path != vault_path {
-        return Err(msg("The connected vault changed. Refresh Bookmarks and try again."));
-    }
-    let outcome = bookmarks::capture::capture(app.clone(), Arc::clone(&state), vault_path, capture_id, request).await?;
+    let settled = Arc::clone(&state);
+    let home = tauri::async_runtime::spawn_blocking(move || bookmarks::home(&settled).map(std::path::Path::to_path_buf))
+        .await.map_err(|e| msg(e.to_string()))??;
+    let outcome = bookmarks::capture::capture(app.clone(), Arc::clone(&state), home, capture_id, request).await?;
     if matches!(outcome, bookmarks::capture::CaptureOutcome::Saved { .. }) {
         let _ = app.emit(bookmarks::CHANGED, ());
     }
@@ -652,31 +635,27 @@ pub async fn bookmarks_capture(
 
 #[tauri::command]
 pub async fn bookmarks_recover_note(
-    app: AppHandle, state: St<'_>, vault_path: String, target: bookmarks::NoteTarget,
+    app: AppHandle, state: St<'_>, target: bookmarks::NoteTarget,
 ) -> Result<WriteOutcome> {
-    run_bookmark_write(app, Arc::clone(&state), vault_path, move |vault| bookmarks::recover_note(vault, target)).await
+    run_bookmark_write(app, Arc::clone(&state), move |home| bookmarks::recover_note(home, target)).await
 }
 
 #[tauri::command(async)]
-pub fn bookmark_open_note(app: AppHandle, state: St<'_>, path: String) -> Result<()> {
-    let vault = state.config().tasks.vault_path;
-    bookmarks::resolve_note(&vault, &path)?;
-    let absolute = std::path::absolute(std::path::Path::new(&vault).join(path))?;
-    let mut url = url::Url::parse("obsidian://open").expect("valid Obsidian URI");
-    url.query_pairs_mut().append_pair("path", &absolute.to_string_lossy()).append_pair("paneType", "tab");
-    app.opener().open_url(url.as_str(), None::<&str>).map_err(|e| msg(e.to_string()))
+pub fn bookmark_reveal_note(app: AppHandle, state: St<'_>, path: String) -> Result<()> {
+    let note = bookmarks::resolve_note(bookmarks::home(&state)?, &path)?;
+    app.opener().reveal_item_in_dir(note).map_err(|e| msg(e.to_string()))
 }
 
 #[tauri::command(async)]
 pub fn bookmark_reveal_media(app: AppHandle, state: St<'_>, media_path: String) -> Result<()> {
-    let path = bookmarks::attachment_path(&state.config().tasks.vault_path, &media_path)?;
+    let path = bookmarks::attachment_path(bookmarks::home(&state)?, &media_path)?;
     app.opener().reveal_item_in_dir(path).map_err(|e| msg(e.to_string()))
 }
 
 #[tauri::command]
 pub async fn bookmark_sample_image(state: St<'_>, media_path: String) -> Result<tauri::ipc::Response> {
-    let vault = state.config().tasks.vault_path;
-    let bytes = tauri::async_runtime::spawn_blocking(move || bookmarks::sample_image(&vault, &media_path))
+    let state = Arc::clone(&state);
+    let bytes = tauri::async_runtime::spawn_blocking(move || bookmarks::sample_image(bookmarks::home(&state)?, &media_path))
         .await.map_err(|e| msg(e.to_string()))??;
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -689,14 +668,15 @@ pub struct ExportedBookmarks {
 
 #[tauri::command]
 pub async fn bookmarks_export(app: AppHandle, state: St<'_>, media_paths: Vec<String>) -> Result<ExportedBookmarks> {
-    let vault = state.config().tasks.vault_path;
+    let state = Arc::clone(&state);
     let dir = app.path().download_dir().map_err(|e| msg(format!("Couldn't find your Downloads folder: {e}")))?;
     tauri::async_runtime::spawn_blocking(move || {
+        let home = bookmarks::home(&state)?;
         let mut result = ExportedBookmarks { exported: Vec::new(), errors: Vec::new() };
         let mut seen = std::collections::HashSet::new();
         for reference in media_paths.into_iter().filter(|reference| seen.insert(reference.clone())) {
             let export = (|| -> Result<String> {
-                let source = bookmarks::attachment_path(&vault, &reference)?;
+                let source = bookmarks::attachment_path(home, &reference)?;
                 let name = source.file_name().and_then(|name| name.to_str()).unwrap_or("bookmark");
                 loop {
                     let target = unique_path(dir.clone(), name);
@@ -713,15 +693,13 @@ pub async fn bookmarks_export(app: AppHandle, state: St<'_>, media_paths: Vec<St
 }
 
 async fn run_bookmark_write(
-    app: AppHandle, state: Arc<AppState>, vault_path: String,
-    write: impl FnOnce(&str) -> Result<WriteOutcome> + Send + 'static,
+    app: AppHandle, state: Arc<AppState>,
+    write: impl FnOnce(&std::path::Path) -> Result<WriteOutcome> + Send + 'static,
 ) -> Result<WriteOutcome> {
     tauri::async_runtime::spawn_blocking(move || {
+        let home = bookmarks::home(&state)?;
         let _guard = state.bookmark_writes.lock().map_err(|_| msg("Bookmark write lock poisoned"))?;
-        if vault_path.is_empty() || state.config().tasks.vault_path != vault_path {
-            return Ok(WriteOutcome::Conflict { message: "The connected vault changed. Refresh Bookmarks and try again." });
-        }
-        let outcome = write(&vault_path)?;
+        let outcome = write(home)?;
         if matches!(outcome, WriteOutcome::Saved { .. }) {
             let _ = app.emit(bookmarks::CHANGED, ());
         }

@@ -66,9 +66,23 @@ pub fn take_web_links(state: State<'_, PendingLinks>) -> Vec<WebLink> {
     std::mem::take(&mut *state.0.lock().expect("web links lock"))
 }
 
+#[derive(Debug, Serialize)]
+pub struct DefaultBrowser {
+    status: Status,
+    /// The browser that opens web links now, when it isn't Relay and Windows can name it.
+    current: Option<Browser>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Browser {
+    name: String,
+    /// A PNG, as a data URL.
+    icon: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum DefaultBrowser {
+enum Status {
     /// Relay opens both http and https links.
     Relay,
     /// Another browser opens at least one of them.
@@ -81,9 +95,9 @@ pub enum DefaultBrowser {
 #[tauri::command]
 pub fn default_browser() -> DefaultBrowser {
     #[cfg(windows)]
-    return windows_defaults::status();
+    return windows_defaults::read();
     #[cfg(not(windows))]
-    DefaultBrowser::Unregistered
+    DefaultBrowser { status: Status::Unregistered, current: None }
 }
 
 /// Opens Relay's page in Windows Settings > Default apps. Only the person can make the choice there.
@@ -96,24 +110,104 @@ pub fn open_default_browser_settings(app: AppHandle) -> Result<()> {
 
 #[cfg(windows)]
 mod windows_defaults {
+    use std::ptr::{null, null_mut};
+
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use webview2_com::take_pwstr;
     use windows::core::{Result, HSTRING};
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{
         ApplicationAssociationRegistration, IApplicationAssociationRegistration, AL_EFFECTIVE, AT_URLPROTOCOL,
     };
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    use windows_sys::Win32::UI::Shell::{
+        AssocQueryStringW, SHDefExtractIconW, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
-    use super::{DefaultBrowser, APP, PROGID};
+    use super::{Browser, DefaultBrowser, Status, APP, PROGID};
 
-    pub fn status() -> DefaultBrowser {
-        if !registered() {
-            DefaultBrowser::Unregistered
-        } else if ["http", "https"].iter().all(|scheme| opens(scheme).is_ok_and(|id| id == PROGID)) {
-            DefaultBrowser::Relay
+    /// Icons show at 44px, so this is sharp up to 200% scale.
+    const ICON: i32 = 96;
+
+    pub fn read() -> DefaultBrowser {
+        let [http, https] = ["http", "https"].map(|scheme| opens(scheme).ok());
+        let is_relay = |id: &Option<String>| id.as_deref() == Some(PROGID);
+        let status = if !registered() {
+            Status::Unregistered
+        } else if is_relay(&http) && is_relay(&https) {
+            Status::Relay
         } else {
-            DefaultBrowser::Other
+            Status::Other
+        };
+        // With only one of the two on Relay, the browser that still has the other.
+        let current = [https, http].into_iter().flatten().find(|id| id != PROGID).and_then(|id| browser(&id));
+        DefaultBrowser { status, current }
+    }
+
+    /// The program behind a ProgID. The icon is the program's own: a ProgID's is often a document's.
+    pub(super) fn browser(progid: &str) -> Option<Browser> {
+        let name = about(progid, ASSOCSTR_FRIENDLYAPPNAME)?;
+        let icon = about(progid, ASSOCSTR_EXECUTABLE).and_then(|exe| icon(&exe));
+        Some(Browser { name, icon })
+    }
+
+    fn about(progid: &str, what: ASSOCSTR) -> Option<String> {
+        let progid = HSTRING::from(progid);
+        let mut text = [0u16; 1024];
+        let mut len = text.len() as u32;
+        let found = unsafe { AssocQueryStringW(ASSOCF_NONE, what, progid.as_ptr(), null(), text.as_mut_ptr(), &mut len) };
+        // The length counts the closing zero.
+        let text = String::from_utf16_lossy(&text[..(len as usize).saturating_sub(1).min(text.len())]);
+        (found == 0 && !text.is_empty()).then_some(text)
+    }
+
+    fn icon(exe: &str) -> Option<String> {
+        let exe = HSTRING::from(exe);
+        let mut icon: HICON = null_mut();
+        let pixels = unsafe {
+            if SHDefExtractIconW(exe.as_ptr(), 0, 0, &mut icon, null_mut(), ICON as u32) != 0 || icon.is_null() {
+                return None;
+            }
+            let pixels = rgba(icon);
+            DestroyIcon(icon);
+            pixels?
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_raw(ICON as u32, ICON as u32, pixels)?.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(format!("data:image/png;base64,{}", STANDARD.encode(png.into_inner())))
+    }
+
+    unsafe fn rgba(icon: HICON) -> Option<Vec<u8>> {
+        let mut info: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(icon, &mut info) == 0 {
+            return None;
         }
+        let mut format: BITMAPINFO = std::mem::zeroed();
+        format.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: ICON,
+            // Negative: the top row first.
+            biHeight: -ICON,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut pixels = vec![0u8; (ICON * ICON * 4) as usize];
+        let dc = CreateCompatibleDC(null_mut());
+        let rows = GetDIBits(dc, info.hbmColor, 0, ICON as u32, pixels.as_mut_ptr().cast(), &mut format, DIB_RGB_COLORS);
+        DeleteDC(dc);
+        DeleteObject(info.hbmColor);
+        DeleteObject(info.hbmMask);
+        // Windows gives BGRA. An old icon with no transparency of its own would be invisible: none is shown.
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        (rows == ICON && pixels.iter().skip(3).step_by(4).any(|a| *a > 0)).then_some(pixels)
     }
 
     /// The ProgID that opens `scheme`. Asked of Windows, as where it keeps the choice has changed between versions.
@@ -146,6 +240,15 @@ mod windows_defaults {
                 assert!(!super::opens("https").expect("a default for https").is_empty());
                 CoUninitialize();
             }
+        }
+
+        #[test]
+        fn a_browser_has_its_name_and_icon() {
+            // Edge comes with Windows.
+            let edge = super::browser("MSEdgeHTM").expect("Edge");
+            assert_eq!(edge.name, "Microsoft Edge");
+            assert!(edge.icon.expect("Edge's icon").starts_with("data:image/png;base64,"));
+            assert!(super::browser("RelayNoSuchBrowser").is_none());
         }
     }
 }

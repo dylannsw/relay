@@ -1,9 +1,11 @@
-//! The Obsidian collection is authoritative. Snapshots and media references are rebuilt from disk.
+//! Bookmarks are notes and media in Documents\Relay\Bookmarks. The files are authoritative: snapshots
+//! and media references are rebuilt from disk. Paths into the collection are written from the
+//! Documents folder ("Relay/Bookmarks/…"), called `home` here.
 
 pub mod capture;
 mod edits;
 mod media;
-pub mod oriko;
+mod relocate;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -23,6 +25,7 @@ use crate::state::AppState;
 pub use edits::{create_note, export_media, recover_note, resolve_note, NewBookmark, NoteTarget};
 pub use media::respond;
 pub use media::{attachment_path, sample_image};
+pub use relocate::home;
 pub const CHANGED: &str = "bookmarks-changed";
 pub const MEDIA_SCHEME: &str = "bookmark-media";
 const BOARD_FILE: &str = "_Boards.md";
@@ -235,6 +238,7 @@ fn editable_property(name: &str) -> bool {
             name,
             "source" | "created" | "published" | "updated" | "grid" | "folder" | "social"
         )
+        // Left on notes that were once imported from the Oriko plugin.
         && !name.starts_with("orikoOriginalProperties")
 }
 
@@ -298,14 +302,11 @@ struct Bookmark {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    vault_path: String,
-    collection_path: Option<String>,
+    collection_path: String,
     boards: Vec<Board>,
     boards_revision: Option<String>,
     bookmarks: Vec<Bookmark>,
     issues: Vec<String>,
-    oriko_source: Option<String>,
-    oriko_import: Option<oriko::OrikoResult>,
     error: Option<String>,
 }
 
@@ -407,7 +408,7 @@ fn checked_dir(path: &Path) -> Result<Option<PathBuf>> {
     match fs::canonicalize(path) {
         Ok(resolved) if resolved.is_dir() && same_path(path, &resolved) => Ok(Some(resolved)),
         Ok(_) => Err(msg(
-            "A Bookmark folder must be a directory inside the vault.",
+            "A Bookmark folder must be a real folder, not a link to another place.",
         )),
         Err(e) if e.kind() == ErrorKind::NotFound && path.symlink_metadata().is_err() => Ok(None),
         Err(e) => Err(e.into()),
@@ -422,15 +423,13 @@ fn same_path(a: &Path, b: &Path) -> bool {
     return a == b;
 }
 
-/// The configured root may itself be a link. Managed folders must stay under that resolved root.
-fn collection(vault: &str, create: bool) -> Result<PathBuf> {
-    let root = fs::canonicalize(vault)
-        .map_err(|_| msg("The connected Obsidian vault folder couldn't be opened."))?;
-    if !root.is_dir() {
-        return Err(msg(
-            "The connected Obsidian vault folder couldn't be opened.",
-        ));
-    }
+/// Documents may itself be a link (it can be moved to another drive). Relay's own folders must stay
+/// under where it resolves to.
+pub fn collection(home: &Path, create: bool) -> Result<PathBuf> {
+    let root = fs::canonicalize(home)
+        .ok()
+        .filter(|root| root.is_dir())
+        .ok_or_else(|| msg("Your Documents folder couldn't be opened."))?;
     let relay = root.join("Relay");
     let collection = relay.join("Bookmarks");
     for dir in [
@@ -538,41 +537,28 @@ fn read_properties(doc: &Document<'_>) -> Result<Properties> {
     Ok(properties)
 }
 
-pub fn snapshot(vault: String) -> Snapshot {
-    let oriko_source = if vault.is_empty() {
-        None
-    } else {
-        oriko::detect(&vault)
-    };
-    let collection_path = (!vault.is_empty()).then(|| {
-        Path::new(&vault)
-            .join("Relay")
-            .join("Bookmarks")
-            .to_string_lossy()
-            .into_owned()
-    });
+pub fn snapshot(home: &Path) -> Snapshot {
     let mut snap = Snapshot {
-        vault_path: vault,
-        collection_path,
+        collection_path: folder(home).to_string_lossy().into_owned(),
         boards: Vec::new(),
         boards_revision: None,
         bookmarks: Vec::new(),
         issues: Vec::new(),
-        oriko_source,
-        oriko_import: None,
         error: None,
     };
-    if !snap.vault_path.is_empty() {
-        if let Err(err) = load(&mut snap) {
-            snap.error = Some(err.to_string());
-        }
+    if let Err(err) = load(home, &mut snap) {
+        snap.error = Some(err.to_string());
     }
     snap
 }
 
-fn load(snap: &mut Snapshot) -> Result<()> {
-    let root = collection(&snap.vault_path, false)?;
-    snap.oriko_import = oriko::last_import(&root);
+/// Where the collection is, whether or not it has been made yet.
+fn folder(home: &Path) -> PathBuf {
+    home.join("Relay").join("Bookmarks")
+}
+
+fn load(home: &Path, snap: &mut Snapshot) -> Result<()> {
+    let root = collection(home, false)?;
     if let Some(text) = read_at(&root, Path::new(BOARD_FILE))? {
         let doc = Document::parse(&text)?;
         snap.boards = take_boards(&doc.fields)?;
@@ -686,7 +672,7 @@ fn publish(root: &Path, path: &Path, before: Option<&str>, after: &str) -> Resul
 }
 
 pub fn write_boards(
-    vault: &str,
+    home: &Path,
     expected: Option<String>,
     mut boards: Vec<Board>,
 ) -> Result<WriteOutcome> {
@@ -694,7 +680,7 @@ pub fn write_boards(
         board.name = board.name.trim().to_owned();
     }
     validate_boards(&boards)?;
-    let root = collection(vault, false)?;
+    let root = collection(home, false)?;
     let path = Path::new(BOARD_FILE);
     let before = read_at(&root, path)?;
     if before.as_ref().map(|text| revision(text.as_bytes())) != expected {
@@ -728,12 +714,12 @@ pub fn write_boards(
         .collect();
     doc.fields
         .insert(Value::from("boards"), Value::Sequence(updated));
-    let root = collection(vault, true)?;
+    let root = collection(home, true)?;
     publish(&root, path, before.as_deref(), &doc.render()?)
 }
 
 pub fn write_note(
-    vault: &str,
+    home: &Path,
     id: &str,
     note_path: &str,
     expected: &str,
@@ -744,7 +730,7 @@ pub fn write_note(
         .and_then(relative)
         .filter(|p| is_markdown(p))
         .ok_or_else(|| msg("Invalid bookmark note path."))?;
-    let root = collection(vault, false)?;
+    let root = collection(home, false)?;
     let notes = root.join("Notes");
     let Some(before) = read_at(&notes, &path)? else {
         return Ok(WriteOutcome::conflict());
@@ -768,16 +754,12 @@ pub fn write_note(
     publish(&notes, &path, Some(&before), &doc.render()?)
 }
 
-fn fingerprint(vault: &str) -> Result<Vec<(PathBuf, Option<SystemTime>, u64)>> {
-    let root = collection(vault, false)?;
+fn fingerprint(home: &Path) -> Result<Vec<(PathBuf, Option<SystemTime>, u64)>> {
+    let root = collection(home, false)?;
     let mut paths = vec![root.join(BOARD_FILE)];
     for name in ["Notes", "Attachments"] {
         let dir = root.join(name);
         paths.extend(files(&dir)?.into_iter().map(|p| dir.join(p)));
-    }
-    paths.push(root.join("_OrikoImport.json"));
-    if let Some(source) = oriko::detect(vault) {
-        paths.push(PathBuf::from(source));
     }
     Ok(paths
         .into_iter()
@@ -790,23 +772,13 @@ fn fingerprint(vault: &str) -> Result<Vec<(PathBuf, Option<SystemTime>, u64)>> {
         .collect())
 }
 
-/// Tells the window when the collection changes on disk (an edit in Obsidian, or sync bringing
-/// one in). The vault is watched as a whole, so the Oriko source inside it counts too.
+/// Tells the window when the collection changes on disk (a note or file edited outside Relay).
 pub fn spawn_watcher(app: AppHandle, state: Arc<AppState>) {
-    let st = state.clone();
-    let roots = move || {
-        let vault = st.config().tasks.vault_path;
-        if vault.is_empty() {
-            vec![]
-        } else {
-            vec![(PathBuf::from(vault), crate::watch::RecursiveMode::Recursive)]
-        }
-    };
+    let watched = folder(state.documents_dir());
+    let roots = move || vec![(watched.clone(), crate::watch::RecursiveMode::Recursive)];
     let mut last = None;
     crate::watch::spawn(roots, Duration::from_secs(30), move || {
-        let vault = state.config().tasks.vault_path;
-        let files = (!vault.is_empty()).then(|| fingerprint(&vault).map_err(|e| e.to_string()));
-        let seen = (vault, files);
+        let seen = fingerprint(state.documents_dir()).map_err(|e| e.to_string());
         if last.as_ref().is_some_and(|last| last != &seen) {
             let _ = app.emit(CHANGED, ());
         }

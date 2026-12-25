@@ -11,7 +11,6 @@ import { bookmarkUi, isWebUrl, showBookmarks } from "./ui";
 
 export interface Capture {
   id: string;
-  vault: string;
   request: CaptureRequest;
   label: string;
   stage: CaptureStage | "failed";
@@ -78,7 +77,7 @@ function settle(capture: Capture, outcome: CaptureOutcome) {
     if (loading !== undefined) toast.dismiss(loading);
     const visible = bookmarkUi().pageVisible;
     offerUndoAdd(
-      capture.vault, outcome.id, outcome.revision,
+      outcome.id, outcome.revision,
       visible ? "Bookmark saved" : `Bookmark saved to ${boardName(outcome.boardId)}`,
       outcome.warnings.join(" ") || (visible ? undefined : outcome.title),
     );
@@ -103,40 +102,40 @@ function settle(capture: Capture, outcome: CaptureOutcome) {
   toast.error(outcome.message, {
     id: loading,
     description: capture.label,
-    action: outcome.retry ? { label: "Retry", onClick: () => startCapture(capture.vault, capture.request) } : undefined,
+    action: outcome.retry ? { label: "Retry", onClick: () => startCapture(capture.request) } : undefined,
   });
 }
 
-export function startCapture(vault: string, request: CaptureRequest, reuse?: string) {
+export function startCapture(request: CaptureRequest, reuse?: string) {
   listen();
   const id = reuse ?? crypto.randomUUID();
-  const capture: Capture = { id, vault, request, label: label(request), stage: "reading" };
+  const capture: Capture = { id, request, label: label(request), stage: "reading" };
   // Started elsewhere, or for a board that isn't showing: say how it went in a toast.
   if (!bookmarkUi().pageVisible) capture.toast = toast.loading(STAGE_TEXT.reading, { description: capture.label });
   update(reuse ? captures.map((c) => c.id === id ? capture : c) : [...captures, capture]);
-  void api.captureBookmark(vault, id, request).then(
+  void api.captureBookmark(id, request).then(
     (outcome) => settle(capture, outcome),
     (e) => settle(capture, { status: "failed", message: errorText(e), retry: true }),
   );
 }
 
 /** One bookmark per file, so a mixed drop reports each file on its own. */
-export function captureFiles(vault: string, files: string[], boardId: string | null) {
-  for (const file of files) startCapture(vault, { url: null, files: [file], boardId });
+export function captureFiles(files: string[], boardId: string | null) {
+  for (const file of files) startCapture({ url: null, files: [file], boardId });
 }
 
 export function retryCapture(id: string) {
   const capture = captures.find((c) => c.id === id);
-  if (capture) startCapture(capture.vault, capture.request, id);
+  if (capture) startCapture(capture.request, id);
 }
 
 export const dismissCapture = drop;
 
 /** Files copied in Explorer, a copied picture, or a link, in that order. */
-export async function captureClipboard(vault: string, boardId: string | null) {
+export async function captureClipboard(boardId: string | null) {
   try {
     const files = await api.telegram.pastedFiles([]);
-    if (files.length) return captureFiles(vault, files, boardId);
+    if (files.length) return captureFiles(files, boardId);
     const pictures: File[] = [];
     try {
       for (const item of await navigator.clipboard.read()) {
@@ -144,9 +143,9 @@ export async function captureClipboard(vault: string, boardId: string | null) {
         if (type) pictures.push(new File([await item.getType(type)], "image.png", { type }));
       }
     } catch { /* No picture, or the clipboard can't be read as items. */ }
-    if (pictures.length) return captureFiles(vault, await api.telegram.pastedFiles(pictures), boardId);
+    if (pictures.length) return captureFiles(await api.telegram.pastedFiles(pictures), boardId);
     const text = (await navigator.clipboard.readText().catch(() => "")).trim();
-    if (isWebUrl(text)) return startCapture(vault, { url: text, files: [], boardId });
+    if (isWebUrl(text)) return startCapture({ url: text, files: [], boardId });
     toast.info(text ? "The clipboard text isn’t a link." : "The clipboard is empty.", {
       description: "Copy a link, a picture or a video file, then try again.",
     });

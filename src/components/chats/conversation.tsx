@@ -2231,7 +2231,3 @@ function AttachedFile({ path, onRemove }: { path: string; onRemove: () => void }
     </Tip>
   );
 }
-
-export function NoChatOpen({ children }: { children?: ReactNode }) {
-  return <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">{children ?? "Choose a chat to read it here."}</div>;
-}

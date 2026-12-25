@@ -132,10 +132,23 @@ export interface AppearancePrefs {
   gradientLook: GradientLook;
   /** Play sound effects (the shockwave's). */
   sounds: boolean;
+  /** Let a blur of what's behind Relay through the sidebar and window edges (src/frost.ts). */
+  frosted: boolean;
+  /** How much of the background is Relay's own colour rather than the blur, in percent (FROST_TINT). */
+  frostTint: number;
+  /** A colour mixed into the tint as "#rrggbb"; "" for the theme's own. */
+  frostColor: string;
+  /** Steps of blur on top of Windows' own (FROST_BLURS). */
+  frostBlur: number;
 }
 
+/** At 100% the background would be solid, which is what the switch is for. */
+export const FROST_TINT = { min: 50, max: 95, step: 5 };
+/** Windows hands over what's behind the window already blurred, so the steps only go softer (frost.rs has the same five). */
+export const FROST_BLURS = ["Standard", "Soft", "Softer", "Very soft", "Softest"];
+
 const KEY = "relay.appearance";
-const DEFAULTS: AppearancePrefs = { accent: "blue", customAccent: "", font: "default", toastPosition: "bottom-right", appIcon: DEFAULT_APP_ICON, gradientLook: "white", sounds: true };
+const DEFAULTS: AppearancePrefs = { accent: "blue", customAccent: "", font: "default", toastPosition: "bottom-right", appIcon: DEFAULT_APP_ICON, gradientLook: "white", sounds: true, frosted: true, frostTint: 80, frostColor: "", frostBlur: 0 };
 
 let prefs: AppearancePrefs = DEFAULTS;
 const listeners = new Set<() => void>();
@@ -155,6 +168,10 @@ function read(): AppearancePrefs {
       appIcon: APP_ICONS.some((x) => x.id === saved.appIcon) ? saved.appIcon : DEFAULTS.appIcon,
       gradientLook: GRADIENT_LOOKS.some((x) => x.id === saved.gradientLook) ? saved.gradientLook : DEFAULTS.gradientLook,
       sounds: typeof saved.sounds === "boolean" ? saved.sounds : DEFAULTS.sounds,
+      frosted: typeof saved.frosted === "boolean" ? saved.frosted : DEFAULTS.frosted,
+      frostTint: saved.frostTint >= FROST_TINT.min && saved.frostTint <= FROST_TINT.max ? Math.round(saved.frostTint / FROST_TINT.step) * FROST_TINT.step : DEFAULTS.frostTint,
+      frostColor: typeof saved.frostColor === "string" && HEX.test(saved.frostColor) ? saved.frostColor : DEFAULTS.frostColor,
+      frostBlur: FROST_BLURS[saved.frostBlur] ? saved.frostBlur : DEFAULTS.frostBlur,
     };
   } catch {
     return DEFAULTS;
@@ -167,7 +184,7 @@ export function currentAccent(p: AppearancePrefs): Accent {
   return ACCENTS.find((a) => a.id === p.accent) ?? ACCENTS[0];
 }
 
-/** Sets the CSS variables the stylesheet reads (`--accent-light/-dark(-fg)`, `--app-font`). */
+/** Sets the CSS variables the stylesheet reads (`--accent-light/-dark(-fg)`, `--app-font`, `--frost-*`). */
 function apply(p: AppearancePrefs) {
   const root = document.documentElement.style;
   const accent = currentAccent(p);
@@ -177,6 +194,12 @@ function apply(p: AppearancePrefs) {
   root.setProperty("--accent-light-fg", textOn(accent.light));
   root.setProperty("--accent-dark-fg", textOn(accent.dark));
   root.setProperty("--app-font", font.family);
+  // On the body, whose background is all that reads them (styles.css): set on <html>, every step of a drag would
+  // restyle the whole page.
+  const body = document.body.style;
+  body.setProperty("--frost-tint", `${p.frostTint}%`);
+  if (p.frostColor) body.setProperty("--frost-color", p.frostColor);
+  else body.removeProperty("--frost-color");
 }
 
 /** Call once before rendering. */
@@ -196,14 +219,14 @@ export function setAppearance(patch: Partial<AppearancePrefs>) {
   listeners.forEach((l) => l());
 }
 
+/** Calls `l` after any choice changes, until the function it returns is called. */
+export function onAppearance(l: () => void): () => void {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+}
+
 export function useAppearance(): AppearancePrefs {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => prefs,
-  );
+  return useSyncExternalStore(onAppearance, () => prefs);
 }
 
 /** The current choices, outside React (e.g. whether to play a sound). */

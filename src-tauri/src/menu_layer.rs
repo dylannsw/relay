@@ -15,7 +15,7 @@
 //!   - Modal (a menu, the site card): the layer comes to the front with the keyboard, and a click away closes
 //!     the thing by focus loss, as beside Chrome's menus. Windows owns all outside input.
 //! - The frost: beneath the webview, in the same window, the compositor's own blur of what's behind the window
-//!   (a host backdrop brush, Windows.UI.Composition), one sprite per box, cut to its rounded corner, and played
+//!   (a host backdrop brush, frost.rs), one sprite per box, cut to its rounded corner, and played
 //!   in and out by the compositor. The tint draws over it from the webview. (Windows' older blur for a whole
 //!   window, the accent policy, ignores a window's region, so it can't be cut to a shape.)
 //!
@@ -212,9 +212,6 @@ mod imp {
 
     use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
     use windows::core::Interface;
-    use windows::System::{DispatcherQueue, DispatcherQueueController};
-    use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
-    use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
     use windows::UI::Composition::Desktop::DesktopWindowTarget;
     use windows::UI::Composition::{
         CompositionAnimation, CompositionBrush, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
@@ -222,8 +219,8 @@ mod imp {
     use windows_numerics::{Vector2, Vector3};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_HOSTBACKDROPBRUSH,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR,
@@ -236,6 +233,7 @@ mod imp {
 
     use super::{Frame, Motion, Shadow, LABEL};
     use crate::error::{msg, Result};
+    use crate::frost::{surface, Surface};
 
     /// The layer is being made, or is made.
     static MADE: AtomicBool = AtomicBool::new(false);
@@ -255,8 +253,6 @@ mod imp {
         brush: CompositionBrush,
         /// Each box's frost, by the box's id, with the box it was last drawn at.
         sprites: HashMap<u32, (SpriteVisual, CompositionRoundedRectangleGeometry, Frame)>,
-        /// The main thread's dispatcher queue, if Relay made it (the compositor needs one).
-        _queue: Option<DispatcherQueueController>,
     }
 
     thread_local! {
@@ -345,8 +341,6 @@ mod imp {
         set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND as u32);
         set(DWMWA_BORDER_COLOR, 0xFFFF_FFFE);
         set(DWMWA_TRANSITIONS_FORCEDISABLED, 1);
-        // Lets the window's own visuals draw the blur of what's behind it (the frost).
-        set(DWMWA_USE_HOSTBACKDROPBRUSH, 1);
         SetWindowRgn(layer, CreateRectRgn(0, 0, 0, 0), 1);
         LAYER.set(layer);
         OWNER.set(owner);
@@ -358,29 +352,12 @@ mod imp {
         ShowWindow(layer, SW_SHOWNOACTIVATE);
     }
 
-    /// The compositor's visual tree on the layer, beneath its webview (a target that isn't topmost draws
-    /// under the window's child windows), and the one brush every frost shares.
+    /// The compositor's visual tree on the layer, beneath its webview, and the one brush every frost shares.
     fn make_frost(layer: HWND) -> windows::core::Result<Frost> {
-        let queue = match DispatcherQueue::GetForCurrentThread() {
-            Ok(_) => None,
-            Err(_) => {
-                let options = DispatcherQueueOptions {
-                    dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
-                    threadType: DQTYPE_THREAD_CURRENT,
-                    apartmentType: DQTAT_COM_NONE,
-                };
-                // SAFETY: plain call on the main thread, which keeps it for the app's life.
-                Some(unsafe { CreateDispatcherQueueController(options)? })
-            }
-        };
-        let compositor = Compositor::new()?;
-        let interop: ICompositorDesktopInterop = compositor.cast()?;
-        // SAFETY: the layer is a live window of this thread.
-        let target = unsafe { interop.CreateDesktopWindowTarget(windows::Win32::Foundation::HWND(layer), false)? };
+        let Surface { compositor, target, brush } = surface(layer)?;
         let root = compositor.CreateContainerVisual()?;
         target.SetRoot(&root)?;
-        let brush: CompositionBrush = compositor.CreateHostBackdropBrush()?.cast()?;
-        Ok(Frost { compositor, _target: target, root, brush, sprites: HashMap::new(), _queue: queue })
+        Ok(Frost { compositor, _target: target, root, brush, sprites: HashMap::new() })
     }
 
     /// Lays the layer over Relay's client area.

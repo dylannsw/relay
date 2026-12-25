@@ -1,25 +1,15 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { DEFAULT_BOOKMARKS_CONFIG, type BookmarksConfig, type BookmarksSnapshot, type OrikoPreview } from "./types";
-
-interface PreviewState {
-  vaultPath: string;
-  source: string;
-  pending?: "preview" | "import";
-  result?: OrikoPreview;
-  error?: string;
-}
+import { DEFAULT_BOOKMARKS_CONFIG, type BookmarksConfig, type BookmarksSnapshot } from "./types";
 
 interface State {
   snapshot: BookmarksSnapshot | null;
   error: string | null;
   config: BookmarksConfig | null;
-  source: { vaultPath: string; path: string } | null;
-  preview: PreviewState | null;
 }
 
-let state: State = { snapshot: null, error: null, config: null, source: null, preview: null };
+let state: State = { snapshot: null, error: null, config: null };
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<State>) {
@@ -107,39 +97,4 @@ export function saveBookmarksAppearance(patch: Partial<BookmarksConfig>) {
       pendingSaves--;
     }
   });
-}
-
-export async function chooseOrikoSource(vaultPath: string, current: string) {
-  try {
-    const path = await api.pickFolder("Choose the Oriko folder", current || vaultPath);
-    if (path && state.snapshot?.vaultPath === vaultPath) set({ source: { vaultPath, path }, preview: null });
-  } catch (e) {
-    toast.error(errorText(e));
-  }
-}
-
-export async function previewOriko(vaultPath: string, source: string) {
-  if (state.preview?.pending) return;
-  const preview: PreviewState = { vaultPath, source, pending: "preview" };
-  set({ preview });
-  try {
-    const result = await api.previewOriko(vaultPath, source);
-    if (state.preview === preview) set({ preview: { vaultPath, source, result } });
-  } catch (e) {
-    if (state.preview === preview) set({ preview: { vaultPath, source, error: errorText(e) } });
-  }
-}
-
-export async function importOriko(vaultPath: string, source: string) {
-  const preview = state.preview;
-  if (!preview?.result || preview.pending || preview.vaultPath !== vaultPath || preview.source !== source) return;
-  set({ preview: { ...preview, pending: "import" } });
-  try {
-    const result = await api.importOriko(vaultPath, source, preview.result.token);
-    await reloadBookmarks();
-    set({ preview: null });
-    toast.success(`Imported ${result.importedNotes} ${result.importedNotes === 1 ? "bookmark" : "bookmarks"}`);
-  } catch (e) {
-    set({ preview: { vaultPath, source, error: errorText(e) } });
-  }
 }

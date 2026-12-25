@@ -67,14 +67,12 @@ export interface Bookmark extends BookmarkProperties {
 }
 
 export interface BookmarksSnapshot {
-  vaultPath: string;
-  collectionPath: string | null;
+  /** The folder on this computer the bookmarks are kept in. */
+  collectionPath: string;
   boards: BookmarkBoard[];
   boardsRevision: string | null;
   bookmarks: Bookmark[];
   issues: string[];
-  orikoSource: string | null;
-  orikoImport: OrikoResult | null;
   error: string | null;
 }
 
@@ -111,22 +109,3 @@ export type BookmarkHandoff = { kind: "open"; url: string } | { kind: "invalid" 
 export type BookmarkWriteOutcome =
   | { status: "saved"; revision: string }
   | { status: "conflict"; message: string };
-
-export interface OrikoPreview {
-  noteCount: number;
-  attachmentCount: number;
-  attachmentBytes: number;
-  alreadyImported: number;
-  filenameCollisions: number;
-  urlCollisions: number;
-  recoveredMedia: number;
-  unresolved: { note: string; reference: string; reason: string }[];
-  warnings: string[];
-  token: string;
-}
-
-export interface OrikoResult {
-  preview: OrikoPreview;
-  importedNotes: number;
-  copiedAttachments: number;
-}

@@ -159,7 +159,8 @@ export function PillTabs<T extends string>(props: {
   return (
     <Tabs value={props.value} onValueChange={(v) => props.onChange(v as T)}>
       <LayoutGroup id={props.id}>
-        <TabsList className="group-data-vertical/tabs:h-9.5 group-data-vertical/tabs:flex-row">
+        {/* Tabs that carry counts stand apart, so a badge doesn't crowd the next tab. */}
+        <TabsList className={cn("group-data-vertical/tabs:h-9.5 group-data-vertical/tabs:flex-row", props.items.some((f) => f.count !== undefined) && "gap-1")}>
           {props.items.map((f) => (
             <TabsTrigger
               key={f.id}

@@ -290,6 +290,8 @@ pub struct SaveImage {
 pub struct Opened {
     pub id: u32,
     pub opener: u32,
+    /// Opened with a middle click, which Settings can have open behind the page.
+    pub middle: bool,
 }
 
 /// Only web addresses: no `file:`, `javascript:`, `data:` or app schemes from Relay's side.
@@ -965,18 +967,43 @@ mod imp {
         Ok(HWND(hwnd.0 as _))
     }
 
+    thread_local! {
+        /// When the middle button was pressed on a page, if no other has been since.
+        static MIDDLE_PRESS: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// A tab's window. WebView2 doesn't say which button opened a link, but Windows tells a window of each
+    /// button pressed in the windows inside it, and so in the page.
+    unsafe extern "system" fn host_proc(hwnd: windows_sys::Win32::Foundation::HWND, message: u32, w: usize, l: isize) -> isize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_CREATE, WM_DESTROY, WM_MBUTTONDOWN, WM_PARENTNOTIFY};
+        if message == WM_PARENTNOTIFY {
+            // (It's told of windows made and destroyed in it too.)
+            match w as u32 & 0xffff {
+                WM_CREATE | WM_DESTROY => {}
+                pressed => MIDDLE_PRESS.set((pressed == WM_MBUTTONDOWN).then(Instant::now)),
+            }
+        }
+        DefWindowProcW(hwnd, message, w, l)
+    }
+
+    /// Whether the tab a page is opening now comes from a middle click. Each click counts once, and not for long:
+    /// a link opened with the keyboard later on isn't one.
+    fn middle_clicked() -> bool {
+        MIDDLE_PRESS.take().is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+    }
+
     /// A hidden child window of Relay's window for one tab to live in.
     fn create_host(parent: HWND) -> Result<HWND> {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, RegisterClassW, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+            CreateWindowExW, RegisterClassW, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
         };
         let class: Vec<u16> = "RelayBrowserTab\0".encode_utf16().collect();
         // SAFETY: main thread; registering twice just fails, which is fine.
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
             let wc =
-                WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+                WNDCLASSW { lpfnWndProc: Some(host_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
             RegisterClassW(&wc);
             let host = CreateWindowExW(
                 0,
@@ -1602,9 +1629,10 @@ mod imp {
                 if !url.is_empty() && url != "about:blank" && super::web_url(&url).is_err() {
                     return Ok(());
                 }
+                let middle = middle_clicked();
                 let popup = Popup(args.clone(), args.GetDeferral()?);
                 let new_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                if handle.emit_to("main", "browser-opened", Opened { id: new_id, opener: id }).is_ok() {
+                if handle.emit_to("main", "browser-opened", Opened { id: new_id, opener: id, middle }).is_ok() {
                     let _ = create_tab(&handle, new_id, url, Some(popup));
                 }
                 Ok(())
@@ -3585,6 +3613,21 @@ mod imp {
         }
 
         #[test]
+        fn only_the_last_press_makes_a_middle_click_and_only_once() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CREATE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_PARENTNOTIFY};
+            // SAFETY: with no window, Windows' own part does nothing.
+            let told = |what: u32| unsafe { host_proc(std::ptr::null_mut(), WM_PARENTNOTIFY, what as usize, 0) };
+            assert!(!middle_clicked());
+            told(WM_MBUTTONDOWN);
+            told(WM_CREATE);
+            assert!(middle_clicked());
+            assert!(!middle_clicked());
+            told(WM_MBUTTONDOWN);
+            told(WM_LBUTTONDOWN);
+            assert!(!middle_clicked());
+        }
+
+        #[test]
         fn the_pointer_is_near_a_strip_only_in_the_top_of_its_page() {
             let pane = |tab, x| Pane { tab, bounds: Bounds { x, y: 60, width: 400, height: 500, radius: 10 } };
             let near = |x, y| crate::browser::near_strip(&[pane(3, 100), pane(5, 512)], 40, x, y);
@@ -3604,7 +3647,7 @@ mod imp {
             ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
             let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
             // Navigation callbacks record history, even in this isolated WebView2 fixture.
-            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config")).unwrap();
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config"), dir.path().join("documents")).unwrap();
             app.manage(std::sync::Arc::new(state));
             let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
                 .visible(false)
@@ -4050,7 +4093,7 @@ mod imp {
             ctx.config_mut().app.windows.clear();
             ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
             let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
-            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config")).unwrap();
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config"), dir.path().join("documents")).unwrap();
             app.manage(std::sync::Arc::new(state));
             let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
                 .visible(false)

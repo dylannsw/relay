@@ -1,8 +1,5 @@
-import { useState } from "react";
-import { IconFolderOpen } from "@tabler/icons-react";
-import { useBookmarks } from "@/bookmarks/store";
+import { reloadBookmarks, useBookmarks } from "@/bookmarks/store";
 import { closeBookmarkDialog, showBookmarks, useBookmarkUi } from "@/bookmarks/ui";
-import { chooseVault } from "@/components/obsidian-vault";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
@@ -13,13 +10,12 @@ import { Tip } from "@/components/tip";
 export function BookmarkDialogs() {
   const { dialog } = useBookmarkUi();
   const { snapshot, error } = useBookmarks(!!dialog);
-  const [choosing, setChoosing] = useState(false);
   if (!dialog) return null;
   const failure = error ?? snapshot?.error;
   const loading = !snapshot && !failure;
   const title = dialog.kind === "add" ? "Add bookmark" : "New bookmark board";
 
-  if (snapshot?.vaultPath && !failure) {
+  if (snapshot && !failure) {
     return dialog.kind === "add" ? (
       <AddBookmarkDialog snapshot={snapshot} initialBoard={dialog.boardId ?? null} initialUrl={dialog.url} initialFiles={dialog.files} initialImage={dialog.image}
         onClose={closeBookmarkDialog} />
@@ -29,21 +25,18 @@ export function BookmarkDialogs() {
   }
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !choosing) closeBookmarkDialog(); }}>
-      <DialogContent showCloseButton={!choosing}>
+    <Dialog open onOpenChange={(open) => { if (!open) closeBookmarkDialog(); }}>
+      <DialogContent>
         <DialogHeader>
-          <DialogTitle>{loading ? title : "Connect your Obsidian vault"}</DialogTitle>
+          <DialogTitle>{loading ? title : "Bookmarks aren’t available"}</DialogTitle>
           <DialogDescription>
-            {loading ? "Loading your bookmark boards." : failure ?? "Tasks and Bookmarks use the same vault. Choose it to save bookmarks."}
+            {loading ? "Loading your bookmark boards." : failure}
           </DialogDescription>
         </DialogHeader>
         {dialog.kind === "add" && dialog.url && <Tip label={dialog.url} cut align="start"><p className="truncate text-xs text-muted-foreground">{dialog.url}</p></Tip>}
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={choosing} onClick={closeBookmarkDialog}>Cancel</Button>
-          {loading ? <Spinner /> : <Button type="button" disabled={choosing} onClick={() => {
-            setChoosing(true);
-            void chooseVault(snapshot?.vaultPath).finally(() => setChoosing(false));
-          }}><IconFolderOpen /> Connect vault</Button>}
+          <Button type="button" variant="outline" onClick={closeBookmarkDialog}>Cancel</Button>
+          {loading ? <Spinner /> : <Button type="button" onClick={() => void reloadBookmarks()}>Retry</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

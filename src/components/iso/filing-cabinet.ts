@@ -8,6 +8,7 @@
  * which the camera (azimuth 55°) turns towards the viewer's left, like a cabinet seen from its front
  * corner.
  */
+import { standingView } from "./frame";
 import * as k from "./iso-kit";
 
 const WIDTH = 220;
@@ -48,19 +49,12 @@ const at = (point: k.Point3) => k.iso(point, P);
 const FEET = k.corners(PLINTH, 3).sort((a, b) => k.depthOf([a[0], a[1], 0], P) - k.depthOf([b[0], b[1], 0], P));
 const FOOT = 2.4;
 
-/**
- * The frame around it, with the departure board's width and margins (code/flap-board.tsx). From its top's
- * far corner to its nearest foot the cabinet stands a tenth taller than the board, as it's so much narrower.
- */
+/** The frame around it, measured from its top's far corner to its nearest foot. */
 export const VIEW = (() => {
-  const board = { width: 352, height: 204, top: 8, tall: 180 };
-  const tall = board.tall * 1.1;
   const [x, y] = FEET[FEET.length - 1]!;
   const top = Math.min(...k.ringOf(TOP, 4).map(([px, py]) => at([px, py, CASE_TOP + 1.4])[1]));
   const bottom = Math.max(...k.circleRing(x, y, FOOT, 20).map(([px, py]) => at([px, py, 0])[1]));
-  const unit = (bottom - top) / tall;
-  const width = board.width * unit;
-  return [(WIDTH - width) / 2, top - board.top * unit, width, (board.height - board.tall + tall) * unit].map((n) => +n.toFixed(2)).join(" ");
+  return standingView(top, bottom, WIDTH / 2);
 })();
 const S = (paths: k.SolidPaths, style?: k.SolidStyle) => k.solidSvg(paths, style);
 const L = (d: string, style?: k.LineStyle) => k.lineSvg(d, style);

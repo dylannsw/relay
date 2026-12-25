@@ -15,10 +15,11 @@ export { mockTelegramEvents } from "./telegram/mock";
 export { mockAgentEvents } from "./agent/mock";
 import {
   DEFAULT_BOOKMARKS_CONFIG, type Bookmark, type BookmarkBoard, type BookmarkNoteChange,
-  type BookmarksConfig, type BookmarksSnapshot, type BookmarkWriteOutcome, type OrikoPreview, type OrikoResult,
+  type BookmarksConfig, type BookmarksSnapshot, type BookmarkWriteOutcome,
 } from "./bookmarks/types";
 import relayIcon from "./assets/app-icons/relay.png";
 
+const MOCK_BROWSER_ICON = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="#e8e4dc"/><circle cx="24" cy="24" r="12" fill="none" stroke="#3a3936" stroke-width="4"/></svg>');
 const now = Date.now();
 const h = 3_600_000;
 const mockVault = "C:\\Users\\you\\Documents\\Obsidian\\notes";
@@ -136,23 +137,11 @@ const mockBookmarks: Bookmark[] = loadedBookmarks ? [
     media: [{ reference: "reference.jpg", kind: null, mediaPath: null, revision: null }],
   },
 ] : [];
-let mockOrikoImport: OrikoResult | null = null;
-
-function mockOrikoPreview(): OrikoPreview {
-  return {
-    noteCount: 6, attachmentCount: 10, attachmentBytes: 1_024, alreadyImported: mockOrikoImport ? 6 : 0,
-    filenameCollisions: 0, urlCollisions: 2, recoveredMedia: 1, token: mockOrikoImport ? "imported" : "initial",
-    unresolved: [{ note: "Saved reference.md", reference: "reference.jpg", reason: "File not found in the Oriko attachment folder" }],
-    warnings: [],
-  };
-}
 
 function mockBookmarkSnapshot(): BookmarksSnapshot {
-  const vaultPath = config.tasks.vaultPath;
-  const available = !!vaultPath && bookmarkFixture !== "unavailable";
+  const available = bookmarkFixture !== "unavailable";
   return {
-    vaultPath,
-    collectionPath: vaultPath ? `${vaultPath}\\Relay\\Bookmarks` : null,
+    collectionPath: "C:\\Users\\you\\Documents\\Relay\\Bookmarks",
     boards: available ? mockBoards : [],
     boardsRevision: available ? mockBoardsRevision : null,
     bookmarks: available ? mockBookmarks.map((bookmark) => ({
@@ -161,9 +150,7 @@ function mockBookmarkSnapshot(): BookmarksSnapshot {
       boardId: mockBoards.some((board) => board.id === bookmark.boardId) ? bookmark.boardId : null,
     })) : [],
     issues: [],
-    orikoSource: available ? `${vaultPath}\\oriko` : null,
-    orikoImport: available ? mockOrikoImport : null,
-    error: vaultPath && !available ? "The connected Obsidian vault folder couldn't be opened." : null,
+    error: available ? null : "Your Documents folder couldn't be opened.",
   };
 }
 
@@ -599,6 +586,8 @@ const delay =<T,>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(st
 export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const find = (id: unknown) => messages.find((x) => x.id === id);
   switch (cmd) {
+    case "set_window_frost":
+      return false as T;
     case "get_config":
       return delay(config) as Promise<T>;
     case "save_config":
@@ -613,10 +602,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "save_obsidian_vault":
       config = { ...config, tasks: { ...config.tasks, vaultPath: String(args.vaultPath).trim() } };
       vaultEvents.dispatchEvent(new Event("tasks-changed"));
-      vaultEvents.dispatchEvent(new Event("bookmarks-changed"));
       return delay(config) as Promise<T>;
     case "pick_folder":
-      return delay(args.title === "Choose the Oriko folder" ? `${mockVault}\\oriko` : mockVault) as Promise<T>;
+      return delay(mockVault) as Promise<T>;
     case "save_bookmarks_config":
       config = { ...config, bookmarks: { ...config.bookmarks, ...args.patch as Partial<BookmarksConfig> } };
       try {
@@ -677,7 +665,10 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       if (args.sinceMs == null) mockHistory.length = 0;
       return delay(undefined) as Promise<T>;
     case "default_browser":
-      return delay("other") as Promise<T>;
+      // ?browser=relay shows Settings with Relay as the default.
+      return delay(new URLSearchParams(window.location.search).get("browser") === "relay"
+        ? { status: "relay", current: null }
+        : { status: "other", current: { name: "Zen", icon: MOCK_BROWSER_ICON } }) as Promise<T>;
     case "open_default_browser_settings":
       return delay(undefined) as Promise<T>;
     case "history_count":
@@ -687,28 +678,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return delay(config) as Promise<T>;
     case "bookmarks_load":
       return delay(mockBookmarkSnapshot()) as Promise<T>;
-    case "bookmarks_preview_oriko":
-      return delay(mockOrikoPreview()) as Promise<T>;
-    case "bookmarks_import_oriko": {
-      const preview = mockOrikoPreview();
-      if (args.vaultPath !== config.tasks.vaultPath || args.expected !== preview.token) return Promise.reject("Preview the import again.");
-      const importedNotes = preview.noteCount - preview.alreadyImported;
-      for (let index = 0; index < importedNotes; index++) {
-        const id = `oriko-${index}`;
-        mockBookmarks.push({
-          bookmarkId: id, title: `Imported bookmark ${index + 1}`, boardId: null, description: null,
-          url: null, author: null, clippedAt: null, publishedAt: null, categories: [], tags: [], status: null,
-          cover: null, migrationId: id, notePath: `Relay/Bookmarks/Notes/Imported/Oriko/${id}.md`,
-          revision: "1", media: [{ reference: "relay.png", kind: "image", mediaPath: relayIcon, revision: null }],
-        });
-      }
-      mockOrikoImport = { preview, importedNotes, copiedAttachments: importedNotes ? 10 : 0 };
-      vaultEvents.dispatchEvent(new Event("bookmarks-changed"));
-      return delay(mockOrikoImport) as Promise<T>;
-    }
     case "bookmarks_capture": {
       const request = args.request as import("./bookmarks/types").CaptureRequest;
-      if (args.vaultPath !== config.tasks.vaultPath) return Promise.reject("The connected vault changed. Refresh Bookmarks and try again.");
       const source = request.url ?? request.files[0] ?? "";
       // Mock links containing "fail" show the failure card.
       if (source.includes("fail")) return delay({ status: "failed", message: "The site asks you to sign in before it shows this page.", retry: true }, 900) as Promise<T>;
@@ -732,7 +703,6 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "bookmarks_create":
     case "bookmarks_recover_note": {
       const conflict: BookmarkWriteOutcome = { status: "conflict", message: "The collection changed while saving. Refresh Bookmarks and try again." };
-      if (!args.vaultPath || args.vaultPath !== config.tasks.vaultPath) return delay(conflict) as Promise<T>;
       if (cmd === "bookmarks_write_boards") {
         if (args.expected !== mockBoardsRevision) return delay(conflict) as Promise<T>;
         mockBoards = args.boards as BookmarkBoard[];
@@ -767,7 +737,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       vaultEvents.dispatchEvent(new Event("bookmarks-changed"));
       return delay({ status: "saved", revision: String(bookmarkRevision) }) as Promise<T>;
     }
-    case "bookmark_open_note":
+    case "bookmark_reveal_note":
+    case "bookmarks_open_folder":
     case "bookmark_reveal_media":
       return delay(undefined) as Promise<T>;
     case "bookmarks_export": {

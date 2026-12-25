@@ -1,6 +1,7 @@
 import * as React from "react"
 import { cn } from "@/lib/utils"
 import { Slider as SliderPrimitive } from "radix-ui"
+import { useSliderDrag } from "./slider-drag"
 
 /** The thumb's width in px, which the step ticks have to allow for (Radix keeps the thumb inside the track). */
 const THUMB = 20
@@ -19,10 +20,15 @@ const rnd = (i: number) => {
  * The canvas spans the whole track (resizing one clears it). The mosaic's head glides with the thumb
  * (at `pct` percent) and its tail grows out from the thumb: on open, and when it turns on, it
  * unrolls from the thumb to the track's start; when `active` goes off it rolls back into the thumb
- * and the loop stops.
+ * and the loop stops. While the thumb is `held` to the pointer it doesn't glide, so neither does the head.
  */
-function SquareGrid({ active, pct }: { active: boolean; pct: number }) {
+function SquareGrid({ active, pct, held }: { active: boolean; pct: number; held: boolean }) {
   const ref = React.useRef<HTMLCanvasElement>(null)
+  // Read by the running loop, so a move of the thumb never restarts it.
+  const thumb = React.useRef({ pct, held })
+  thumb.current = { pct, held }
+  /** Paints once, where there's no loop to do it (reduced motion). */
+  const repaint = React.useRef(() => {})
   // Where the mosaic runs from and to, in px; -1 until the canvas has been measured.
   const head = React.useRef(-1)
   const tail = React.useRef(-1)
@@ -37,7 +43,7 @@ function SquareGrid({ active, pct }: { active: boolean; pct: number }) {
     let frames = 0
     let raf = 0
     let last = performance.now()
-    const thumbX = () => THUMB / 2 + (pct / 100) * (w - THUMB)
+    const thumbX = () => THUMB / 2 + (thumb.current.pct / 100) * (w - THUMB)
     const tailTo = () => (active ? 0 : head.current)
 
     const draw = (now: number) => {
@@ -72,7 +78,7 @@ function SquareGrid({ active, pct }: { active: boolean; pct: number }) {
       last = now
       const toHead = thumbX()
       head.current += (toHead - head.current) * (1 - Math.exp(-dt / 0.07))
-      if (Math.abs(toHead - head.current) < 0.3) head.current = toHead
+      if (thumb.current.held || Math.abs(toHead - head.current) < 0.3) head.current = toHead
       const toTail = tailTo()
       tail.current += (toTail - tail.current) * (1 - Math.exp(-dt / 0.09))
       if (Math.abs(toTail - tail.current) < 0.5) tail.current = toTail
@@ -100,18 +106,27 @@ function SquareGrid({ active, pct }: { active: boolean; pct: number }) {
     ro.observe(cv)
     fit()
     if (!still) raf = requestAnimationFrame(tick)
+    else
+      repaint.current = () => {
+        head.current = thumbX()
+        tail.current = tailTo()
+        draw(0)
+      }
     return () => {
       cancelAnimationFrame(raf)
       ro.disconnect()
+      repaint.current = () => {}
     }
-  }, [active, pct])
+  }, [active])
+  React.useEffect(() => repaint.current(), [pct])
   return <canvas ref={ref} aria-hidden className="absolute inset-0 size-full" style={{ color: "var(--tint)", transition: "color 300ms" }} />
 }
 
 /**
  * A stepped slider. The track is plain light grey with a tick for every step and a slightly darker
- * fill up to the thumb; the thumb glides between steps. `tint` colours the fill, ticks and squares,
- * and `squares` swaps the fill for a mosaic of twinkling squares that fades toward its tail.
+ * fill up to the thumb; the thumb glides between steps, and follows the pointer when dragged. `tint`
+ * colours the fill, ticks and squares, and `squares` swaps the fill for a mosaic of twinkling squares
+ * that fades toward its tail. A plain setting takes a ValueSlider instead.
  */
 function Slider({
   className,
@@ -130,24 +145,17 @@ function Slider({
   tint?: string
   squares?: boolean
 }) {
-  // Radix places the thumb after measuring it; hold the glide back until then so it doesn't slide in on open.
-  const [ready, setReady] = React.useState(false)
-  React.useEffect(() => {
-    const t = window.setTimeout(() => setReady(true), 80)
-    return () => window.clearTimeout(t)
-  }, [])
-
+  const { shown, dragging, root } = useSliderDrag({ thumb: THUMB, min, max, step, value, disabled: props.disabled, onValueChange })
   const stops = Math.max(2, Math.round((max - min) / step) + 1)
-  const pct = ((value - min) / (max - min)) * 100
   return (
     <SliderPrimitive.Root
       data-slot="slider"
-      data-ready={ready || undefined}
       min={min}
       max={max}
       step={step}
-      value={[value]}
+      value={[shown]}
       onValueChange={([v]) => onValueChange(v)}
+      {...root}
       className={cn("relative flex h-6 w-full touch-none items-center select-none data-disabled:opacity-50", className)}
       style={{ "--tint": tint ?? "var(--foreground)" } as React.CSSProperties}
       {...props}
@@ -158,10 +166,10 @@ function Slider({
           className="absolute h-full"
           style={{ backgroundColor: squares ? "transparent" : `color-mix(in srgb, var(--tint) ${tint ? 28 : 10}%, transparent)` }}
         />
-        <SquareGrid active={squares} pct={pct} />
+        <SquareGrid active={squares} pct={((shown - min) / (max - min)) * 100} held={dragging} />
         {Array.from({ length: stops }, (_, i) => {
           const p = (i / (stops - 1)) * 100
-          const passed = min + i * step <= value
+          const passed = min + i * step <= shown
           return (
             <span
               key={i}
@@ -181,6 +189,7 @@ function Slider({
       </SliderPrimitive.Track>
       <SliderPrimitive.Thumb
         data-slot="slider-thumb"
+        aria-valuenow={value}
         className="block h-6 w-5 rounded-[8px] corner-smooth bg-white shadow-sm ring-1 ring-black/10 outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
     </SliderPrimitive.Root>

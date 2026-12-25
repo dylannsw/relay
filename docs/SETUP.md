@@ -3,7 +3,7 @@
 Relay talks to Gmail directly from your PC using **your own** OAuth app
 registration. Nothing goes through a Relay server (there isn't one). You need to
 create the registration once, then paste two values into
-**Relay → Settings → Sign-in setup**:
+**Relay → Settings → Mail → Sign-in setup**:
 
 | Value | Where it comes from |
 | --- | --- |
@@ -60,8 +60,8 @@ Expect about 10 minutes.
 
 ## Adding accounts
 
-1. Run Relay (`npm run app`), open **Settings → Sign-in setup**, paste the values, and click **Save**.
-2. In **Settings → Accounts**, click **Add Google account**. Your browser opens. Pick the
+1. Run Relay (`npm run app`), open **Settings → Mail**, and paste the values under **Sign-in setup**. They save on their own.
+2. On the same page, click **Add Google account**. Your browser opens. Pick the
    account, approve, and return to Relay. The first sync starts immediately.
 3. Repeat for each account. Relay guesses a group (Personal, Work, or School) from the
    domain, and you can change it in Settings.

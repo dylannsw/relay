@@ -16,11 +16,11 @@ export async function chooseVault(current?: string): Promise<boolean> {
   }
 }
 
-export function VaultPathField({ vaultPath, disabled }: { vaultPath: string; disabled?: boolean }) {
+export function VaultPathField({ vaultPath }: { vaultPath: string }) {
   return (
     <div className="flex gap-2">
       <Input aria-label="Obsidian vault path" readOnly value={vaultPath} placeholder="No vault chosen" className="flex-1 font-mono text-xs" />
-      <Button variant="outline" disabled={disabled} onClick={() => void chooseVault(vaultPath)}>
+      <Button variant="outline" onClick={() => void chooseVault(vaultPath)}>
         <IconFolderOpen />
         {vaultPath ? "Change…" : "Choose…"}
       </Button>

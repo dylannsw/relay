@@ -1,9 +1,9 @@
 // Settings > Code > Providers: how Relay reaches Claude, Codex and Gemini (each CLI, its version and updates, and
 // the login it uses), how much of each plan's usage limits is used, and which of its models the model menu offers.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { IconAlertCircle, IconDownload, IconRefresh } from "@tabler/icons-react";
 import { AGENT_ORDER, AGENTS, isModelOn, loadModels, modelsFor, setModelOn, shownModels, usePickVersion } from "@/agent/model-pick";
-import { ProviderIcon } from "@/agent/provider-icon";
+import { providerColor, ProviderIcon } from "@/agent/provider-icon";
 import type { AgentCli, AgentConnection, AgentUsage } from "@/agent/types";
 import { api, errorText } from "@/api";
 import { relativeTime } from "@/format";
@@ -18,6 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { FOLD, RowChevron } from "@/components/sidebar-row";
+import { SectionTitle } from "@/components/section-title";
 import { Tip } from "@/components/tip";
 import { UpdateLine } from "@/components/update-line";
 
@@ -48,32 +49,34 @@ function useAgentConnections() {
 /** Asks for each provider's models; one that already answered isn't asked again. */
 const loadAllModels = () => AGENT_ORDER.forEach((p) => void loadModels(p));
 
-export function ProviderConnections() {
+export function ProviderConnections({ title }: { title: string }) {
   const { list, error, loading, reload } = useAgentConnections();
   const { clis } = useUpdater();
   useEffect(loadAllModels, []);
   const checking = loading || CLIS.some((cli) => clis[cli].status.kind === "checking");
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-start justify-between gap-6">
-        <p className="text-sm text-muted-foreground">
-          Relay runs Claude Code, Codex and Gemini (through Antigravity CLI) on this PC, each with its own sign-in and plan limits.
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          className="shrink-0"
-          disabled={checking}
-          onClick={() => {
-            void reload();
-            loadAllModels();
-            for (const cli of CLIS) void checkCliUpdate(cli);
-          }}
-        >
-          <IconSwap>{checking ? <Spinner className="size-4" /> : <IconRefresh />}</IconSwap>
-          Refresh
-        </Button>
-      </div>
+    <>
+      <SectionTitle
+        action={
+          <Tip label="Refresh" align="end">
+            <Button
+              variant="outline"
+              size="icon-sm"
+              aria-label="Refresh"
+              disabled={checking}
+              onClick={() => {
+                void reload();
+                loadAllModels();
+                for (const cli of CLIS) void checkCliUpdate(cli);
+              }}
+            >
+              <IconSwap>{checking ? <Spinner /> : <IconRefresh />}</IconSwap>
+            </Button>
+          </Tip>
+        }
+      >
+        {title}
+      </SectionTitle>
       {error ? (
         <p className="flex items-start gap-2 text-sm text-destructive">
           <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
@@ -86,7 +89,7 @@ export function ProviderConnections() {
             : (["claude", "codex", "gemini"] as const).map((p) => <Skeleton key={p} className="h-40 rounded-xl" />)}
         </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -107,11 +110,20 @@ function ConnectionCard({ c, update }: { c: AgentConnection; update: CliUpdate |
   const note = update && versionNote(update);
   const state = !installed ? "Not installed" : c.signedIn ? "Connected" : "Signed out";
   const who = c.signedIn ? [c.account, c.plan && `${c.plan} plan`].filter(Boolean).join(" · ") : null;
+  const maker = AGENTS[c.provider].maker;
+  const color = providerColor(maker);
   return (
     <div className="rounded-xl border">
-      <div className="flex items-center gap-4 p-4">
-        <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted">
-          <ProviderIcon provider={AGENTS[c.provider].maker} className="size-6" />
+      {/* Lit in the mark's colour, which also tints its tile; a mark in the text colour gets a grey tile and the default
+          browser card's soft white, in dark mode only.
+          The light ends at the bottom edge, so the divider never cuts it off. */}
+      <div
+        data-lit-card=""
+        className="relative flex items-center gap-4 rounded-t-xl p-4 [--lit-height:100%] last:rounded-b-xl dark:[--media-a:rgb(255_255_255/50%)]"
+        style={color ? { "--media-a": color } as CSSProperties : undefined}
+      >
+        <div className={cn("flex size-11 shrink-0 items-center justify-center rounded-xl", color ? "bg-[color-mix(in_oklab,var(--media-a)_15%,var(--muted))]" : "bg-muted")}>
+          <ProviderIcon provider={maker} className="size-6" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium">{NAMES[c.provider]}</div>
@@ -127,7 +139,7 @@ function ConnectionCard({ c, update }: { c: AgentConnection; update: CliUpdate |
             )}
           </div>
         </div>
-        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", state === "Connected" ? "text-success" : "text-muted-foreground")}>
           <span className={cn("size-2 rounded-full", state === "Connected" ? "bg-success" : installed ? "bg-star" : "bg-destructive")} />
           {state}
         </span>

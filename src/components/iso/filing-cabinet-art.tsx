@@ -25,6 +25,7 @@ export function FilingCabinetArt({ className }: { className?: string }) {
     const svg = root.current;
     if (!svg) return;
     const parts = svg.querySelectorAll<SVGGElement>("[data-slide]");
+    const lit = svg.querySelectorAll<SVGGElement>(".fc-front > [data-lit]");
     const still = matchMedia("(prefers-reduced-motion: reduce)");
     let x = 0;
     let v = 0;
@@ -41,8 +42,10 @@ export function FilingCabinetArt({ className }: { className?: string }) {
       drawn = out;
       const move = slide(out);
       for (const part of parts) part.setAttribute("transform", move);
-      // Its outline brightens with the travel, so nothing switches as it leaves or meets the case.
-      svg.style.setProperty("--fc-out", Math.min(1, out / OPEN).toFixed(3));
+      // Its outline brightens with the travel, so nothing switches as it leaves or meets the case. Set only on
+      // the parts that use it: on the whole drawing, the browser restyles every part of it each frame.
+      const travel = Math.min(1, out / OPEN).toFixed(3);
+      for (const part of lit) part.style.setProperty("--fc-out", travel);
     };
 
     const tick = (now: number) => {

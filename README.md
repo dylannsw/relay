@@ -39,7 +39,7 @@ it's instant and still works offline.
 | ✉️ **Everything syncs back** | Read, star, archive, delete, reply, reply all, forward and send, all from the right account. |
 | 📅 **Calendar** | Google calendars and subscribed calendar feeds in a scrolling day grid: drag to create or move events, RSVP, and color each calendar. |
 | ✅ **Tasks** | Your to-do notes from the Tick plugin in your Obsidian vault, edited in place and synced by Obsidian. |
-| 📌 **Bookmarks** | A board of saved links, pictures and videos, kept as ordinary notes and attachments in the same vault. |
+| 📌 **Bookmarks** | A board of saved links, pictures and videos, kept as ordinary notes and files in `Documents\Relay\Bookmarks`. |
 | 💬 **Chats** | Telegram, through your own API keys: chats and folders, media, stickers, voice messages and reactions. |
 | 🧑‍💻 **Code** | Claude Code and Codex sessions in your project folders, run by the CLIs installed on your PC with their own logins. |
 | 🎨 **Make it yours** | Light, dark or match Windows, a choice of accent color and font. |
@@ -68,7 +68,7 @@ deletes any installer built there, so copy one out first if you need it.
 
 Relay signs in through **your own** Google app registration; none is included
 here. **[docs/SETUP.md](docs/SETUP.md)** walks through creating it and pasting its ID and secret into
-Settings → Sign-in setup.
+Settings → Mail → Sign-in setup.
 
 <details>
 <summary><b>Building the installer and releasing updates</b></summary>
@@ -114,7 +114,7 @@ src-tauri/src/           Rust backend
   db.rs                  SQLite cache
   calendar*.rs gcal.rs feeds.rs ics.rs
                          Google Calendar, subscribed feeds and editing events
-  tasks.rs bookmarks/    the Obsidian vault's task notes and bookmark collection
+  tasks.rs bookmarks/    the Obsidian vault's task notes, the bookmark collection in Documents
   telegram/              Telegram client (grammers, pure Rust)
   agent/                 Claude Code and Codex sessions for the Code page
   watch.rs               change notifications for the vault and the agents' files

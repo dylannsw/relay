@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Tabs as TabsPrimitive } from "radix-ui";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { queueDelete, usePendingDeletes } from "@/lib/undo-delete";
@@ -9,16 +10,11 @@ import {
   IconBookmark,
   IconWorld,
   IconChecklist,
-  IconChevronDown,
-  IconChevronUp,
-  IconFolderOpen,
-  IconKey,
   IconMail,
   IconMessages,
   IconPhoto,
   IconKeyboard,
   IconLogin2,
-  IconLogout,
   IconPalette,
   IconPencil,
   IconPlus,
@@ -36,7 +32,6 @@ import {
   IconRobot,
   IconShieldLock,
   IconTrash,
-  IconUsers,
   IconVault,
 } from "@tabler/icons-react";
 import { IconSwap } from "@/components/icon-swap";
@@ -71,16 +66,17 @@ import {
   FieldDescription,
   FieldGroup,
   FieldLabel,
-  FieldLegend,
-  FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { PillTabs } from "@/components/mail-list";
+import { FOLD, RowChevron } from "@/components/sidebar-row";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MailWindow } from "@/components/mail-window";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -95,15 +91,19 @@ import {
   FONTS,
   GRADIENT_LOOKS,
   isFontInstalled,
+  FROST_BLURS,
+  FROST_TINT,
   setAppearance,
   TOAST_POSITIONS,
   type ToastPosition,
   useAppearance,
 } from "@/appearance";
+import { holdFrost, showFrost, useFrostBlock } from "@/frost";
 import { HALO_OFF, HALO_PALETTES, setHaloPalette, useHaloPalette } from "@/halo";
 import { ShortcutKbd } from "@/components/shortcut-kbd";
 import { ColorPicker } from "@/components/color-picker";
 import { Progress } from "@/components/ui/progress";
+import { ValueSlider } from "@/components/ui/value-slider";
 import { Switch } from "@/components/ui/switch";
 import { playShockwave } from "@/lib/sfx";
 import { checkForUpdates, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
@@ -112,13 +112,15 @@ import { UpdateLine } from "@/components/update-line";
 import { appIconSrc, useAppIcon } from "@/app-icon";
 import { api, errorText, isTauri } from "@/api";
 import type { HistoryConfig } from "@/types";
-import { setStatus as setTelegramStatus, useTelegram } from "@/telegram/store";
 import { clearSiteColors, TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
 import { forgetClosed } from "@/browser/closed-tabs";
 import { clearBrowserSession } from "@/browser/session";
 import { setTitleOnly, useTitleOnly } from "@/browser/bar";
 import { useDefaultBrowser } from "@/browser/default-browser";
+import { DefaultBrowserCard } from "@/components/browser/default-browser-card";
+import { TelegramCard } from "@/components/chats/telegram-card";
 import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/browser/links";
+import { MIDDLE_CLICKS, setMiddleClick, useMiddleClick, type MiddleClick } from "@/browser/middle-click";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
@@ -160,10 +162,11 @@ import { STATUSES, STATUS_META } from "@/tasks/status";
 import { sectionKey, type TaskStatus } from "@/tasks/tick";
 import { greetingName } from "@/components/home/home-welcome";
 import { VaultPathField } from "@/components/obsidian-vault";
-import { chooseOrikoSource, importOriko, previewOriko, saveBookmarksAppearance, useBookmarks } from "@/bookmarks/store";
-import { BOOKMARK_TILE_SIZES, type BookmarksConfig, type OrikoPreview } from "@/bookmarks/types";
+import { saveBookmarksAppearance, useBookmarks } from "@/bookmarks/store";
+import { BOOKMARK_TILE_SIZES, type BookmarksConfig } from "@/bookmarks/types";
 import { chooseBanner } from "@/components/home/home-banner";
 import { Tip } from "@/components/tip";
+import { SectionTitle } from "@/components/section-title";
 
 interface Props {
   accounts: Account[];
@@ -171,51 +174,53 @@ interface Props {
   onAccountsChanged: () => void;
   /** Starts a sign-in to add an account, or to sign one in again. */
   onSignIn: () => void;
+  /** Leaves Settings for the Chats page, where signing in to Telegram is. */
+  onOpenChats: () => void;
   signingIn: boolean;
-  /** Section to open on; otherwise Accounts (or Connections before any account is added). */
+  /** Section to open on; otherwise the first (or Mail before any account is added). */
   initialSection?: SettingsSection;
 }
 
 /**
- * Settings pages, grouped by what they're about: what Relay connects to (accounts, the Obsidian vault, and
- * the one-time sign-in setup); each part of the app, with Browser and Code big enough for groups of their own;
- * and Relay itself.
+ * Settings pages, grouped by what they're about: Relay itself; Browser and Code, big enough for groups of
+ * their own; the accounts you sign in to, each page with its accounts, their sign-in and their options; and
+ * the rest of the app.
  */
 const SECTIONS = [
-  { id: "accounts", group: "Connections", label: "Accounts", icon: IconUsers },
-  { id: "obsidian", group: "Connections", label: "Obsidian", icon: IconVault },
-  { id: "connections", group: "Connections", label: "Sign-in setup", icon: IconKey },
-  { id: "home", group: "Features", label: "Home", icon: IconSmartHome },
-  { id: "mail", group: "Features", label: "Mail", icon: IconMail },
-  { id: "chats", group: "Features", label: "Chats", icon: IconMessages },
-  { id: "calendar", group: "Features", label: "Calendar", icon: CalendarIcon },
-  { id: "tasks", group: "Features", label: "Tasks", icon: IconChecklist },
-  { id: "bookmarks", group: "Features", label: "Bookmarks", icon: IconBookmark },
+  { id: "appearance", group: "Relay", label: "Appearance", icon: IconPalette },
+  { id: "shortcuts", group: "Relay", label: "Shortcuts", icon: IconKeyboard },
+  { id: "updates", group: "Relay", label: "Updates", icon: IconRefreshDot },
   { id: "browser", group: "Browser", label: "General", icon: IconWorld },
   { id: "browser-privacy", group: "Browser", label: "Privacy", icon: IconShieldLock },
   { id: "browser-history", group: "Browser", label: "History", icon: IconHistory },
   { id: "code", group: "Code", label: "General", icon: IconTerminal2 },
   { id: "code-providers", group: "Code", label: "Providers", icon: IconRobot },
-  { id: "appearance", group: "Relay", label: "Appearance", icon: IconPalette },
-  { id: "shortcuts", group: "Relay", label: "Shortcuts", icon: IconKeyboard },
-  { id: "updates", group: "Relay", label: "Updates", icon: IconRefreshDot },
+  { id: "mail", group: "Accounts", label: "Mail", icon: IconMail },
+  { id: "calendar", group: "Accounts", label: "Calendar", icon: CalendarIcon },
+  { id: "chats", group: "Accounts", label: "Chats", icon: IconMessages },
+  { id: "home", group: "Features", label: "Home", icon: IconSmartHome },
+  { id: "tasks", group: "Features", label: "Tasks", icon: IconChecklist },
+  { id: "bookmarks", group: "Features", label: "Bookmarks", icon: IconBookmark },
+  { id: "obsidian", group: "Features", label: "Obsidian", icon: IconVault },
 ] as const;
+const GROUPS = [...new Set(SECTIONS.map((x) => x.group))];
 export type SettingsSection = (typeof SECTIONS)[number]["id"];
 type Section = SettingsSection;
 
 /** Brings the selected section into view in the list: a link or a notification can open one that's scrolled away. */
 const showInList = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest" });
 
-export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn, signingIn, initialSection }: Props) {
-  const [section, setSection] = useState<Section>(initialSection ?? (accounts.length ? "accounts" : "connections"));
+export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn, onOpenChats, signingIn, initialSection }: Props) {
+  const [section, setSection] = useState<Section>(initialSection ?? (accounts.length ? SECTIONS[0].id : "mail"));
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <MailWindow
         className="h-[min(90svh,54rem)] sm:max-w-5xl"
         // The menus' edge in place of the frame's ring: their rim and, in dark, the dark outline just outside it
-        // (the groove's colour is the same black).
-        frameClassName="border border-(--menu-rim) shadow-none! dark:shadow-[0_0_0_1px_var(--menu-groove)]!"
+        // (the groove's colour is the same black). In dark, the panel is the sidebar's black: set as the background
+        // colour itself, so what's drawn in it (the gap inside a selected swatch's ring) matches too.
+        frameClassName="dark:[--background:var(--sidebar)] border border-(--menu-rim) shadow-none! dark:shadow-[0_0_0_1px_var(--menu-groove)]!"
         // While a shortcut is being recorded, Escape cancels that rather than closing Settings.
         onEscapeKeyDown={(e) => isRecordingShortcut() && e.preventDefault()}
         onInteractOutside={(event) => {
@@ -227,8 +232,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
         footer={
           <>
             <span className="truncate px-1.5 text-xs text-muted-foreground">
-              {/* Sign-in setup is the one page with a Save button. */}
-              {section === "connections" ? "Save to apply sign-in changes" : "Settings save automatically"}
+              Settings save automatically
             </span>
             <GradientButton className="ml-auto" onClick={onClose}>
               Done
@@ -247,27 +251,34 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               outer half of the top and bottom padding stays put rather than scrolling, so they're gone just
               before the frame's border. */}
           <ScrollArea hideScrollbar className="h-full w-48 shrink-0 py-1" viewportClassName="fade-scroll px-2 py-1 [--fade-size:--spacing(4)]">
-          <TabsList className="relative isolate min-h-full w-full items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0">
-            {/* One hover fill that slides between the sections, like the app sidebar's. */}
-            <SidebarHoverPill rows='[data-slot="tabs-trigger"]' active='[aria-selected="true"]' className="rounded-[7px] corner-smooth bg-tint-hover" />
-            {SECTIONS.map((x, i) => (
-              <Fragment key={x.id}>
-                {/* A small heading where each group (Connections, Features, Browser, Code, Relay) starts. */}
-                {SECTIONS[i - 1]?.group !== x.group && (
-                  <span className={cn("px-3 pb-1 text-xs font-medium text-muted-foreground", i > 0 ? "pt-4" : "pt-1")}>
-                    {x.group}
-                  </span>
-                )}
-                <TabsTrigger
-                  ref={x.id === section ? showInList : undefined}
-                  value={x.id}
-                  // Browser and Code each have a General page.
-                  aria-label={x.label === "General" ? `${x.group}: General` : undefined}
-                  className="h-9 flex-none scroll-my-8 justify-start gap-1.5 px-3 text-foreground/75 transition-none hover:text-foreground data-active:bg-tint-pressed data-active:text-foreground data-active:shadow-none group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-tint-pressed"
-                >
-                  <x.icon />
-                  {x.label}
-                </TabsTrigger>
+          <TabsList className="hover-pill-host not-dark:[--sidebar-accent:var(--tint-hover)] relative isolate min-h-full w-full items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0">
+            {/* The app sidebar's own rows and hover fill, so the two always look and behave alike. In light the
+                panel is white, not the sidebar's grey, so the fill is the same step off white. */}
+            <SidebarHoverPill active='[aria-selected="true"]' />
+            {GROUPS.map((group, i) => (
+              <Fragment key={group}>
+                {/* A small heading over each group, dimmer than the rows. */}
+                <span className={cn("px-3 pb-1 text-xs font-medium text-muted-foreground/70 dark:text-muted-foreground/60", i > 0 ? "pt-4" : "pt-1")}>
+                  {group}
+                </span>
+                <SidebarMenu role="presentation">
+                  {SECTIONS.filter((x) => x.group === group).map((x) => (
+                    <SidebarMenuItem key={x.id} role="presentation">
+                      <TabsPrimitive.Trigger
+                        asChild
+                        ref={x.id === section ? showInList : undefined}
+                        value={x.id}
+                        // Browser and Code each have a General page.
+                        aria-label={x.label === "General" ? `${x.group}: General` : undefined}
+                      >
+                        <SidebarMenuButton isActive={x.id === section} className="scroll-my-8 px-3">
+                          <x.icon />
+                          {x.label}
+                        </SidebarMenuButton>
+                      </TabsPrimitive.Trigger>
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
               </Fragment>
             ))}
           </TabsList>
@@ -292,7 +303,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
             </TabsContent>
             <TabsContent value="bookmarks">
               <SectionTitle>Bookmarks</SectionTitle>
-              <BookmarksTab onVault={() => setSection("obsidian")} />
+              <BookmarksTab />
             </TabsContent>
             <TabsContent value="browser">
               <SectionTitle>{SECTIONS.find((x) => x.id === "browser")!.label}</SectionTitle>
@@ -307,32 +318,23 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               <HistoryTab />
             </TabsContent>
             <TabsContent value="calendar">
-              <SectionTitle>{SECTIONS.find((x) => x.id === "calendar")!.label}</SectionTitle>
+              <SectionTitle action={<SyncCalendars />}>{SECTIONS.find((x) => x.id === "calendar")!.label}</SectionTitle>
               <CalendarTab accounts={accounts} onAccountsChanged={onAccountsChanged} />
             </TabsContent>
             <TabsContent value="mail">
               <SectionTitle>{SECTIONS.find((x) => x.id === "mail")!.label}</SectionTitle>
-              <MailTab />
+              <MailTab accounts={accounts} onChanged={onAccountsChanged} onSignIn={onSignIn} signingIn={signingIn} />
             </TabsContent>
             <TabsContent value="chats">
               <SectionTitle>{SECTIONS.find((x) => x.id === "chats")!.label}</SectionTitle>
-              <ChatsTab />
+              <ChatsTab onConnect={onOpenChats} />
             </TabsContent>
             <TabsContent value="code-providers">
-              <SectionTitle>{SECTIONS.find((x) => x.id === "code-providers")!.label}</SectionTitle>
-              <ProviderConnections />
+              <ProviderConnections title={SECTIONS.find((x) => x.id === "code-providers")!.label} />
             </TabsContent>
             <TabsContent value="code">
               <SectionTitle>{SECTIONS.find((x) => x.id === "code")!.label}</SectionTitle>
               <CodeTab />
-            </TabsContent>
-            <TabsContent value="connections">
-              <SectionTitle>{SECTIONS.find((x) => x.id === "connections")!.label}</SectionTitle>
-              <ConnectionsTab />
-            </TabsContent>
-            <TabsContent value="accounts">
-              <SectionTitle>{SECTIONS.find((x) => x.id === "accounts")!.label}</SectionTitle>
-              <AccountsTab accounts={accounts} onChanged={onAccountsChanged} onSignIn={onSignIn} signingIn={signingIn} />
             </TabsContent>
             <TabsContent value="appearance">
               <SectionTitle>{SECTIONS.find((x) => x.id === "appearance")!.label}</SectionTitle>
@@ -494,12 +496,10 @@ function HaloSwatches() {
 
 const NO_SECTION = "__default__";
 
-/** The vault Tasks and Bookmarks share, and where in it each one's notes are. */
+/** The vault Tasks uses, and where in it the notes are. */
 function ObsidianTab() {
   const t = useTasksState();
-  const { snapshot, error, preview } = useBookmarks();
-  const vaultPath = t.config?.vaultPath ?? snapshot?.vaultPath ?? "";
-  const bookmarksError = error ?? snapshot?.error;
+  const vaultPath = t.config?.vaultPath ?? "";
 
   if (!t.config) {
     return (
@@ -511,8 +511,8 @@ function ObsidianTab() {
 
   return (
     <div className="flex flex-col divide-y">
-      <SettingRow title="Vault folder" description="Tasks and Bookmarks both read and write notes in this vault." stacked>
-        <VaultPathField vaultPath={vaultPath} disabled={preview?.pending === "import"} />
+      <SettingRow title="Vault folder" description="Tasks reads and writes notes in this vault." stacked>
+        <VaultPathField vaultPath={vaultPath} />
       </SettingRow>
       {vaultPath && (
         <Subsection title="Tasks" description="These come from the Tick plugin's settings in Obsidian.">
@@ -533,23 +533,11 @@ function ObsidianTab() {
           )}
         </Subsection>
       )}
-      {vaultPath && (
-        <Subsection title="Bookmarks" description="Relay keeps bookmarks and their media in this folder.">
-          {bookmarksError ? (
-            <p className="flex items-start gap-2 text-sm text-destructive">
-              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
-              {bookmarksError}
-            </p>
-          ) : (
-            <p className="rounded-lg border px-4 py-3 font-mono text-xs break-all">{snapshot?.collectionPath ?? "Relay/Bookmarks"}</p>
-          )}
-        </Subsection>
-      )}
     </div>
   );
 }
 
-/** On Tasks and Bookmarks: which vault they use, and the way to the page that sets it. */
+/** On Tasks: which vault it uses, and the way to the page that sets it. */
 function VaultLink({ vaultPath, onVault }: { vaultPath: string; onVault: () => void }) {
   return (
     <SettingRow title="Obsidian vault" description={vaultPath || "No vault chosen yet."}>
@@ -653,19 +641,19 @@ function BookmarkSelect<K extends string>({ label, value, options, onChange }: {
   );
 }
 
-function BookmarksTab({ onVault }: { onVault: () => void }) {
-  const { snapshot, config, source: chosen, preview } = useBookmarks();
-  const tasks = useTasksState();
-  const vaultPath = snapshot?.vaultPath ?? tasks.config?.vaultPath ?? "";
-  const source = chosen && chosen.vaultPath === vaultPath ? chosen.path : snapshot?.orikoSource ?? "";
-  const summary = preview?.source === source && preview.vaultPath === vaultPath ? preview : null;
-  const lastImport = snapshot?.orikoImport;
-  const pending = preview?.pending;
+function BookmarksTab() {
+  const { snapshot, error, config } = useBookmarks();
+  const failure = error ?? snapshot?.error;
   const update = (patch: Partial<BookmarksConfig>) => saveBookmarksAppearance(patch);
 
   return (
     <div className="flex flex-col divide-y">
-      <VaultLink vaultPath={vaultPath} onVault={onVault} />
+      <SettingRow title="Bookmarks folder" description={failure ?? snapshot?.collectionPath ?? "Loading…"}>
+        <Button variant="outline" size="sm" disabled={!snapshot || !!failure}
+          onClick={() => void api.openBookmarksFolder().catch((e) => toast.error(errorText(e)))}>
+          Open folder
+        </Button>
+      </SettingRow>
       <Subsection title="Appearance">
         {config ? (
           <div className="divide-y">
@@ -687,76 +675,32 @@ function BookmarksTab({ onVault }: { onVault: () => void }) {
           </div>
         ) : <Spinner aria-label="Loading bookmark appearance" />}
       </Subsection>
-      <Subsection title="Import from Oriko" description="Copy your collection into this vault’s Bookmarks Home.">
-        <div className="flex gap-2">
-          <Input aria-label="Oriko source folder" className="flex-1 font-mono text-xs" readOnly value={source} placeholder="No Oriko folder detected" />
-          <Button variant="outline" onClick={() => void chooseOrikoSource(vaultPath, source)} disabled={!vaultPath || !!pending}>
-            <IconFolderOpen /> {source ? "Change…" : "Choose…"}
-          </Button>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={!source || !vaultPath || !!pending} onClick={() => void previewOriko(vaultPath, source)}>
-            {pending === "preview" && <Spinner />}
-            Preview import
-          </Button>
-          <Button disabled={!summary?.result || !!pending || !summary.result.noteCount} onClick={() => void importOriko(vaultPath, source)}>
-            {pending === "import" && <Spinner />}
-            {pending === "import" ? "Importing bookmarks…" : "Import bookmarks"}
-          </Button>
-        </div>
-        {summary?.result && (
-          <div className="space-y-2 rounded-lg border p-3" aria-live="polite">
-            <p className="text-sm font-medium">Import preview</p>
-            <p className="text-sm text-muted-foreground">
-              {orikoCount(summary.result.noteCount, "note")} and {orikoCount(summary.result.attachmentCount, "attachment")} found.
-            </p>
-            <OrikoCounts preview={summary.result} />
-          </div>
-        )}
-        {summary?.error && <p role="alert" className="text-sm text-destructive">{summary.error}</p>}
-        {lastImport && (
-          <div className="space-y-2 rounded-lg border p-3" aria-live="polite">
-            <p className="text-sm font-medium">Last import</p>
-            <p className="text-sm text-muted-foreground">
-              Imported {orikoCount(lastImport.importedNotes, "bookmark")} and copied {orikoCount(lastImport.copiedAttachments, "attachment")}.
-            </p>
-            <OrikoCounts preview={lastImport.preview} />
-          </div>
-        )}
-      </Subsection>
     </div>
   );
 }
 
-function orikoCount(count: number, noun: string) {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
-function OrikoCounts({ preview }: { preview: OrikoPreview }) {
-  const details = preview.unresolved.length + preview.warnings.length;
+/** Checks every calendar now, rather than at the next check. */
+function SyncCalendars() {
+  const { status, syncing } = useCalendars();
   return (
-    <div className="space-y-2 text-xs text-muted-foreground">
-      <p>
-        {preview.alreadyImported} previously imported · {orikoCount(preview.filenameCollisions, "filename collision")} · {orikoCount(preview.urlCollisions, "matching URL group")} · {preview.recoveredMedia} media recovered · {orikoCount(preview.unresolved.length, "unresolved reference")}
-      </p>
-      {details > 0 && (
-        <details>
-          <summary className="cursor-pointer">View import details</summary>
-          <ScrollArea className="mt-2 max-h-40"><ul className="space-y-1 break-all">
-            {preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}
-            {preview.unresolved.map(({ note, reference, reason }) => (
-              <li key={JSON.stringify([note, reference])}><strong>{note}</strong> · {reference} · {reason}</li>
-            ))}
-          </ul></ScrollArea>
-        </details>
-      )}
-    </div>
+    <Tip label="Sync now" align="end">
+      <Button
+        variant="outline"
+        size="icon-sm"
+        aria-label="Sync now"
+        disabled={status === "loading" || syncing}
+        onClick={() => void syncCalendars().catch((e) => toast.error(errorText(e)))}
+      >
+        <IconSwap>{syncing ? <Spinner /> : <IconRefresh />}</IconSwap>
+      </Button>
+    </Tip>
   );
 }
 
-/** Google calendars: which show, their colors, and where new events go. */
+/** Calendars: which show, their colors, and where new events go. */
 function CalendarTab({ accounts, onAccountsChanged }: { accounts: Account[]; onAccountsChanged: () => void }) {
   const cal = useCalendars();
+  const pendingDeletes = usePendingDeletes();
   // A finished sync changes each account's "synced" time and errors.
   useCalendarUpdates(onAccountsChanged);
 
@@ -770,11 +714,7 @@ function CalendarTab({ accounts, onAccountsChanged }: { accounts: Account[]; onA
 
   const writable = cal.calendars.filter((c) => c.canWrite && !c.hidden);
   const defaultCal = cal.calendars.find((c) => c.isDefault);
-  const pendingDeletes = usePendingDeletes();
   const feeds = cal.calendars.filter((c) => c.isFeed && !pendingDeletes.has(`feed:${c.id}`));
-  const lastSync = Math.max(0, ...accounts.map((a) => a.calendarSync ?? 0), ...feeds.map((c) => c.lastSync ?? 0)) || null;
-
-  const sync = () => syncCalendars().catch((e) => toast.error(errorText(e)));
 
   return (
     <div className="flex flex-col divide-y">
@@ -808,37 +748,19 @@ function CalendarTab({ accounts, onAccountsChanged }: { accounts: Account[]; onA
           </Select>
         </SettingRow>
       )}
-      <SettingRow
-        title="Sync"
-        description={`Relay checks Google calendars every 5 minutes and subscribed ones every 15${lastSync ? `; last synced ${relativeTime(lastSync)}` : ""}.`}
-      >
-        <Button variant="outline" className="shrink-0" disabled={cal.syncing} onClick={() => void sync()}>
-          <IconSwap>{cal.syncing ? <Spinner /> : <IconRefresh />}</IconSwap>
-          Sync now
-        </Button>
-      </SettingRow>
       {cal.error && (
         <p className="flex items-start gap-2 py-4 text-sm text-destructive">
           <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
           {cal.error}
         </p>
       )}
-      <Subsection title="Google calendars" description="Tick the calendars to show on the Calendar page and choose each one's color.">
+      <Subsection card title="Calendars" description="Tick the calendars to show on the Calendar page and choose each one's color.">
         {accounts.length === 0 ? (
           <p className="rounded-lg border border-dashed px-4 py-3.5 text-sm text-muted-foreground">
-            Add a Gmail account to see its Google calendars here, or subscribe to a calendar by its address below.
+            Add an account to see its calendars here, or subscribe to a calendar by its address below.
           </p>
         ) : (
-          <div className="flex flex-col gap-5">
-            {accounts.map((a) => (
-              <AccountCalendars
-                key={a.id}
-                account={a}
-                calendars={cal.calendars.filter((c) => c.accountId === a.id)}
-                onAccountsChanged={onAccountsChanged}
-              />
-            ))}
-          </div>
+          <GoogleCalendars accounts={accounts} calendars={cal.calendars} onAccountsChanged={onAccountsChanged} />
         )}
       </Subsection>
       <FeedCalendars feeds={feeds} />
@@ -875,14 +797,16 @@ function FeedCalendars({ feeds }: { feeds: CalendarInfo[] }) {
 }
 
 /** A heading for a group of settings within a page, with an optional button on the right. */
-function Subsection({ title, description, action, children }: {
+function Subsection({ title, description, action, card, children }: {
   title: string;
   description?: string;
   action?: React.ReactNode;
+  /** It ends in a card, whose own edge does the job of the page's divider: no line after it, and the gap that follows a card on other pages. */
+  card?: boolean;
   children: React.ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3 py-5 first:pt-0">
+    <section className={cn("flex flex-col gap-3 py-5 first:pt-0", card && "border-b-0 pb-1")}>
       <div className="flex items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h3 className="text-sm font-semibold">{title}</h3>
@@ -1030,18 +954,54 @@ function calendarName(c: CalendarInfo) {
   return c.isPrimary && c.name === c.accountEmail ? "Main calendar" : c.name;
 }
 
+/** What you can do in a calendar that isn't yours. */
 const ACCESS_TEXT: Record<string, string> = {
-  owner: "Yours",
   writer: "You can edit",
   reader: "View only",
   freeBusyReader: "Free/busy only",
 };
 
-function AccountCalendars({ account: a, calendars, onAccountsChanged }: {
-  account: Account;
+/** Every account's calendars in one list, each row naming its account; then accounts that still need to allow access. */
+function GoogleCalendars({ accounts, calendars, onAccountsChanged }: {
+  accounts: Account[];
   calendars: CalendarInfo[];
   onAccountsChanged: () => void;
 }) {
+  const allowed = accounts.filter((a) => a.calendarAccess);
+  return (
+    <div className="flex flex-col gap-3">
+      {allowed.filter((a) => a.calendarError).map((a) => (
+        <p key={a.id} className="flex items-start gap-2 text-sm text-destructive">
+          <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 break-words">{a.email}: {a.calendarError}</span>
+        </p>
+      ))}
+      {allowed.length > 0 && (
+        <div className="flex flex-col divide-y rounded-lg border">
+          {allowed.map((a) => {
+            const own = calendars.filter((c) => c.accountId === a.id);
+            return own.length > 0 ? (
+              own.map((c) => <CalendarRow key={c.id} calendar={c} account={a} />)
+            ) : (
+              <div key={a.id} className="px-3 py-2.5">
+                <div className="truncate text-sm">{a.email}</div>
+                <div className="text-xs text-muted-foreground">
+                  {a.calendarError ? "No calendars yet." : "Calendars appear here after the first sync."}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {accounts.filter((a) => !a.calendarAccess).map((a) => (
+        <CalendarAccess key={a.id} account={a} onAccountsChanged={onAccountsChanged} />
+      ))}
+    </div>
+  );
+}
+
+/** An account added before Relay had a calendar: signing in once more allows it. */
+function CalendarAccess({ account: a, onAccountsChanged }: { account: Account; onAccountsChanged: () => void }) {
   const [granting, setGranting] = useState(false);
 
   const grant = async () => {
@@ -1059,67 +1019,36 @@ function AccountCalendars({ account: a, calendars, onAccountsChanged }: {
   };
 
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex items-baseline justify-between gap-4">
-        <h4 className="truncate text-sm text-muted-foreground">{a.email}</h4>
-        {a.calendarAccess && (
-          <span className={cn("shrink-0 text-xs", a.calendarError ? "text-destructive" : "text-muted-foreground")}>
-            {a.calendarError ? "Couldn't sync" : a.calendarSync ? `Synced ${relativeTime(a.calendarSync)}` : "Not synced yet"}
-          </span>
-        )}
+    <div className="flex items-center gap-4 rounded-lg border border-dashed px-4 py-3.5">
+      <CalendarOffIcon className="size-5 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1 text-sm">
+        <div className="truncate font-medium">{a.email} needs calendar access</div>
+        <div className="text-muted-foreground">
+          This account was added before Relay had a calendar. Sign in once more and keep the Calendar boxes ticked.
+        </div>
       </div>
-      {!a.calendarAccess ? (
-        <div className="flex items-center gap-4 rounded-lg border border-dashed px-4 py-3.5">
-          <CalendarOffIcon className="size-5 shrink-0 text-muted-foreground" />
-          <div className="min-w-0 flex-1 text-sm">
-            <div className="font-medium">Calendar access needed</div>
-            <div className="text-muted-foreground">
-              This account was added before Relay had a calendar. Sign in once more and keep the Calendar boxes ticked.
-            </div>
-          </div>
-          {granting ? (
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner />
-                Waiting for Google…
-              </span>
-              <Button variant="ghost" size="sm" onClick={() => void api.cancelSignIn()}>
-                Cancel
-              </Button>
-            </div>
-          ) : (
-            <Button className="shrink-0" onClick={() => void grant()}>
-              <IconLogin2 />
-              Allow access
-            </Button>
-          )}
+      {granting ? (
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Spinner />
+            Waiting for Google…
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => void api.cancelSignIn()}>
+            Cancel
+          </Button>
         </div>
       ) : (
-        <>
-          {a.calendarError && (
-            <p className="flex items-start gap-2 text-sm text-destructive">
-              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
-              {a.calendarError}
-            </p>
-          )}
-          {calendars.length === 0 ? (
-            <p className="rounded-lg border px-4 py-3.5 text-sm text-muted-foreground">
-              {a.calendarError ? "No calendars yet." : "Calendars appear here after the first sync."}
-            </p>
-          ) : (
-            <div className="flex flex-col divide-y rounded-lg border">
-              {calendars.map((c) => (
-                <CalendarRow key={c.id} calendar={c} />
-              ))}
-            </div>
-          )}
-        </>
+        <Button className="shrink-0" onClick={() => void grant()}>
+          <IconLogin2 />
+          Allow access
+        </Button>
       )}
-    </section>
+    </div>
   );
 }
 
-function CalendarRow({ calendar: c, actions }: { calendar: CalendarInfo; actions?: React.ReactNode }) {
+/** A calendar: shown or not, its color, and under its name the account it's from (for Google's) and when it last synced. */
+function CalendarRow({ calendar: c, account, actions }: { calendar: CalendarInfo; account?: Account; actions?: React.ReactNode }) {
   const saved = c.customColor ?? c.googleColor;
   const [color, setColor] = useState(saved);
   useEffect(() => setColor(saved), [saved]);
@@ -1136,13 +1065,9 @@ function CalendarRow({ calendar: c, actions }: { calendar: CalendarInfo; actions
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  const subtitle = [
-    c.isPrimary && calendarName(c) !== "Main calendar" ? "Main calendar" : null,
-    ACCESS_TEXT[c.accessRole] ?? c.accessRole,
-    c.isFeed ? (c.lastSync ? `Synced ${relativeTime(c.lastSync)}` : "Not synced yet") : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const access = c.accessRole === "owner" ? null : (ACCESS_TEXT[c.accessRole] ?? c.accessRole);
+  const lastSync = account ? account.calendarSync : c.lastSync;
+  const synced = lastSync ? `Synced ${relativeTime(lastSync)}` : "Not synced yet";
 
   return (
     <div className="flex items-center gap-3 px-3 py-2.5">
@@ -1155,7 +1080,9 @@ function CalendarRow({ calendar: c, actions }: { calendar: CalendarInfo; actions
       <div className={cn("min-w-0 flex-1 transition-opacity", c.hidden && "opacity-50")}>
         <div className="truncate text-sm">{calendarName(c)}</div>
         <div className="truncate text-xs text-muted-foreground">
-          {subtitle}
+          {account && `${account.email} · `}
+          {account?.calendarError ? <span className="text-destructive">Couldn't sync</span> : synced}
+          {access && ` · ${access}`}
           {c.lastError && <span className="text-destructive"> · {c.lastError}</span>}
         </div>
       </div>
@@ -1180,68 +1107,49 @@ function CalendarRow({ calendar: c, actions }: { calendar: CalendarInfo; actions
   );
 }
 
-function ConnectionsTab() {
+/** Mail: the Google accounts and the one-time sign-in setup. Saves when you leave a field. */
+function MailTab({ accounts, onChanged, onSignIn, signingIn }: {
+  accounts: Account[];
+  onChanged: () => void;
+  onSignIn: () => void;
+  signingIn: boolean;
+}) {
+  // One draft for the whole page: saving writes the whole config, so two copies would undo each other.
   const [cfg, setCfg] = useState<Config | null>(null);
-  const [saving, setSaving] = useState(false);
+  const draft = useRef<Config | null>(null);
+  const saved = useRef<Config | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
 
-  useEffect(() => {
-    api.getConfig().then(setCfg).catch((e) => toast.error(errorText(e)));
-  }, []);
-
-  if (!cfg) {
-    return (
-      <div className="flex justify-center py-10">
-        <Spinner />
-      </div>
-    );
-  }
-  const set = (patch: Partial<Config>) => setCfg({ ...cfg, ...patch });
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      setCfg(await api.saveConfig({ ...cfg, shortcuts: getOverrides() }));
-    } catch (e) {
-      toast.error(errorText(e));
-    } finally {
-      setSaving(false);
-    }
+  const edit = (patch: Partial<Config>) => {
+    if (!draft.current) return;
+    draft.current = { ...draft.current, ...patch };
+    setCfg(draft.current);
   };
-
-  return (
-    <FieldGroup>
-      <FieldDescription>
-        Relay signs in with your own app registration, so your mail and calendars only travel between this PC and
-        Google. You set this up once; step-by-step instructions are in <code>docs/SETUP.md</code>.
-      </FieldDescription>
-      <FieldSet>
-        <FieldLegend>Google</FieldLegend>
-        <Field>
-          <FieldLabel htmlFor="g-id">OAuth client ID (Desktop app)</FieldLabel>
-          <Input id="g-id" value={cfg.googleClientId} onChange={(e) => set({ googleClientId: e.target.value })} placeholder="1234-abc.apps.googleusercontent.com" />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="g-secret">OAuth client secret</FieldLabel>
-          <Input id="g-secret" type="password" value={cfg.googleClientSecret} onChange={(e) => set({ googleClientSecret: e.target.value })} placeholder="GOCSPX-…" />
-        </Field>
-      </FieldSet>
-      <div className="flex justify-end">
-        <Button onClick={save} disabled={saving}>
-          {saving && <Spinner />}
-          Save
-        </Button>
-      </div>
-    </FieldGroup>
-  );
-}
-
-/** How often Relay checks for mail; saves when you leave the field. */
-function MailTab() {
-  const [cfg, setCfg] = useState<Config | null>(null);
+  /** Saves what's been typed, after any save still running. */
+  const save = useCallback(() => {
+    const next = draft.current;
+    if (!next || next === saved.current) return;
+    const before = saved.current;
+    saved.current = next;
+    saving.current = saving.current.then(async () => {
+      try {
+        await api.saveConfig({ ...next, shortcuts: getOverrides() });
+      } catch (e) {
+        // Still unsaved, so leaving a field tries again.
+        if (saved.current === next) saved.current = before;
+        toast.error(errorText(e));
+      }
+    });
+  }, []);
 
   useEffect(() => {
-    api.getConfig().then(setCfg).catch((e) => toast.error(errorText(e)));
-  }, []);
+    api.getConfig().then((c) => {
+      draft.current = saved.current = c;
+      setCfg(c);
+    }).catch((e) => toast.error(errorText(e)));
+    // Closing Settings or changing page with a field still in focus doesn't blur it.
+    return save;
+  }, [save]);
 
   if (!cfg) {
     return (
@@ -1250,29 +1158,80 @@ function MailTab() {
       </div>
     );
   }
-
-  const commit = async (patch: Partial<Config>) => {
-    const next = { ...cfg, ...patch };
-    setCfg(next);
-    try {
-      setCfg(await api.saveConfig({ ...next, shortcuts: getOverrides() }));
-    } catch (e) {
-      toast.error(errorText(e));
-    }
+  const canSignIn = !!cfg.googleClientId.trim() && !!cfg.googleClientSecret.trim();
+  // Google's sign-in reads the saved ID and secret, so a save under way finishes first.
+  const signIn = () => {
+    save();
+    void saving.current.then(onSignIn);
   };
 
   return (
     <div className="flex flex-col divide-y">
-      <SettingRow title="Check for new mail" description="How many seconds Relay waits between asking Google for new messages.">
-        <NumberField
-          label="Seconds between checks"
-          value={cfg.syncIntervalSecs}
-          min={30}
-          max={3600}
-          onCommit={(n) => void commit({ syncIntervalSecs: n })}
-        />
-      </SettingRow>
+      <Subsection
+        card={accounts.length > 0}
+        title="Accounts"
+        description={
+          !canSignIn ? "Fill in the sign-in setup below to add an account."
+            : accounts.length ? "Mail and calendars from these accounts appear in Relay."
+            : "Add an account to start seeing your mail."
+        }
+        action={
+          <Button size="sm" className="shrink-0" disabled={signingIn || !canSignIn} onClick={signIn}>
+            <IconPlus />
+            {signingIn ? "Waiting for sign-in…" : "Add Google account"}
+          </Button>
+        }
+      >
+        {accounts.length > 0 && (
+          <div className="flex flex-col divide-y rounded-lg border">
+            {accounts.map((a) => (
+              <AccountRow key={a.id} account={a} onChanged={onChanged} onReconnect={signIn} />
+            ))}
+          </div>
+        )}
+      </Subsection>
+      <GoogleSetup id={cfg.googleClientId} secret={cfg.googleClientSecret} startOpen={!canSignIn} onEdit={edit} onSave={save} />
     </div>
+  );
+}
+
+/** The Google app registration Relay signs in with: needed once, so it's folded away after that. */
+function GoogleSetup({ id, secret, startOpen, onEdit, onSave }: {
+  id: string;
+  secret: string;
+  startOpen: boolean;
+  onEdit: (patch: Partial<Config>) => void;
+  onSave: () => void;
+}) {
+  const [open, setOpen] = useState(startOpen);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="py-5">
+      <div className="flex items-center justify-between gap-8">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h3 className="text-sm font-semibold">Sign-in setup</h3>
+          <p className="text-xs leading-snug text-muted-foreground">
+            Relay signs in with your own app registration, so your mail and calendars only travel between this PC and
+            Google. You set this up once; the steps are in <code>docs/SETUP.md</code>.
+          </p>
+        </div>
+        <CollapsibleTrigger asChild>
+          <Button variant="outline" size="sm" className="shrink-0">{open ? "Hide" : "Edit"}</Button>
+        </CollapsibleTrigger>
+      </div>
+      <CollapsibleContent className={FOLD}>
+        {/* Room at the sides and bottom for the fields' focus rings, which the fold would clip. */}
+        <FieldGroup className="-mx-1 w-auto px-1 pt-5 pb-1">
+          <Field>
+            <FieldLabel htmlFor="g-id">OAuth client ID (Desktop app)</FieldLabel>
+            <Input id="g-id" value={id} onChange={(e) => onEdit({ googleClientId: e.target.value })} onBlur={onSave} placeholder="1234-abc.apps.googleusercontent.com" />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="g-secret">OAuth client secret</FieldLabel>
+            <Input id="g-secret" type="password" value={secret} onChange={(e) => onEdit({ googleClientSecret: e.target.value })} onBlur={onSave} placeholder="GOCSPX-…" />
+          </Field>
+        </FieldGroup>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -1290,57 +1249,57 @@ function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: Chat
   );
 }
 
-const DEFAULT_BROWSER = {
-  relay: "Links from your other apps open in Relay.",
-  other: "Open links from your other apps in Relay. You make the choice in Windows Settings.",
-  unregistered: "Windows doesn't list Relay as a browser yet. Installing the latest version of Relay adds it.",
-} as const;
-
 /** Browser > General: the default browser, where links open, the toolbar, and sleeping and unloading tabs. */
 function BrowserTab() {
   const defaultBrowser = useDefaultBrowser();
   const target = useLinkTarget();
+  const middle = useMiddleClick();
   const times = useSleepTimes();
   const tint = useTintMode();
   const titleOnly = useTitleOnly();
   return (
-    <div className="flex flex-col divide-y">
-      <SettingRow title="Default browser" description={DEFAULT_BROWSER[defaultBrowser ?? "other"]}>
-        <Button size="sm" variant="outline" disabled={!defaultBrowser || defaultBrowser === "unregistered"}
-          onClick={() => void api.openDefaultBrowserSettings().catch((e) => toast.error(errorText(e)))}>
-          {defaultBrowser === "relay" ? "Change" : "Set as default"}
-        </Button>
-      </SettingRow>
-      {/* With Relay the default browser, both choices are Relay. */}
-      {defaultBrowser !== "relay" && (
-        <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
-          <Select value={target} onValueChange={(v) => setLinkTarget(v as LinkTarget)}>
-            <SelectTrigger aria-label="Open links in"><SelectValue /></SelectTrigger>
+    <div className="flex flex-col gap-6">
+      <DefaultBrowserCard browser={defaultBrowser} />
+      <div className="flex flex-col divide-y">
+        {/* With Relay the default browser, both choices are Relay. */}
+        {defaultBrowser?.status !== "relay" && (
+          <SettingRow title="Open links in" description="Where web links from mail, chats, calendar, bookmarks and Code open. Email addresses and meeting links always use your default apps.">
+            <Select value={target} onValueChange={(v) => setLinkTarget(v as LinkTarget)}>
+              <SelectTrigger aria-label="Open links in"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {(Object.keys(LINK_TARGETS) as LinkTarget[]).map((id) => (
+                  <SelectItem key={id} value={id}>{LINK_TARGETS[id]}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingRow>
+        )}
+        <SettingRow title="Middle-click opens links in" description="A background tab loads while you stay on the page you're reading.">
+          <Select value={middle} onValueChange={(v) => setMiddleClick(v as MiddleClick)}>
+            <SelectTrigger aria-label="Middle-click opens links in"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {(Object.keys(LINK_TARGETS) as LinkTarget[]).map((id) => (
-                <SelectItem key={id} value={id}>{LINK_TARGETS[id]}</SelectItem>
-              ))}
+              {(Object.keys(MIDDLE_CLICKS) as MiddleClick[]).map((id) => <SelectItem key={id} value={id}>{MIDDLE_CLICKS[id]}</SelectItem>)}
             </SelectContent>
           </Select>
         </SettingRow>
-      )}
-      <SettingRow title="Show only the page title" description="The address bar shows the page's title instead of its domain and title. Pages without a title still show their domain.">
-        <Switch checked={titleOnly} onCheckedChange={setTitleOnly} aria-label="Show only the page title" />
-      </SettingRow>
-      <SettingRow title="Toolbar colour" description="Match the page colour. On page load skips scroll tracking and uses less power.">
-        <Select value={tint} onValueChange={(v) => setTintMode(v as TintMode)}>
-          <SelectTrigger aria-label="Toolbar colour"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {Object.entries(TINTS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      </SettingRow>
-      <SettingRow title="Put tabs to sleep after" description="Relay asks inactive tabs to pause and release memory.">
-        <MinutesSelect label="Put tabs to sleep after" value={times.sleep} options={SLEEP_OPTIONS} onChange={(sleep) => setSleepTimes({ sleep })} />
-      </SettingRow>
-      <SettingRow title="Unload tabs after" description="Unloading keeps only the address. History and unsaved work can be lost.">
-        <MinutesSelect label="Unload tabs after" value={times.unload} options={UNLOAD_OPTIONS} onChange={(unload) => setSleepTimes({ unload })} />
-      </SettingRow>
+        <SettingRow title="Show only the page title" description="The address bar shows the page's title instead of its domain and title. Pages without a title still show their domain.">
+          <Switch checked={titleOnly} onCheckedChange={setTitleOnly} aria-label="Show only the page title" />
+        </SettingRow>
+        <SettingRow title="Toolbar colour" description="Match the page colour. On page load skips scroll tracking and uses less power.">
+          <Select value={tint} onValueChange={(v) => setTintMode(v as TintMode)}>
+            <SelectTrigger aria-label="Toolbar colour"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {Object.entries(TINTS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow title="Put tabs to sleep after" description="Relay asks inactive tabs to pause and release memory.">
+          <MinutesSelect label="Put tabs to sleep after" value={times.sleep} options={SLEEP_OPTIONS} onChange={(sleep) => setSleepTimes({ sleep })} />
+        </SettingRow>
+        <SettingRow title="Unload tabs after" description="Unloading keeps only the address. History and unsaved work can be lost.">
+          <MinutesSelect label="Unload tabs after" value={times.unload} options={UNLOAD_OPTIONS} onChange={(unload) => setSleepTimes({ unload })} />
+        </SettingRow>
+      </div>
     </div>
   );
 }
@@ -1498,13 +1457,17 @@ function MinutesSelect({ label, value, options, onChange }: {
   );
 }
 
-function ChatsTab() {
+/** Chats: the Telegram account, and how wide a conversation is. */
+function ChatsTab({ onConnect }: { onConnect: () => void }) {
   const width = useChatWidth();
   return (
-    <div className="flex flex-col divide-y">
-      <SettingRow title="Conversation width" description="How wide messages and the message box can grow in chats. In a wider window they stay centred.">
-        <WidthSelect value={width} onChange={setChatWidth} />
-      </SettingRow>
+    <div className="flex flex-col gap-6">
+      <TelegramCard onConnect={onConnect} />
+      <div className="flex flex-col divide-y">
+        <SettingRow title="Conversation width" description="How wide messages and the message box can grow in chats. In a wider window they stay centred.">
+          <WidthSelect value={width} onChange={setChatWidth} />
+        </SettingRow>
+      </div>
     </div>
   );
 }
@@ -1529,64 +1492,6 @@ function CodeTab() {
   );
 }
 
-/** A short number box; saves (clamped to its range) on Enter, leaving it, or a step arrow. The number is centred; the arrows (Tabler chevrons) show on hover or focus. */
-function NumberField({ label, value, min, max, onCommit }: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  onCommit: (n: number) => void;
-}) {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
-  const save = (n: number) => {
-    const next = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : value;
-    setText(String(next));
-    if (next !== value) onCommit(next);
-  };
-  const commit = () => save(text.trim() ? Number(text) : value);
-  const step = (by: number) => save((text.trim() ? Number(text) : value) + by);
-  const arrow = (by: number, name: string, Icon: typeof IconChevronUp) => (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-label={`${name} ${label.toLowerCase()}`}
-      // Keep focus in the field, so typing carries on after a click.
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={() => step(by)}
-      className="flex h-4 w-5 items-center justify-center rounded-[3px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground"
-    >
-      <Icon className="size-3.5" />
-    </button>
-  );
-  return (
-    <div className="group/number relative w-24">
-      <Input
-        aria-label={label}
-        type="number"
-        inputMode="numeric"
-        min={min}
-        max={max}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-            e.preventDefault();
-            step(e.key === "ArrowUp" ? 1 : -1);
-          }
-        }}
-        className="text-center tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-      />
-      <div className="absolute inset-y-0 right-1 flex flex-col items-center justify-center opacity-0 transition-opacity group-focus-within/number:opacity-100 group-hover/number:opacity-100">
-        {arrow(1, "Increase", IconChevronUp)}
-        {arrow(-1, "Decrease", IconChevronDown)}
-      </div>
-    </div>
-  );
-}
-
 const LABELS = ["Personal", "Work", "School"];
 
 /** Google Calendar's own palette, so a colour picked here also looks at home in Google. */
@@ -1594,84 +1499,6 @@ const CALENDAR_COLORS = [
   "#d50000", "#e67c73", "#f4511e", "#f6bf26", "#33b679", "#0b8043",
   "#039be5", "#3f51b5", "#7986cb", "#8e24aa", "#616161", "#a79b8e",
 ];
-
-function AccountsTab({ accounts, onChanged, onSignIn, signingIn }: {
-  accounts: Account[];
-  onChanged: () => void;
-  onSignIn: () => void;
-  signingIn: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-3">
-        <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-          {accounts.length
-            ? "Mail and calendars from these accounts appear in Relay."
-            : "No accounts yet. Add one to start seeing your mail."}
-        </p>
-        <Button size="sm" disabled={signingIn} onClick={onSignIn}>
-          <IconPlus />
-          {signingIn ? "Waiting for sign-in…" : "Add Google account"}
-        </Button>
-      </div>
-      {accounts.length > 0 && (
-        <div className="flex flex-col divide-y">
-          {accounts.map((a) => (
-            <AccountRow key={a.id} account={a} onChanged={onChanged} onReconnect={onSignIn} />
-          ))}
-        </div>
-      )}
-      <TelegramAccountRow divided={accounts.length > 0} />
-    </div>
-  );
-}
-
-/** Telegram, once you're signed in: who you are, and signing out (it isn't a mail account). */
-function TelegramAccountRow({ divided }: { divided: boolean }) {
-  const tg = useTelegram();
-  const me = tg.status?.stage === "ready" ? tg.status.me : null;
-  if (tg.status?.stage !== "ready") return null;
-  const signOut = async () => {
-    try {
-      setTelegramStatus(await api.telegram.signOut());
-    } catch (e) {
-      toast.error(errorText(e));
-    }
-  };
-  return (
-    <div className={cn("flex items-center gap-3 py-3", divided && "border-t")}>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">{me?.name ?? "Telegram"}</div>
-        <div className="truncate text-xs text-muted-foreground">
-          Telegram{me && ` · ${me.username ? `@${me.username}` : (me.phone ?? "")}`}
-        </div>
-      </div>
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button variant="outline" size="sm">
-            <IconLogout />
-            Sign Out
-          </Button>
-        </AlertDialogTrigger>
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Sign out of Telegram?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Relay is removed from your Telegram devices and forgets its copy of your chats. Your chats stay in
-              Telegram, and your API ID is kept so signing in again only needs your phone number.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void signOut()}>
-              Sign out
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
-  );
-}
 
 function AccountRow({ account: a, onChanged, onReconnect }: {
   account: Account;
@@ -1709,14 +1536,17 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
   };
 
   return (
-    <div className="flex items-center gap-3 py-3">
+    <div className="flex items-center gap-3 px-3 py-2.5">
       <ColorPicker label="Account color" value={color} onChange={pickColor} presets={accountColors()} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">{a.email}</div>
-        <div className="truncate text-xs text-muted-foreground">
-          Gmail · synced {relativeTime(a.lastSync)}
-          {a.lastError && <span className="text-destructive"> · {a.lastError}</span>}
-        </div>
+        <div className="truncate text-sm">{a.email}</div>
+        {a.lastError ? (
+          <div className="text-xs wrap-anywhere text-destructive">{a.lastError}</div>
+        ) : (
+          <div className="truncate text-xs text-muted-foreground">
+            {a.lastSync ? `Synced ${relativeTime(a.lastSync)}` : "Not synced yet"}
+          </div>
+        )}
       </div>
       <Select value={a.label} onValueChange={(label) => update(label, color)}>
         <SelectTrigger size="sm">
@@ -1730,10 +1560,13 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
           ))}
         </SelectContent>
       </Select>
-      <Button variant="outline" size="sm" onClick={onReconnect}>
-        <IconLogin2 />
-        Sign in again
-      </Button>
+      {/* Only when it can't sync: Google's sign-in lasts until it expires or is revoked. */}
+      {a.lastError && (
+        <Button variant="outline" size="sm" className="shrink-0" onClick={onReconnect}>
+          <IconLogin2 />
+          Sign in again
+        </Button>
+      )}
       <AlertDialog>
         <Tip label="Remove account" align="end">
           <AlertDialogTrigger asChild>
@@ -1852,16 +1685,6 @@ function UpdatesTab() {
   );
 }
 
-/** A page's heading, over an engraved line that runs the pane's full width (out through its px-8). */
-function SectionTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="mb-6">
-      <h2 className="text-lg font-semibold">{children}</h2>
-      <div aria-hidden className="menu-divider menu-divider-strong -mx-8 mt-4" />
-    </div>
-  );
-}
-
 /** A labelled setting: title and description on the left, the control on the right (or below). */
 function SettingRow({ title, description, children, stacked }: {
   title: string;
@@ -1870,9 +1693,9 @@ function SettingRow({ title, description, children, stacked }: {
   stacked?: boolean;
 }) {
   return (
-    // Every row shares one control column, so the text wraps at the same width and controls line up
-    // on the right edge. Text boxes use FIELD_WIDTH; dropdowns fit their selected option.
-    <div className={cn("py-5 first:pt-0", stacked ? "flex flex-col gap-4" : "grid grid-cols-[minmax(0,1fr)_16rem] items-center gap-12")}>
+    // The control takes only the room it needs (up to 16rem) and the text gets the rest, 32px short of it.
+    // Text boxes use FIELD_WIDTH; dropdowns fit their selected option.
+    <div className={cn("py-5 first:pt-0", stacked ? "flex flex-col gap-4" : "grid grid-cols-[minmax(0,1fr)_fit-content(16rem)] items-center gap-8")}>
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="text-sm font-semibold">{title}</div>
         <div className="text-xs leading-snug text-muted-foreground">{description}</div>
@@ -2002,6 +1825,88 @@ function iconOutlinePath(id: AppIconId, iconSize: number, gap: number): string {
   return points.join("") + "Z";
 }
 
+/** A row of the frosted background's card. Every control's box is as tall as the sliders, so the rows match. */
+function FrostRow({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-8 px-4 py-2.5">
+      <span className="text-sm">{title}</span>
+      <div className="flex h-control w-64 items-center justify-end">{children}</div>
+    </div>
+  );
+}
+
+/** The frosted background's switch, on a card that unfolds to the blur's and tint's own settings. */
+function FrostCard() {
+  const prefs = useAppearance();
+  const block = useFrostBlock();
+  const [open, setOpen] = useState(false);
+  const on = prefs.frosted && !block;
+  return (
+    // As in a `card` Subsection, no divider follows it.
+    <div className="border-b-0 pt-5 pb-1">
+      <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border">
+        <div className="group relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-8 px-4 py-3.5">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            {/* The title is the button; its ::after stretches it over the whole header, under the switch. */}
+            <CollapsibleTrigger className="flex w-fit items-center gap-1 text-left text-sm font-semibold outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-1 focus-visible:after:ring-ring">
+              Frosted background
+              <RowChevron open={open} className="group-hover:text-foreground" />
+            </CollapsibleTrigger>
+            <div className="text-xs leading-snug text-muted-foreground">
+              {block === "unsupported"
+                ? "Needs Windows 11, so Relay's background stays solid on this PC."
+                : prefs.frosted && block === "effects-off"
+                  ? "Transparency effects are off in Windows Settings, so the background is solid for now."
+                  : "The sidebar and window edges show a soft blur of what's behind Relay."}
+            </div>
+          </div>
+          <Switch className="z-10" checked={prefs.frosted && block !== "unsupported"} disabled={block === "unsupported"} onCheckedChange={(frosted) => setAppearance({ frosted })} aria-label="Frosted background" />
+        </div>
+        <CollapsibleContent className={FOLD}>
+          <FrostSettings disabled={!on} />
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
+  );
+}
+
+/** Out of reach, and faded like the disabled switch, while the background is solid. */
+function FrostSettings({ disabled }: { disabled: boolean }) {
+  const prefs = useAppearance();
+  const change = (patch: Parameters<typeof setAppearance>[0]) => {
+    showFrost();
+    setAppearance(patch);
+  };
+  return (
+    <div inert={disabled} className={cn("flex flex-col divide-y border-t transition-opacity", disabled && "opacity-50")}>
+      <FrostRow title="Blur">
+        <ValueSlider label="Blur" text={FROST_BLURS[prefs.frostBlur]} onHold={holdFrost} min={0} max={FROST_BLURS.length - 1} value={prefs.frostBlur} onValueChange={(frostBlur) => change({ frostBlur })} />
+      </FrostRow>
+      <FrostRow title="Tint strength">
+        <ValueSlider label="Tint strength" text={`${prefs.frostTint}%`} onHold={holdFrost} {...FROST_TINT} value={prefs.frostTint} onValueChange={(frostTint) => change({ frostTint })} />
+      </FrostRow>
+      <FrostRow title="Tint color">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Theme gray"
+                aria-pressed={!prefs.frostColor}
+                onClick={() => change({ frostColor: "" })}
+                className="size-6 rounded-full border border-border-strong bg-sidebar transition-[box-shadow,scale] duration-200 ease-(--ease-out-soft) outline-none hover:scale-110 focus-visible:scale-110"
+                style={{ boxShadow: prefs.frostColor ? undefined : "0 0 0 2px var(--background), 0 0 0 3.5px var(--primary)" }}
+              />
+            </TooltipTrigger>
+            <TooltipContent>Theme gray</TooltipContent>
+          </Tooltip>
+          <CustomSwatch color={prefs.frostColor} value={prefs.frostColor || ACCENTS[0].light} selected={prefs.frostColor !== ""} onChange={(frostColor) => change({ frostColor })} />
+        </div>
+      </FrostRow>
+    </div>
+  );
+}
+
 function AppearanceTab() {
   const { theme, resolvedTheme, setTheme } = useTheme();
   const prefs = useAppearance();
@@ -2018,6 +1923,7 @@ function AppearanceTab() {
           ))}
         </div>
       </SettingRow>
+      <FrostCard />
       <SettingRow title="Accent color" description="Used for buttons, selections and focus.">
         <div className="flex shrink-0 items-center gap-2.5">
           {ACCENTS.map((a) => {
@@ -2042,10 +1948,12 @@ function AppearanceTab() {
               </Tooltip>
             );
           })}
-          <CustomAccentSwatch
-            value={prefs.customAccent}
+          <CustomSwatch
+            color={prefs.customAccent && (resolvedTheme === "dark" ? customAccent(prefs.customAccent).dark : prefs.customAccent)}
+            value={prefs.customAccent || ACCENTS[0].light}
             selected={prefs.accent === CUSTOM_ACCENT}
-            dark={resolvedTheme === "dark"}
+            onChange={(hex) => setAppearance({ accent: CUSTOM_ACCENT, customAccent: hex })}
+            onSelect={() => setAppearance({ accent: CUSTOM_ACCENT })}
           />
         </div>
       </SettingRow>
@@ -2143,18 +2051,26 @@ function AppearanceTab() {
 
 const RAINBOW = "conic-gradient(#f44 0deg, #fb3 60deg, #4d6 120deg, #3cf 180deg, #46f 240deg, #c4f 300deg, #f44 360deg)";
 
-/** The third accent swatch: a rainbow ring around the picked colour that opens Relay's colour
- *  picker. Clicking it also switches back to the last picked colour. */
-function CustomAccentSwatch({ value, selected, dark }: { value: string; selected: boolean; dark: boolean }) {
-  const color = value ? (dark ? customAccent(value).dark : value) : "";
+/** A swatch for a colour of your own (the accent's, the frosted tint's): a rainbow ring around the picked colour
+ *  that opens Relay's colour picker. */
+function CustomSwatch({ color, value, selected, onChange, onSelect }: {
+  /** The colour picked, as it's shown; "" until one is. */
+  color: string;
+  /** Where the picker starts. */
+  value: string;
+  selected: boolean;
+  onChange: (hex: string) => void;
+  /** Goes back to the colour picked before, when another swatch is selected. */
+  onSelect?: () => void;
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span className="flex">
           <ColorPicker
             label="Custom color"
-            value={value || ACCENTS[0].light}
-            onChange={(hex) => setAppearance({ accent: CUSTOM_ACCENT, customAccent: hex })}
+            value={value}
+            onChange={onChange}
             trigger={
               <button
                 type="button"
@@ -2165,7 +2081,7 @@ function CustomAccentSwatch({ value, selected, dark }: { value: string; selected
                   boxShadow: selected && color ? `0 0 0 2px var(--background), 0 0 0 3.5px ${color}` : undefined,
                 }}
                 onClick={() => {
-                  if (value && !selected) setAppearance({ accent: CUSTOM_ACCENT });
+                  if (color && !selected) onSelect?.();
                 }}
               >
                 {color && <span className="size-3.5 rounded-full ring-2 ring-background" style={{ backgroundColor: color }} />}

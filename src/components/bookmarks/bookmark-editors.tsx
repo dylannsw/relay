@@ -144,8 +144,8 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
     e.preventDefault();
     if (!ready) return;
     // With a link, chosen files become that bookmark's media; on their own, each is a bookmark.
-    if (link) startCapture(snapshot.vaultPath, { url: link, files, boardId: destination, image: image && !files.length ? image : null });
-    else captureFiles(snapshot.vaultPath, files, destination);
+    if (link) startCapture({ url: link, files, boardId: destination, image: image && !files.length ? image : null });
+    else captureFiles(files, destination);
     onClose();
   }
   return (
@@ -342,7 +342,7 @@ export function MoveBookmarksDialog({ snapshot, notes, onClose, onMoved }: Edito
           if (!name.trim() || invalid) return;
           id = crypto.randomUUID();
           await createBoardAndMove(snapshot, { id, name: name.trim(), icon }, notes);
-        } else if (!(await editBookmarks(snapshot.vaultPath, notes, () => [{ field: "boardId", value: id }], "Bookmarks moved"))) return;
+        } else if (!(await editBookmarks(notes, () => [{ field: "boardId", value: id }], "Bookmarks moved"))) return;
         onMoved(id);
         onClose();
       })}>
@@ -416,7 +416,7 @@ export function BookmarkPropertiesDialog({ snapshot, notes, onClose }: EditorPro
         if (customValid) edits.set(trimmedName, pendingCustom());
         const categoryEdits = Object.entries(categories);
         if (category.trim()) categoryEdits.push([category.trim(), true]);
-        const ok = await editBookmarks(snapshot.vaultPath, notes, (note) => {
+        const ok = await editBookmarks(notes, (note) => {
           const changes: BookmarkNoteChange[] = [];
           if (status !== "keep") changes.push({ field: "status", value: status === "none" ? null : status });
           if (categoryEdits.length) {

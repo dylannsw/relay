@@ -24,11 +24,14 @@ pub struct AppState {
     config: RwLock<Config>,
     config_path: PathBuf,
     data_dir: PathBuf,
+    documents_dir: PathBuf,
     tokens: Mutex<HashMap<String, CachedToken>>,
     refresh_lock: tokio::sync::Mutex<()>,
     pub sync_lock: tokio::sync::Mutex<()>,
     pub calendar_lock: tokio::sync::Mutex<()>,
     pub bookmark_writes: Mutex<()>,
+    /// Whether bookmarks left in the Obsidian vault have been looked for (bookmarks/relocate.rs).
+    pub bookmarks_settled: Mutex<bool>,
     pub bookmark_captures: crate::bookmarks::capture::Reservations,
     pub auth_cancel: Mutex<Option<oneshot::Sender<()>>>,
 }
@@ -41,10 +44,11 @@ impl AppState {
     pub fn init(app: &AppHandle) -> Result<Self> {
         let data_dir = app.path().app_data_dir().map_err(|e| msg(e.to_string()))?;
         let config_dir = app.path().app_config_dir().map_err(|e| msg(e.to_string()))?;
-        Self::init_in(data_dir, config_dir)
+        let documents_dir = app.path().document_dir().map_err(|e| msg(e.to_string()))?;
+        Self::init_in(data_dir, config_dir, documents_dir)
     }
 
-    pub(crate) fn init_in(data_dir: PathBuf, config_dir: PathBuf) -> Result<Self> {
+    pub(crate) fn init_in(data_dir: PathBuf, config_dir: PathBuf, documents_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)?;
         std::fs::create_dir_all(&config_dir)?;
 
@@ -65,11 +69,13 @@ impl AppState {
             config: RwLock::new(config),
             config_path,
             data_dir,
+            documents_dir,
             tokens: Mutex::new(HashMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             sync_lock: tokio::sync::Mutex::new(()),
             calendar_lock: tokio::sync::Mutex::new(()),
             bookmark_writes: Mutex::new(()),
+            bookmarks_settled: Mutex::new(false),
             bookmark_captures: Default::default(),
             auth_cancel: Mutex::new(None),
         })
@@ -107,8 +113,10 @@ impl AppState {
     }
 
     pub fn save_obsidian_vault(&self, vault_path: String) -> Result<Config> {
-        let _guard = self.bookmark_writes.lock().map_err(|_| msg("Bookmark write lock poisoned"))?;
-        self.update_config(|cfg| cfg.tasks.vault_path = vault_path)
+        let cfg = self.update_config(|cfg| cfg.tasks.vault_path = vault_path)?;
+        // It may hold bookmarks from before they moved to Documents.
+        *self.bookmarks_settled.lock().map_err(|_| msg("Bookmark folder lock poisoned"))? = false;
+        Ok(cfg)
     }
 
     pub fn save_bookmarks_config(&self, patch: BookmarksConfigPatch) -> Result<Config> {
@@ -141,6 +149,11 @@ impl AppState {
 
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
+    }
+
+    /// The user's Documents folder, which holds Relay\Bookmarks.
+    pub fn documents_dir(&self) -> &std::path::Path {
+        &self.documents_dir
     }
 
     fn cached_token(&self, account_id: &str) -> Option<String> {

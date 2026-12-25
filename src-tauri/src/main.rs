@@ -18,6 +18,7 @@ mod dictation;
 mod error;
 mod feeds;
 mod frames;
+mod frost;
 mod gcal;
 mod gmail;
 mod history;
@@ -89,6 +90,7 @@ fn main() {
             }
         })
         .setup(|app| {
+            frost::start(app.handle());
             #[cfg(windows)]
             bookmark_handoff::register(app.handle())?;
             default_browser::receive(app.handle(), std::env::args());
@@ -165,6 +167,7 @@ fn main() {
             browser::media::browser_media,
             browser::media::browser_media_action,
             taskbar::set_taskbar_icon,
+            frost::set_window_frost,
             dictation::dictation_start,
             dictation::dictation_stop,
             commands::get_config,
@@ -206,14 +209,13 @@ fn main() {
             history::history_count,
             history::save_history_config,
             commands::bookmarks_load,
-            commands::bookmarks_preview_oriko,
-            commands::bookmarks_import_oriko,
+            commands::bookmarks_open_folder,
             commands::bookmarks_write_boards,
             commands::bookmarks_write_note,
             commands::bookmarks_create,
             commands::bookmarks_capture,
             commands::bookmarks_recover_note,
-            commands::bookmark_open_note,
+            commands::bookmark_reveal_note,
             commands::bookmark_reveal_media,
             commands::bookmark_sample_image,
             commands::bookmarks_export,

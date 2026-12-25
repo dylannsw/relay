@@ -2,7 +2,8 @@ import { useState, type ReactNode } from "react";
 import { IconSwap } from "@/components/icon-swap";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { AnimatePresence, motion } from "motion/react";
-import { IconAlertCircle, IconArrowLeft, IconBrandTelegram, IconExternalLink, IconRefresh } from "@tabler/icons-react";
+import { IconAlertCircle, IconArrowLeft, IconExternalLink, IconRefresh } from "@tabler/icons-react";
+import { TelegramMark } from "@/components/chats/telegram-card";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -43,9 +44,7 @@ export function TelegramSetup({ status }: { status: TgStatus }) {
     <ScrollArea className="h-full" viewportClassName="flex items-center justify-center p-6">
       <div className="w-full max-w-md">
         <div className="mb-6 flex items-center gap-3">
-          <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-[#2aabee] text-white">
-            <IconBrandTelegram className="size-6" />
-          </span>
+          <TelegramMark />
           <div className="min-w-0">
             <h1 className="text-lg font-semibold">Connect Telegram</h1>
             {stepIndex >= 0 && (

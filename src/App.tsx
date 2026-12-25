@@ -635,7 +635,7 @@ export default function App() {
     } catch (e) {
       const text = errorText(e);
       if (!/cancelled/i.test(text)) {
-        toast.error(text, /in Settings/i.test(text) ? { action: { label: "Open Settings", onClick: () => setSettingsOpen(true) } } : undefined);
+        toast.error(text, /in Settings/i.test(text) ? { action: { label: "Open Settings", onClick: () => openSettings("mail") } } : undefined);
       }
     } finally {
       setSigningIn(false);
@@ -934,10 +934,9 @@ export default function App() {
     : viewTitle;
   const openSettings = (section?: SettingsSection) => {
     closeReader();
+    // Each page has settings of its own; the inboxes, drafts and Clean Up share Mail's.
     const kind = view.kind;
-    const currentSection = kind === "home" || kind === "tasks" || kind === "calendar" || kind === "bookmarks"
-      ? kind
-      : undefined;
+    const currentSection = kind === "all" || kind === "label" || kind === "account" || kind === "drafts" || kind === "cleanup" ? "mail" : kind;
     setSettingsSection(section ?? currentSection);
     setSettingsOpen(true);
   };
@@ -1091,7 +1090,7 @@ export default function App() {
           ) : shown.kind === "calendar" ? (
             <CalendarPage onOpenSettings={actions.calendarSettings} />
           ) : shown.kind === "bookmarks" ? (
-            <BookmarksPage onOpenSettings={actions.bookmarksSettings} onVaultSettings={actions.vaultSettings} />
+            <BookmarksPage onOpenSettings={actions.bookmarksSettings} />
           ) : shown.kind === "browser" ? (
             <BrowserPage split={split} strip={(tab, side) => (
               <WindowStrip pane={{ tab, side }} left={<BrowserNav tab={tab} />} under={<PaneGrip tab={tab} side={side} />}
@@ -1201,6 +1200,10 @@ export default function App() {
           onSignIn={() => {
             setSettingsOpen(false);
             void addAccount();
+          }}
+          onOpenChats={() => {
+            setSettingsOpen(false);
+            goTo({ kind: "chats" });
           }}
         />
         </Suspense>

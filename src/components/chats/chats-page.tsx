@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { IconArchive, IconCheck, IconMessageDots, IconMessages, IconPin, type TablerIcon } from "@tabler/icons-react";
+import { IconArchive, IconCheck, IconMessageDots, IconPin, type TablerIcon } from "@tabler/icons-react";
 import { api, errorText, isTauri } from "@/api";
 import {
   AlertDialog,
@@ -16,14 +16,16 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { GradientSplitButton } from "@/components/ui/gradient-button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { IconSwap } from "@/components/icon-swap";
+import { TelephoneArt } from "@/components/iso/telephone-art";
 import { PillTabs } from "@/components/mail-list";
 import { wheelSideways } from "@/lib/wheel-sideways";
 import { archivedChats, chatsIn, removeChat, requestOpenChat, setArchived, setChatFolder, unreadChats, useTelegram } from "@/telegram/store";
 import type { TgChat, TgFolder } from "@/telegram/types";
-import { Conversation, NoChatOpen } from "./conversation";
+import { Conversation } from "./conversation";
 import { ChatList, type ListEnter } from "./chat-list";
 import { TelegramSetup } from "./telegram-setup";
 import { PageHeader, PageTitle } from "@/components/page-header";
@@ -199,12 +201,16 @@ export function ChatsPage() {
         {selected ? (
           <Conversation key={selected.id} chat={selected} />
         ) : (
-          <NoChatOpen>
-            <span className="flex flex-col items-center gap-2">
-              <IconMessages className="size-8 text-muted-foreground/60" />
-              Choose a chat to read it here.
-            </span>
-          </NoChatOpen>
+          <Empty className="h-full">
+            <EmptyHeader>
+              {/* Three quarters of the usual size: it's so much wider and fuller than the other drawings. */}
+              <EmptyMedia variant="illustration" className="w-[min(75%,50vh)]">
+                <TelephoneArt />
+              </EmptyMedia>
+              <EmptyTitle>Select a Chat</EmptyTitle>
+              <EmptyDescription>The phone isn't going to answer itself.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         )}
       </section>
       </div>

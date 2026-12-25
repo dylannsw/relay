@@ -1,48 +1,30 @@
 use super::*;
 
 #[test]
-fn missing_collection_loads_without_creating_files_and_oriko_preview_is_read_only() {
+fn missing_collection_loads_without_creating_files() {
     let dir = tempfile::tempdir().unwrap();
-    let vault = dir.path().to_string_lossy().into_owned();
-    assert!(snapshot(String::new()).collection_path.is_none());
-    assert!(snapshot(format!("{vault}/missing")).error.is_some());
-    fs::create_dir_all(dir.path().join("oriko/clippings/nested")).unwrap();
-    fs::create_dir_all(dir.path().join("oriko/attachments/clippings")).unwrap();
-    fs::write(dir.path().join("oriko/clippings/_Oriko.md"), "").unwrap();
-    let source_note = dir.path().join("oriko/clippings/nested/test.md");
-    fs::write(&source_note, "# Original").unwrap();
-    fs::write(
-        dir.path().join("oriko/attachments/clippings/clip.mp4"),
-        "video",
-    )
-    .unwrap();
-    let snap = snapshot(vault);
+    assert!(snapshot(&dir.path().join("missing")).error.is_some());
+    let snap = snapshot(dir.path());
     assert!(snap.error.is_none());
     assert!(snap.bookmarks.is_empty());
-    let preview = oriko::preview(&snap.vault_path, &snap.oriko_source.unwrap()).unwrap();
-    let json = serde_json::to_value(preview).unwrap();
-    assert_eq!(
-        (json["noteCount"].as_u64(), json["attachmentCount"].as_u64()),
-        (Some(1), Some(1))
-    );
+    assert!(Path::new(&snap.collection_path).ends_with("Relay/Bookmarks"));
     assert!(!dir.path().join("Relay").exists());
-    assert_eq!(fs::read_to_string(source_note).unwrap(), "# Original");
 }
 
 #[test]
 fn board_order_and_fields_round_trip_and_stale_revisions_conflict() {
     let dir = tempfile::tempdir().unwrap();
-    let vault = dir.path().to_str().unwrap();
+    let home = dir.path();
     let board = |id: &str| Board {
         id: id.into(),
         name: id.into(),
         icon: "bookmark".into(),
     };
     assert!(matches!(
-        write_boards(vault, None, vec![board("second"), board("first")]).unwrap(),
+        write_boards(home, None, vec![board("second"), board("first")]).unwrap(),
         WriteOutcome::Saved { .. }
     ));
-    let root = collection(vault, false).unwrap();
+    let root = collection(home, false).unwrap();
     let path = root.join(BOARD_FILE);
     let text = fs::read_to_string(&path)
         .unwrap()
@@ -51,10 +33,10 @@ fn board_order_and_fields_round_trip_and_stale_revisions_conflict() {
         .replace("# Bookmark boards", "# My board notes");
     fs::write(&path, &text).unwrap();
     assert!(matches!(
-        write_boards(vault, None, Vec::new()).unwrap(),
+        write_boards(home, None, Vec::new()).unwrap(),
         WriteOutcome::Conflict { .. }
     ));
-    let snap = snapshot(vault.to_owned());
+    let snap = snapshot(home);
     assert!(snap.error.is_none(), "{:?}", snap.error);
     assert_eq!(
         snap.boards
@@ -64,7 +46,7 @@ fn board_order_and_fields_round_trip_and_stale_revisions_conflict() {
         ["second", "first"]
     );
     assert!(matches!(
-        write_boards(vault, snap.boards_revision, vec![board("second")]).unwrap(),
+        write_boards(home, snap.boards_revision, vec![board("second")]).unwrap(),
         WriteOutcome::Saved { .. }
     ));
     let saved = fs::read_to_string(&path).unwrap();
@@ -77,13 +59,13 @@ fn board_order_and_fields_round_trip_and_stale_revisions_conflict() {
 #[test]
 fn note_edit_keeps_markdown_and_unowned_yaml_and_detects_same_length_external_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let vault = dir.path().to_str().unwrap();
-    let root = collection(vault, true).unwrap();
+    let home = dir.path();
+    let root = collection(home, true).unwrap();
     let body = "Body text\r\n![[missing.png|300]]\r\n![photo](Attachments/photo%20one.png)\r\n`![[example.png]]`\r\n";
     let text = format!("\u{feff}---\r\nbookmarkId: stable\r\nboardId: removed\r\ntitle: 'Sketch: 1'\r\nclippedAt: 2026-11-21\r\ntags:\r\ncategories: An older label\r\ncustom: {{ color: blue, nested: [1, 2] }}\r\nmigrationId: oriko-fixture\r\n---\r\n{body}");
     fs::write(root.join("Notes/filename.md"), &text).unwrap();
     fs::write(root.join("Attachments/photo one.png"), b"fixture").unwrap();
-    let snap = snapshot(vault.to_owned());
+    let snap = snapshot(home);
     let bookmark = &snap.bookmarks[0];
     assert_eq!(bookmark.properties.title.as_deref(), Some("Sketch: 1"));
     assert_eq!(bookmark.properties.board_id, None);
@@ -97,7 +79,7 @@ fn note_edit_keeps_markdown_and_unowned_yaml_and_detects_same_length_external_ch
     fs::write(root.join("Notes/filename.md"), &changed).unwrap();
     assert!(matches!(
         write_note(
-            vault,
+            home,
             "stable",
             &bookmark.note_path,
             &bookmark.revision,
@@ -107,7 +89,7 @@ fn note_edit_keeps_markdown_and_unowned_yaml_and_detects_same_length_external_ch
         WriteOutcome::Conflict { .. }
     ));
     let outcome = write_note(
-        vault,
+        home,
         "stable",
         &bookmark.note_path,
         &revision(changed.as_bytes()),

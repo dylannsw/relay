@@ -21,6 +21,7 @@
         "center": true,
         "maximized": false,
         "decorations": false,
+        "transparent": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --enable-features=SpareRendererForSitePerProcess --force-color-profile=srgb",
         "scrollBarStyle": "fluentOverlay"
       }
