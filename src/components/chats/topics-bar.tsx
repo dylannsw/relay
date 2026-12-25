@@ -3,6 +3,7 @@ import { LayoutGroup, motion } from "motion/react";
 import { IconAt, IconHash, IconLock, IconPin, IconVolumeOff } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { glide } from "@/lib/motion";
+import { wheelSideways } from "@/lib/wheel-sideways";
 import { useTasksState } from "@/tasks/store";
 import { SelectionBar } from "@/components/selection-bar";
 import type { TgTopic } from "@/telegram/types";
@@ -27,14 +28,7 @@ export function TopicsBar({ topics, selected, onSelect }: { topics: TgTopic[] | 
   // A mouse wheel scrolls the bar sideways.
   useEffect(() => {
     const el = bar.current?.querySelector<HTMLElement>(".selection-bar");
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
-      e.preventDefault();
-      el.scrollLeft += e.deltaY;
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    if (el) return wheelSideways(el);
   }, [topics]);
 
   return (

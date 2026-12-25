@@ -1,7 +1,7 @@
 import { IconAlignLeft, IconExternalLink, IconTrash, IconX } from "@tabler/icons-react";
-import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
+import { GradientButton } from "@/components/ui/gradient-button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { deleteEvent, reply, type Rsvp } from "@/calendar/edit";
@@ -77,17 +77,16 @@ export function EventPanel(props: {
               const active = e.myResponse === r.value;
               const Icon = RESPONSE[r.value].icon;
               return (
-                <Button
+                <GradientButton
                   key={r.value}
                   size="sm"
-                  variant={active ? "secondary" : "outline"}
+                  on={active}
                   aria-pressed={active}
                   onClick={() => !active && void reply(e, r.value)}
-                  className={cn(active && "font-semibold")}
                 >
-                  {active && <Icon className={RESPONSE[r.value].className} />}
+                  {active && <Icon />}
                   {r.label}
-                </Button>
+                </GradientButton>
               );
             })}
           </ButtonGroup>

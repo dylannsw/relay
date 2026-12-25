@@ -17,9 +17,11 @@ export interface TelegramState {
   error: string | null;
   /** A chat asked for from outside the Chats page (the command bar); the page opens it and clears this. */
   openRequest: string | null;
+  /** The Telegram folder the Chats page shows; null is all chats. Kept here so it's still chosen when you come back. */
+  folder: number | null;
 }
 
-let state: TelegramState = { status: null, folders: [], chats: [], loaded: false, error: null, openRequest: null };
+let state: TelegramState = { status: null, folders: [], chats: [], loaded: false, error: null, openRequest: null, folder: null };
 const listeners = new Set<() => void>();
 const eventListeners = new Set<(e: TgEvent) => void>();
 let started = false;
@@ -67,7 +69,7 @@ export async function refreshStatus() {
 export function setStatus(status: TgStatus) {
   set({ status });
   if (status.stage === "ready") void refreshChats();
-  else set({ chats: [], folders: [], loaded: false });
+  else set({ chats: [], folders: [], loaded: false, folder: null });
 }
 
 /** Changes a chat right away (marking it read), before the backend confirms. */
@@ -79,6 +81,11 @@ export function patchChat(id: string, patch: Partial<TgChat>) {
 /** Asks the Chats page to open this conversation (it opens it once it's showing, and clears the request). */
 export function requestOpenChat(id: string | null) {
   set({ openRequest: id });
+}
+
+/** Shows one of your Telegram folders on the Chats page (null: all chats). */
+export function setChatFolder(folder: number | null) {
+  set({ folder });
 }
 
 /** Drops a deleted chat from the list. */
@@ -175,9 +182,9 @@ export function chatsIn(chats: TgChat[], folder: number | null): TgChat[] {
   return [...list.filter((c) => c.pinned), ...list.filter((c) => !c.pinned)];
 }
 
-/** Every archived chat, newest first (Telegram's archive is one list, whatever the folder). */
-export function archivedChats(chats: TgChat[]): TgChat[] {
-  return chats.filter((c) => c.archived);
+/** The archived chats, newest first: all of them, or only a folder's. */
+export function archivedChats(chats: TgChat[], folder: number | null): TgChat[] {
+  return chats.filter((c) => c.archived && (folder === null || c.folders.includes(folder)));
 }
 
 /** Archives or restores a chat right away, undoing it if Telegram refuses. */

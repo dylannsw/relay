@@ -48,6 +48,7 @@ import { FilingCabinetArt } from "@/components/iso/filing-cabinet-art";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { SidebarCount } from "@/components/ui/sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AccountChip } from "@/components/account-chip";
@@ -141,7 +142,8 @@ function AccountPicker({ s, accounts }: { s: SendersProps; accounts: Account[] }
 export function PillTabs<T extends string>(props: {
   id: string;
   value: T;
-  items: readonly { id: T; label: string }[];
+  /** `count` (unread, say) follows the label in the sidebar's count badge; 0 shows nothing. */
+  items: readonly { id: T; label: string; count?: number }[];
   onChange: (v: T) => void;
   /** Extra classes for each trigger (e.g. tighter padding). */
   triggerClass?: string;
@@ -155,7 +157,11 @@ export function PillTabs<T extends string>(props: {
               key={f.id}
               value={f.id}
               // The active background is drawn by the sliding pill below instead.
-              className={cn("group-data-vertical/tabs:w-auto group-data-vertical/tabs:justify-center data-active:bg-transparent data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent", props.triggerClass)}
+              className={cn("group-data-vertical/tabs:w-auto group-data-vertical/tabs:justify-center data-active:bg-transparent data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent",
+                // The badge sits as close to the end as to the top and bottom, and the padding it takes
+                // over leaves the tab as wide as with a bare number.
+                !!f.count && "pr-1 pl-2.5",
+                props.triggerClass)}
             >
               {props.value === f.id && (
                 <motion.span
@@ -173,6 +179,7 @@ export function PillTabs<T extends string>(props: {
               >
                 {f.label}
               </span>
+              {!!f.count && <SidebarCount className="relative">{f.count}</SidebarCount>}
             </TabsTrigger>
           ))}
         </TabsList>

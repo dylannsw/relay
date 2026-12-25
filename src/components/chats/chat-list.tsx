@@ -43,7 +43,7 @@ function Row({ chat, selected, onOpen, onArchive, onDelete }: { chat: TgChat; se
       data-selected={selected}
       onClick={onOpen}
       className={cn(
-        "group flex w-full cursor-default items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors duration-150 select-none data-[selected=true]:transition-none",
+        "group flex w-full cursor-default items-center gap-3 rounded-xl px-2.5 py-2 text-left select-none",
         selected && "bg-sidebar-accent text-sidebar-accent-foreground shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--sidebar-foreground)_10%,transparent)]",
       )}
     >
@@ -135,6 +135,14 @@ function Row({ chat, selected, onOpen, onArchive, onDelete }: { chat: TgChat; se
   );
 }
 
+/** How a swapped list comes in: from the side of its tab, as the sidebar does for Hub and Code, or rising a little. */
+const ENTER = {
+  left: "slide-in-from-left-6 duration-300 ease-(--ease-out-soft)",
+  right: "slide-in-from-right-6 duration-300 ease-(--ease-out-soft)",
+  below: "slide-in-from-bottom-1 duration-200",
+};
+export type ListEnter = keyof typeof ENTER;
+
 export function ChatList(props: {
   chats: TgChat[];
   selectedId: string | null;
@@ -145,15 +153,18 @@ export function ChatList(props: {
   onArchive: (c: TgChat) => void;
   /** Asks to delete a chat from its context menu. */
   onDelete: (c: TgChat) => void;
-  /** Changes when the list is swapped (filter tab), replaying the entrance animation. */
-  animateKey?: string;
+  /** Changes when the list is swapped (folder or filter), replaying the entrance animation. */
+  animateKey: string;
+  /** Where the swapped list comes in from. Only changes along with animateKey. */
+  enter: ListEnter;
 }) {
   const heat = useTasksState().settings.heatmapColor || "var(--primary)";
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   return (
-    <div className="flex min-h-0 flex-1 flex-col" style={{ "--heat": heat } as CSSProperties}>
+    // Clipped, so a list sliding in never crosses into the conversation or the sidebar.
+    <div className="flex min-h-0 flex-1 flex-col overflow-clip" style={{ "--heat": heat } as CSSProperties}>
       <ChatHoverCards host={props.loaded ? scroller : null} chats={props.chats} onOpen={props.onOpen} />
-      <div key={props.animateKey} ref={setScroller} className="no-scrollbar min-h-0 flex-1 animate-in overflow-y-auto px-1.5 py-2 duration-200 fade-in-0 slide-in-from-bottom-1">
+      <div key={props.animateKey} ref={setScroller} className={cn("no-scrollbar min-h-0 flex-1 animate-in overflow-y-auto px-1.5 py-2 fade-in-0 motion-reduce:animate-none", ENTER[props.enter])}>
         {!props.loaded ? (
           <div className="flex flex-col gap-1 px-1">
             {Array.from({ length: 8 }, (_, i) => (

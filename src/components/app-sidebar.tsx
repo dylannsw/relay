@@ -5,11 +5,7 @@ import {
   IconAlertCircle,
   IconArrowLeft,
   IconBriefcase,
-  IconBriefcase2,
-  IconFolder,
   IconBrandTelegram,
-  IconMilitaryRank,
-  IconUsers,
   IconBookmark,
   IconPlus,
   IconX,
@@ -99,23 +95,11 @@ export type View =
   | { kind: "drafts"; id: string }
   /** Sender groups of one account's (or every account's) inbox or archive, for bulk tidying. */
   | { kind: "cleanup" }
-  /** Telegram: All chats (folder null) or one of your Telegram folders. */
-  | { kind: "chats"; folder: number | null };
+  | { kind: "chats" };
 
 /** Home, Tasks, Calendar, Chats and Drafts: pages without the mail list. */
 export const isPageView = (v: View) =>
   v.kind === "home" || v.kind === "tasks" || v.kind === "calendar" || v.kind === "bookmarks" || v.kind === "browser" || v.kind === "code" || v.kind === "chats" || v.kind === "drafts";
-
-/** An icon for a Telegram folder, guessed from its name. */
-export function chatFolderIcon(title: string): TablerIcon {
-  const t = title.toLowerCase();
-  if (/intern/.test(t)) return IconBriefcase2;
-  if (/work|job|office/.test(t)) return IconBriefcase;
-  if (/friend|family|personal/.test(t)) return IconUsers;
-  if (/army|military|ns\b|camp|unit/.test(t)) return IconMilitaryRank;
-  if (/school|uni|class|study/.test(t)) return IconSchool;
-  return IconFolder;
-}
 
 const LABEL_ORDER = ["Personal", "Work", "School"];
 const LABEL_ICONS: Record<string, TablerIcon> = {
@@ -160,8 +144,7 @@ export function sortedLabels(accounts: Account[]): string[] {
 
 /**
  * Marks a sidebar button as a Ctrl+Tab stop for `v`. Only top-level items get one: each account
- * counts once, as its inbox (its other folders aren't stops of their own), and Chats counts once,
- * as All chats.
+ * counts once, as its inbox (its other folders aren't stops of their own), and Chats counts once.
  */
 const stop = (v: View) => ({ "data-sidebar-stop": JSON.stringify(v) });
 
@@ -190,7 +173,7 @@ function sidebarViews(accounts: Account[]): View[] {
 /** The view `step` items after (or before, when negative) `current` in the sidebar, wrapping round. */
 export function stepSidebarView(accounts: Account[], current: View, step: number): View {
   const views = sidebarViews(accounts);
-  // A filtered Tasks list, another of an account's folders or a Telegram folder counts as that item.
+  // A filtered Tasks list, or another of an account's folders, counts as that item.
   const at = views.findIndex((v) =>
     v.kind === "account" && (current.kind === "account" || current.kind === "drafts")
       ? v.id === current.id
@@ -376,100 +359,18 @@ function PageItems({ view, onView }: { view: View; onView: (v: View) => void }) 
   );
 }
 
-/**
- * Telegram: All chats, with your own Telegram folders folded away beneath it (in their order), each
- * with how many unread chats it has (muted ones don't count, as in Telegram). Clicking All chats
- * opens it and unfolds the folders; clicking it again, or its chevron, shows or hides them. Going to a folder from elsewhere unfolds them,
- * and moving on folds them again unless you opened or closed them yourself, as with accounts.
- * Before you sign in it's just All chats, which opens the sign-in.
- */
-function ChatItems({ view, onView }: { view: View; onView: (v: View) => void }) {
+/** Telegram, with how many unread chats you have. Your Telegram folders are tabs on the page itself; before you sign in it opens the sign-in. */
+function ChatItem({ view, onView }: { view: View; onView: (v: View) => void }) {
   const tg = useTelegram();
-  const ready = tg.status?.stage === "ready";
-  const folders = ready ? tg.folders : [];
-  const inFolder = view.kind === "chats" && view.folder !== null;
-  const [open, setOpen] = useState(inFolder);
-  const autoOpened = useRef(inFolder);
-  useEffect(() => {
-    if (inFolder) {
-      setOpen((was) => {
-        if (!was) autoOpened.current = true;
-        return true;
-      });
-    } else if (autoOpened.current && view.kind !== "chats" && view.kind !== "code") {
-      autoOpened.current = false;
-      setOpen(false);
-    }
-  }, [inFolder, view.kind]);
-
-  const allUnread = ready ? unreadChats(tg.chats, null) : 0;
-  const allSelected = view.kind === "chats" && view.folder === null;
-  const allButton = (
-    <SidebarMenuButton
-      isActive={allSelected}
-      {...stop({ kind: "chats", folder: null })}
-      // The first click opens All chats and unfolds the folders; clicking it again once it's open shows or hides them.
-      onClick={() => {
-        if (allSelected && folders.length > 0) {
-          autoOpened.current = false; // your choice now: it stays as you left it
-          setOpen((o) => !o);
-        } else {
-          onView({ kind: "chats", folder: null });
-          // Unfolded for you, so it folds again when you move on (as going to a folder does).
-          setOpen((was) => {
-            if (!was) autoOpened.current = true;
-            return true;
-          });
-        }
-      }}
-      className="relative"
-    >
-      <IconBrandTelegram />
-      <span className="min-w-0 flex-1 truncate">Chats</span>
-      {folders.length > 0 ? <RowChevron open={open} /> : allUnread > 0 && <SidebarCount>{allUnread}</SidebarCount>}
-    </SidebarMenuButton>
-  );
-
+  const unread = tg.status?.stage === "ready" ? unreadChats(tg.chats, null) : 0;
   return (
-    <>
-          {folders.length === 0 ? (
-            <SidebarMenuItem>{allButton}</SidebarMenuItem>
-          ) : (
-            <Collapsible
-              asChild
-              open={open}
-              onOpenChange={(next) => {
-                autoOpened.current = false; // your choice now: it stays as you left it
-                setOpen(next);
-              }}
-              className="group/collapsible"
-            >
-              <SidebarMenuItem>
-                {allButton}
-                <CollapsibleContent className={FOLD}>
-                  {/* A light indent: enough to read as children of All Chats, not a full step. */}
-                  <SidebarMenuSub className="pl-3">
-                    {folders.map((f) => {
-                      const Icon = chatFolderIcon(f.title);
-                      const unread = unreadChats(tg.chats, f.id);
-                      return (
-                        <SidebarMenuSubItem key={f.id}>
-                          <SidebarMenuSubButton asChild isActive={view.kind === "chats" && view.folder === f.id}>
-                            <button type="button" className="w-full" onClick={() => onView({ kind: "chats", folder: f.id })}>
-                              <Icon />
-                              <span className="min-w-0 flex-1 truncate">{f.title}</span>
-                              {unread > 0 && <SidebarCount>{unread}</SidebarCount>}
-                            </button>
-                          </SidebarMenuSubButton>
-                        </SidebarMenuSubItem>
-                      );
-                    })}
-                  </SidebarMenuSub>
-                </CollapsibleContent>
-              </SidebarMenuItem>
-            </Collapsible>
-          )}
-    </>
+    <SidebarMenuItem>
+      <SidebarMenuButton isActive={view.kind === "chats"} {...stop({ kind: "chats" })} onClick={() => onView({ kind: "chats" })}>
+        <IconBrandTelegram />
+        <span className="min-w-0 flex-1 truncate">Chats</span>
+        {unread > 0 && <SidebarCount>{unread}</SidebarCount>}
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   );
 }
 
@@ -479,7 +380,7 @@ const MAIL_KINDS = new Set<View["kind"]>(["all", "label", "account", "drafts", "
  * Mail: one item for all of it. Clicking it opens All inboxes and unfolds Clean up, your account
  * groups and the accounts themselves (each folding out to its folders). Clicking it again, or its
  * chevron, folds them. Going to any mail view from elsewhere unfolds it; moving on folds it again
- * unless you opened or closed it yourself, as with All chats.
+ * unless you opened or closed it yourself.
  */
 function MailItem({ accounts, view, onView, onReconnect, draftCounts }: {
   accounts: Account[];
@@ -883,7 +784,7 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
           <SidebarGroupContent>
             <SidebarMenu>
               <PageItems view={view} onView={onView} />
-              <ChatItems view={view} onView={onView} />
+              <ChatItem view={view} onView={onView} />
               <MailItem accounts={accounts} view={view} onView={onView} onReconnect={onReconnect} draftCounts={draftCounts} />
             </SidebarMenu>
           </SidebarGroupContent>

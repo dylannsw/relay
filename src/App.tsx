@@ -1097,7 +1097,7 @@ export default function App() {
               <CodePage onOpenSettings={actions.codeSettings} />
             </ErrorBoundary>
           ) : shown.kind === "chats" ? (
-            <ChatsPage folder={shown.folder} />
+            <ChatsPage />
           ) : shown.kind === "drafts" ? (
             <DraftsList
               account={accountById.get(shown.id)}

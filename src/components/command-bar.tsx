@@ -668,7 +668,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
       .slice(0, 6);
   }, [q, tg.chats, tg.status]);
   const openChat = (c: TgChat) => {
-    p.onNavigate({ kind: "chats", folder: null });
+    p.onNavigate({ kind: "chats" });
     requestOpenChat(c.id);
   };
 
