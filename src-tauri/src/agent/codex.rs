@@ -158,17 +158,25 @@ pub fn context_of(last: &Value, window: Option<u64>) -> Option<ContextUsage> {
 /// A thread's rollout file, for one `thread/list` hasn't given a path for: Codex saves each in
 /// `sessions/<year>/<month>/<day>/` under its home, named after the thread's id.
 pub fn find_rollout(thread_id: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| {
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join(".codex"))
-    })?;
     let suffix = format!("{thread_id}.jsonl");
-    let mut dirs = vec![home.join("sessions")];
+    find_file(home()?.join("sessions"), |name| name.ends_with(&suffix))
+}
+
+/// Whether Codex (its home at `home`) still has a thread's rollout file: archived ones move to
+/// `archived_sessions/`, and older ones are compressed (`.jsonl.zst`), so it goes by the id alone.
+pub fn has_rollout(home: &Path, thread_id: &str) -> bool {
+    ["sessions", "archived_sessions"].iter().any(|dir| find_file(home.join(dir), |name| name.contains(thread_id)).is_some())
+}
+
+/// The first file under `root`, at any depth, whose name `matches`.
+fn find_file(root: PathBuf, matches: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    let mut dirs = vec![root];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.is_dir() {
                 dirs.push(path);
-            } else if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)) {
+            } else if path.file_name().is_some_and(|n| matches(&n.to_string_lossy())) {
                 return Some(path);
             }
         }
@@ -957,6 +965,22 @@ mod tests {
 
     fn actions(a: &mut Adapter, lines: &[Value]) -> Vec<Action> {
         lines.iter().flat_map(|v| a.handle(v)).collect()
+    }
+
+    #[test]
+    fn finds_archived_and_compressed_rollouts() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/25");
+        let archived = home.path().join("archived_sessions");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::create_dir_all(&archived).unwrap();
+        std::fs::write(day.join("rollout-2026-12-25T10-00-00-aaa.jsonl"), "").unwrap();
+        std::fs::write(day.join("rollout-2026-12-25T10-00-00-bbb.jsonl.zst"), "").unwrap();
+        std::fs::write(archived.join("rollout-2026-12-25T10-00-00-ccc.jsonl.zst"), "").unwrap();
+        for id in ["aaa", "bbb", "ccc"] {
+            assert!(has_rollout(home.path(), id), "{id}");
+        }
+        assert!(!has_rollout(home.path(), "ddd"));
     }
 
     #[test]

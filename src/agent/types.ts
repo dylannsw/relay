@@ -143,6 +143,13 @@ export type AgentItem = ItemBase &
     | { kind: "changes"; files: ChangedFile[] }
   );
 
+/** A conversation as it opens. */
+export interface AgentConversation {
+  items: AgentItem[];
+  /** An imported chat its own app no longer has: deleted there, so there's nothing to show or continue. */
+  missing: boolean;
+}
+
 /** A file a turn changed: its full path and lines added and removed (null for a binary file). */
 export type ChangedFile = { path: string; added: number | null; removed: number | null; created?: boolean };
 

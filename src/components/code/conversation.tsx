@@ -51,6 +51,7 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
+import { MissingChat } from "./missing-chat";
 import { GlanceHost } from "@/components/chats/glance";
 import { Tip } from "@/components/tip";
 
@@ -553,6 +554,7 @@ function Composer({
 
 export function Conversation({ session, project, onOpenSettings }: { session: AgentSession; project: AgentProject | undefined; onOpenSettings: () => void }) {
   const items = useAgent((s) => s.items[session.id]);
+  const missing = useAgent((s) => !!s.items[session.id] && !!s.missing[session.id]);
   const [renaming, setRenaming] = useState(false);
   // The session rail on the right (environment, context, changes); kept across sessions and restarts.
   const [rail, setRail] = useState(() => localStorage.getItem("sessionRail") === "open");
@@ -586,7 +588,8 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
     ro.observe(el);
     measure();
     return () => ro.disconnect();
-  }, []);
+    // A missing chat has no composer; it's back if the chat is.
+  }, [missing]);
 
   // The plan panel shows the plan waiting on you; once it's answered (or another request takes
   // its place) there's nothing to show, so it goes. Esc closes it.
@@ -730,7 +733,10 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
         </DropdownMenu>
       </PageHeader>
 
-      {/* Laid out as a chat: as wide as Settings > Code allows, centred past that. */}
+      {missing ? (
+        <MissingChat session={session} />
+      ) : (
+      /* Laid out as a chat: as wide as Settings > Code allows, centred past that. */
       <div className="@container/chat relative min-h-0 flex-1" style={{ "--chat-max": `${CHAT_WIDTHS[chatWidth].px}px` } as CSSProperties}>
       {/* AI Elements' Conversation: follows new output while you're at the bottom, stays put if
           you've scrolled up to read. Keyed by session so each opens at its end. */}
@@ -779,6 +785,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
       <Composer key={`composer-${session.id}`} session={session} boxRef={composerBox} pending={pending} projectPath={project?.path} onOpenPlan={openPlan} onOpenSettings={onOpenSettings} />
 
       </div>
+      )}
     </div>
 
     {/* The plan waiting on you, read in full, in a side panel as in the Claude app: the

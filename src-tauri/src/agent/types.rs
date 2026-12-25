@@ -139,6 +139,16 @@ pub struct Session {
     pub context: Option<ContextUsage>,
 }
 
+/// A conversation as it opens.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub items: Vec<Item>,
+    /// An imported chat its own app no longer has: deleted there, so there's nothing to show or
+    /// continue.
+    pub missing: bool,
+}
+
 /// An entry in a conversation, in order of `seq`. Not stored: read from Claude Code's file, or from
 /// the live output while Claude is running in Relay.
 #[derive(Debug, Clone, Serialize, Deserialize)]

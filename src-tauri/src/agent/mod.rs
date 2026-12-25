@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{msg, Result};
 use claude::{Action, Adapter, DesktopSession, TranscriptInfo};
-use types::{AgentConnection, Answer, Approval, Cli, CliStatus, ContextUsage, Item, ItemBody, Mode, Project, Provider, Session, UpdatedBy, Usage};
+use types::{AgentConnection, Answer, Approval, Cli, CliStatus, ContextUsage, Conversation, Item, ItemBody, Mode, Project, Provider, Session, UpdatedBy, Usage};
 
 pub const SESSION_EVENT: &str = "agent-session";
 pub const ITEM_EVENT: &str = "agent-item";
@@ -1451,6 +1451,27 @@ impl Agent {
         self.saved_items(session_id)
     }
 
+    /// A conversation as it opens: its items, and whether the app it was imported from has deleted it.
+    pub fn conversation(&self, session_id: &str) -> Result<Conversation> {
+        let items = self.items(session_id)?;
+        // Read first: a chat that still gives its messages is there, wherever its app keeps it now.
+        // One that gives none may only have failed to read (Codex didn't start), so its file decides.
+        let missing = self.live_for(session_id).is_none()
+            && !items.iter().any(|i| matches!(i.body, ItemBody::User { .. }))
+            && self.db(|c| store::session(c, session_id)).is_ok_and(|s| s.is_imported() && !self.still_saved(&s));
+        Ok(Conversation { items, missing })
+    }
+
+    /// Whether the app an imported chat came from still has its file. When there's no telling where
+    /// that would be, it counts as there.
+    fn still_saved(&self, s: &Session) -> bool {
+        match s.provider {
+            Provider::Claude => claude::projects_dir().is_none() || self.find_transcript(&s.id).is_some(),
+            Provider::Codex => codex::home().is_none_or(|home| codex::has_rollout(&home, &s.id)),
+            Provider::Gemini => gemini::has_conversation(&s.id),
+        }
+    }
+
     /// Claude Code's saved file, with what Relay knows on top. Empty before the first message.
     fn saved_items(&self, session_id: &str) -> Result<Vec<Item>> {
         if let Some(thread) = self.gemini_thread_for(session_id) {
@@ -2331,9 +2352,9 @@ pub async fn agent_codex_models(agent: Ag<'_>) -> Result<Vec<codex::Model>> {
 }
 
 #[tauri::command]
-pub async fn agent_items(agent: Ag<'_>, session_id: String) -> Result<Vec<Item>> {
+pub async fn agent_items(agent: Ag<'_>, session_id: String) -> Result<Conversation> {
     let agent = agent.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || agent.items(&session_id))
+    tauri::async_runtime::spawn_blocking(move || agent.conversation(&session_id))
         .await
         .map_err(|e| msg(e.to_string()))?
 }
@@ -2656,6 +2677,21 @@ mod tests {
         assert!(!agent.all_sessions().unwrap().iter().any(|s| s.id == id));
         // Its last session deleted, the project is still listed.
         assert!(agent.discover_projects().unwrap().iter().any(|p| p.id == project.id));
+
+        // Its file deleted by the other app, it's missing rather than an empty chat, and the UI is
+        // told. A card Relay kept for it doesn't make it look alive. Back again, it opens as before.
+        assert!(!agent.conversation(id).unwrap().missing);
+        agent.check_files();
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        events.lock().unwrap().clear();
+        agent.check_files();
+        assert!(events.lock().unwrap().iter().any(|(e, v)| e == TRANSCRIPT_EVENT && v["sessionId"] == id));
+        let changes = Item { id: "ch1".into(), session_id: id.into(), seq: 0, created_at: 1, body: ItemBody::Changes { files: vec![] } };
+        agent.db(|c| store::save_changes(c, &changes)).unwrap();
+        assert!(agent.conversation(id).unwrap().missing);
+        std::fs::write(&path, saved).unwrap();
+        assert!(!agent.conversation(id).unwrap().missing);
 
         // An imported chat is the other app's: it can't be archived, and deleting it only takes it
         // out of Relay. Told to again once it's gone, Relay leaves the other app's file alone.

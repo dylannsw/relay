@@ -17,6 +17,8 @@ export interface AgentState {
   error: string | null;
   /** Conversations loaded so far, by session id, in order. */
   items: Record<string, AgentItem[]>;
+  /** Imported chats their own app has deleted, as of when each was last loaded. */
+  missing: Record<string, boolean>;
   /** The conversation open on the Code page, picked in the sidebar's Code mode. */
   selectedId: string | null;
   /** Each session's guess at your next message, shown in its empty box until a new turn starts. */
@@ -27,7 +29,7 @@ export interface AgentState {
   done: Record<string, true>;
 }
 
-let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, selectedId: null, suggestions: {}, composing: false, done: {} };
+let state: AgentState = { cli: null, projects: [], sessions: [], loaded: false, error: null, items: {}, missing: {}, selectedId: null, suggestions: {}, composing: false, done: {} };
 const listeners = new Set<() => void>();
 let started = false;
 
@@ -164,8 +166,8 @@ export async function loadItems(sessionId: string, fresh = false) {
   if ((state.items[sessionId] && !fresh) || loading.has(sessionId)) return;
   loading.set(sessionId, []);
   try {
-    const list = await api.agent.items(sessionId);
-    set({ items: { ...state.items, [sessionId]: list } });
+    const { items, missing } = await api.agent.items(sessionId);
+    set({ items: { ...state.items, [sessionId]: items }, missing: { ...state.missing, [sessionId]: missing } });
   } finally {
     // Changes that arrived during the fetch, on top of what it returned. A streaming item already
     // has its text so far; a delta from just before the fetch may show twice until that text ends.

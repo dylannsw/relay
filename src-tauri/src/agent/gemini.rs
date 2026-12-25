@@ -83,6 +83,12 @@ pub fn conversations_dir() -> Option<PathBuf> {
     home().map(|h| h.join("conversations"))
 }
 
+/// Whether Antigravity still has a conversation's file.
+pub fn has_conversation(id: &str) -> bool {
+    // With no home to look in there's no telling, so it isn't called gone.
+    conversations_dir().is_none_or(|dir| dir.join(format!("{id}.db")).is_file())
+}
+
 /// What changes when a conversation is added or used anywhere: checked before listing again.
 pub fn index_stamp() -> Option<Vec<(u64, SystemTime)>> {
     let dir = conversations_dir()?;

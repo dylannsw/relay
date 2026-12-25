@@ -26,6 +26,9 @@ const sessions: AgentSession[] = [
   session("s2", "p1", "Fix calendar sync skipping recurring events", 12 * min, { live: true, waiting: 1 }),
   session("s3", "p2", "Pick an accent colour for the sidebar", 50 * min, { live: true, waiting: 1, mode: "acceptEdits" }),
   session("s4", "p1", "Plan worktree support", 3 * 60 * min, { live: true, waiting: 1, plan: true }),
+  // Imported, then deleted in the app it came from.
+  session("s11", "p1", "Tidy up the release notes", 6 * 60 * min, { fromClaude: true }),
+  session("s12", "p2", "Explore tab groups", 7 * 60 * min, { provider: "codex", model: "gpt-6.2-sol", effort: "medium", origin: "Codex app" }),
   session("s9", "p1", "Speed up the Telegram sticker grid", 5 * 60 * min, { provider: "codex", model: "gpt-6.2-sol", effort: "medium" }),
 ];
 /** Chats in the Claude app and Codex, offered by Import Chat. */
@@ -604,7 +607,7 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       return delay([m("gpt-6.2-sol", "GPT-6.2 Sol", steps, true), m("gpt-6.2-astra", "GPT-6.2 Astra"), m("gpt-6-luna", "GPT-6 Luna", steps.slice(0, 5))]) as Promise<T>;
     }
     case "agent_items":
-      return delay((items[sid] ?? []).map((x) => ({ ...x }))) as Promise<T>;
+      return delay({ items: (items[sid] ?? []).map((x) => ({ ...x })), missing: sid === "s11" || sid === "s12" }) as Promise<T>;
     case "agent_send": {
       const text = String(args.text);
       const images = (args.images as string[] | null) ?? null;
