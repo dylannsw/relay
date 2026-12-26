@@ -635,7 +635,7 @@ export default function App() {
     } catch (e) {
       const text = errorText(e);
       if (!/cancelled/i.test(text)) {
-        toast.error(text, /in Settings/i.test(text) ? { action: { label: "Open Settings", onClick: () => openSettings("mail") } } : undefined);
+        toast.error(text, /in Settings/i.test(text) ? { action: { label: "Open Settings", onClick: () => openSettings("google") } } : undefined);
       }
     } finally {
       setSigningIn(false);
@@ -649,7 +649,7 @@ export default function App() {
       const failed = reports.filter((r) => r.error);
       if (failed.length) {
         toast.error(`${failed.length} account(s) couldn't sync`, {
-          description: "Hover the red icon next to the account in the sidebar for details.",
+          description: "Look for the red icon next to the account in the sidebar.",
         });
       }
       // In Relay the backend's mail-updated event reloads what changed; the browser preview has none.
@@ -934,9 +934,9 @@ export default function App() {
     : viewTitle;
   const openSettings = (section?: SettingsSection) => {
     closeReader();
-    // Each page has settings of its own; the inboxes, drafts and Clean Up share Mail's.
+    // Each page has settings of its own; the inboxes, drafts and Clean Up share Google's.
     const kind = view.kind;
-    const currentSection = kind === "all" || kind === "label" || kind === "account" || kind === "drafts" || kind === "cleanup" ? "mail" : kind;
+    const currentSection = kind === "all" || kind === "label" || kind === "account" || kind === "drafts" || kind === "cleanup" ? "google" : kind;
     setSettingsSection(section ?? currentSection);
     setSettingsOpen(true);
   };

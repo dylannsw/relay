@@ -99,18 +99,6 @@ export const TOAST_POSITIONS = [
 
 export type ToastPosition = (typeof TOAST_POSITIONS)[number]["id"];
 
-/** The icons Relay can wear in its title bar and on the taskbar (images live in `app-icon.ts`). */
-export const APP_ICONS = [
-  { id: "terminal", label: "Terminal" },
-  { id: "command", label: "Command" },
-  { id: "relay", label: "Relay" },
-] as const;
-
-export type AppIconId = (typeof APP_ICONS)[number]["id"];
-
-/** The icon built into the .exe and installer (`app-icon.svg`); the others are applied at run time. */
-export const DEFAULT_APP_ICON: AppIconId = "terminal";
-
 /** The looks of the gradient button (ui/gradient-button.tsx), named by their text colour; styles.css draws them. */
 export const GRADIENT_LOOKS = [
   { id: "white", label: "White text" },
@@ -126,8 +114,6 @@ export interface AppearancePrefs {
   font: string;
   /** Where notifications (toasts) appear. */
   toastPosition: ToastPosition;
-  /** The icon shown in the title bar and on the taskbar. */
-  appIcon: AppIconId;
   /** How gradient buttons (Compose, Add Bookmark) look. */
   gradientLook: GradientLook;
   /** Play sound effects (the shockwave's). */
@@ -148,7 +134,7 @@ export const FROST_TINT = { min: 50, max: 95, step: 5 };
 export const FROST_BLURS = ["Standard", "Soft", "Softer", "Very soft", "Softest"];
 
 const KEY = "relay.appearance";
-const DEFAULTS: AppearancePrefs = { accent: "blue", customAccent: "", font: "default", toastPosition: "bottom-right", appIcon: DEFAULT_APP_ICON, gradientLook: "white", sounds: true, frosted: true, frostTint: 80, frostColor: "", frostBlur: 0 };
+const DEFAULTS: AppearancePrefs = { accent: "blue", customAccent: "", font: "default", toastPosition: "bottom-right", gradientLook: "white", sounds: true, frosted: true, frostTint: 80, frostColor: "", frostBlur: 0 };
 
 let prefs: AppearancePrefs = DEFAULTS;
 const listeners = new Set<() => void>();
@@ -165,7 +151,6 @@ function read(): AppearancePrefs {
       customAccent: custom,
       font: FONTS.some((x) => x.id === saved.font) ? saved.font : DEFAULTS.font,
       toastPosition: TOAST_POSITIONS.some((x) => x.id === saved.toastPosition) ? saved.toastPosition : DEFAULTS.toastPosition,
-      appIcon: APP_ICONS.some((x) => x.id === saved.appIcon) ? saved.appIcon : DEFAULTS.appIcon,
       gradientLook: GRADIENT_LOOKS.some((x) => x.id === saved.gradientLook) ? saved.gradientLook : DEFAULTS.gradientLook,
       sounds: typeof saved.sounds === "boolean" ? saved.sounds : DEFAULTS.sounds,
       frosted: typeof saved.frosted === "boolean" ? saved.frosted : DEFAULTS.frosted,

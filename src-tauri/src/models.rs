@@ -51,6 +51,9 @@ pub struct Account {
     pub unread_count: i64,
     pub last_sync: Option<i64>,
     pub last_error: Option<String>,
+    /// Whether `last_error` is Google's sign-in having expired or been revoked, which only signing in
+    /// again fixes. Other errors (no connection, a Google outage) can clear on the next sync.
+    pub signed_out: bool,
     /// Whether the sign-in includes the Calendar scopes. Accounts added
     /// before Calendar existed need to sign in once more.
     pub calendar_access: bool,

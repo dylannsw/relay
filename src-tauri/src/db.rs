@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::models::{
     Account, Address, Attachment, FetchedBody, Folder, ListQuery, MessageDetail, MessageSummary,
     SavedDraft,
@@ -242,6 +242,7 @@ const ACCOUNT_COLS: &str = "a.id, a.email, a.display_name, a.label, a.color, a.l
      a.scopes, a.calendar_sync, a.calendar_error";
 
 fn row_to_account(r: &Row) -> rusqlite::Result<Account> {
+    let last_error: Option<String> = r.get(6)?;
     Ok(Account {
         id: r.get(0)?,
         email: r.get(1)?,
@@ -249,7 +250,8 @@ fn row_to_account(r: &Row) -> rusqlite::Result<Account> {
         label: r.get(3)?,
         color: r.get(4)?,
         last_sync: r.get(5)?,
-        last_error: r.get(6)?,
+        signed_out: last_error.as_deref() == Some(Error::ReauthRequired.to_string().as_str()),
+        last_error,
         unread_count: r.get(7)?,
         calendar_access: r
             .get::<_, Option<String>>(8)?
@@ -332,6 +334,13 @@ pub fn set_refresh_token(c: &Connection, id: &str, token: &[u8]) -> Result<()> {
         "UPDATE accounts SET refresh_token = ?2 WHERE id = ?1",
         params![id, token],
     )?;
+    Ok(())
+}
+
+/// After signing in again: what mail and the calendars couldn't do with the old sign-in no longer applies.
+pub fn clear_errors(c: &Connection, id: &str) -> Result<()> {
+    set_sync_result(c, id, None)?;
+    c.execute("UPDATE accounts SET calendar_error = NULL WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -759,10 +768,34 @@ mod tests {
             unread_count: 0,
             last_sync: None,
             last_error: None,
+            signed_out: false,
             calendar_access: false,
             calendar_sync: None,
             calendar_error: None,
         }
+    }
+
+    #[test]
+    fn only_an_expired_sign_in_counts_as_signed_out() {
+        let c = test_db();
+        insert_account(&c, &account("a1", "me@gmail.com"), b"x").unwrap();
+        let signed_out = |error: Option<&str>| {
+            set_sync_result(&c, "a1", error).unwrap();
+            get_account(&c, "a1").unwrap().signed_out
+        };
+        assert!(signed_out(Some(&Error::ReauthRequired.to_string())));
+        assert!(!signed_out(Some("Network error: timed out")));
+        assert!(!signed_out(None));
+    }
+
+    #[test]
+    fn signing_in_again_clears_both_errors() {
+        let c = test_db();
+        insert_account(&c, &account("a1", "me@gmail.com"), b"x").unwrap();
+        c.execute("UPDATE accounts SET last_error = 'expired', calendar_error = 'expired' WHERE id = 'a1'", []).unwrap();
+        clear_errors(&c, "a1").unwrap();
+        let a = get_account(&c, "a1").unwrap();
+        assert!(a.last_error.is_none() && a.calendar_error.is_none());
     }
 
     #[test]

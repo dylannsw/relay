@@ -8,9 +8,9 @@ import {
   IconArrowBackUp,
   IconCheck,
   IconBookmark,
+  IconBrandGoogle,
   IconWorld,
   IconChecklist,
-  IconMail,
   IconMessages,
   IconPhoto,
   IconKeyboard,
@@ -81,11 +81,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { MailWindow } from "@/components/mail-window";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { quick } from "@/lib/motion";
+import { quick, smooth } from "@/lib/motion";
 import {
   ACCENTS,
-  APP_ICONS,
-  type AppIconId,
   CUSTOM_ACCENT,
   customAccent,
   FONTS,
@@ -109,7 +107,7 @@ import { playShockwave } from "@/lib/sfx";
 import { checkForUpdates, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
 import { ProviderConnections } from "@/components/code/provider-connections";
 import { UpdateLine } from "@/components/update-line";
-import { appIconSrc, useAppIcon } from "@/app-icon";
+import appIcon from "../../app-icon.svg";
 import { api, errorText, isTauri } from "@/api";
 import type { HistoryConfig } from "@/types";
 import { clearSiteColors, TINTS, useTintMode, setTintMode, type TintMode } from "@/browser/site-color";
@@ -177,7 +175,7 @@ interface Props {
   /** Leaves Settings for the Chats page, where signing in to Telegram is. */
   onOpenChats: () => void;
   signingIn: boolean;
-  /** Section to open on; otherwise the first (or Mail before any account is added). */
+  /** Section to open on; otherwise the first (or Google before any account is added). */
   initialSection?: SettingsSection;
 }
 
@@ -195,7 +193,7 @@ const SECTIONS = [
   { id: "browser-history", group: "Browser", label: "History", icon: IconHistory },
   { id: "code", group: "Code", label: "General", icon: IconTerminal2 },
   { id: "code-providers", group: "Code", label: "Providers", icon: IconRobot },
-  { id: "mail", group: "Accounts", label: "Mail", icon: IconMail },
+  { id: "google", group: "Accounts", label: "Google", icon: IconBrandGoogle },
   { id: "calendar", group: "Accounts", label: "Calendar", icon: CalendarIcon },
   { id: "chats", group: "Accounts", label: "Chats", icon: IconMessages },
   { id: "home", group: "Features", label: "Home", icon: IconSmartHome },
@@ -211,7 +209,7 @@ type Section = SettingsSection;
 const showInList = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest" });
 
 export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn, onOpenChats, signingIn, initialSection }: Props) {
-  const [section, setSection] = useState<Section>(initialSection ?? (accounts.length ? SECTIONS[0].id : "mail"));
+  const [section, setSection] = useState<Section>(initialSection ?? (accounts.length ? SECTIONS[0].id : "google"));
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -319,11 +317,10 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
             </TabsContent>
             <TabsContent value="calendar">
               <SectionTitle action={<SyncCalendars />}>{SECTIONS.find((x) => x.id === "calendar")!.label}</SectionTitle>
-              <CalendarTab accounts={accounts} onAccountsChanged={onAccountsChanged} />
+              <CalendarTab accounts={accounts} onAccountsChanged={onAccountsChanged} onSignIn={onSignIn} />
             </TabsContent>
-            <TabsContent value="mail">
-              <SectionTitle>{SECTIONS.find((x) => x.id === "mail")!.label}</SectionTitle>
-              <MailTab accounts={accounts} onChanged={onAccountsChanged} onSignIn={onSignIn} signingIn={signingIn} />
+            <TabsContent value="google">
+              <GoogleTab accounts={accounts} onChanged={onAccountsChanged} onSignIn={onSignIn} signingIn={signingIn} />
             </TabsContent>
             <TabsContent value="chats">
               <SectionTitle>{SECTIONS.find((x) => x.id === "chats")!.label}</SectionTitle>
@@ -698,7 +695,11 @@ function SyncCalendars() {
 }
 
 /** Calendars: which show, their colors, and where new events go. */
-function CalendarTab({ accounts, onAccountsChanged }: { accounts: Account[]; onAccountsChanged: () => void }) {
+function CalendarTab({ accounts, onAccountsChanged, onSignIn }: {
+  accounts: Account[];
+  onAccountsChanged: () => void;
+  onSignIn: () => void;
+}) {
   const cal = useCalendars();
   const pendingDeletes = usePendingDeletes();
   // A finished sync changes each account's "synced" time and errors.
@@ -760,7 +761,7 @@ function CalendarTab({ accounts, onAccountsChanged }: { accounts: Account[]; onA
             Add an account to see its calendars here, or subscribe to a calendar by its address below.
           </p>
         ) : (
-          <GoogleCalendars accounts={accounts} calendars={cal.calendars} onAccountsChanged={onAccountsChanged} />
+          <GoogleCalendars accounts={accounts} calendars={cal.calendars} onAccountsChanged={onAccountsChanged} onSignIn={onSignIn} />
         )}
       </Subsection>
       <FeedCalendars feeds={feeds} />
@@ -962,35 +963,44 @@ const ACCESS_TEXT: Record<string, string> = {
 };
 
 /** Every account's calendars in one list, each row naming its account; then accounts that still need to allow access. */
-function GoogleCalendars({ accounts, calendars, onAccountsChanged }: {
+function GoogleCalendars({ accounts, calendars, onAccountsChanged, onSignIn }: {
   accounts: Account[];
   calendars: CalendarInfo[];
   onAccountsChanged: () => void;
+  onSignIn: () => void;
 }) {
   const allowed = accounts.filter((a) => a.calendarAccess);
   return (
     <div className="flex flex-col gap-3">
-      {allowed.filter((a) => a.calendarError).map((a) => (
+      {allowed.filter((a) => a.calendarError && !a.signedOut).map((a) => (
         <p key={a.id} className="flex items-start gap-2 text-sm text-destructive">
           <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 break-words">{a.email}: {a.calendarError}</span>
         </p>
       ))}
       {allowed.length > 0 && (
-        <div className="flex flex-col divide-y rounded-lg border">
-          {allowed.map((a) => {
-            const own = calendars.filter((c) => c.accountId === a.id);
-            return own.length > 0 ? (
-              own.map((c) => <CalendarRow key={c.id} calendar={c} account={a} />)
-            ) : (
-              <div key={a.id} className="px-3 py-2.5">
-                <div className="truncate text-sm">{a.email}</div>
-                <div className="text-xs text-muted-foreground">
-                  {a.calendarError ? "No calendars yet." : "Calendars appear here after the first sync."}
+        <div className="overflow-hidden rounded-lg border">
+          <SignedOutBanner accounts={allowed.filter((a) => a.signedOut)} />
+          <div className="flex flex-col divide-y">
+            {allowed.map((a) => {
+              const own = calendars.filter((c) => c.accountId === a.id);
+              const signIn = a.signedOut && <SignInAgain onClick={onSignIn} />;
+              return own.length > 0 ? (
+                // One button for the account, on its first calendar.
+                own.map((c, i) => <CalendarRow key={c.id} calendar={c} account={a} signIn={i === 0 && signIn} />)
+              ) : (
+                <div key={a.id} className="flex items-center gap-3 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm">{a.email}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {a.calendarError || a.signedOut ? "No calendars yet." : "Calendars appear here after the first sync."}
+                    </div>
+                  </div>
+                  {signIn}
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
       {accounts.filter((a) => !a.calendarAccess).map((a) => (
@@ -1048,7 +1058,13 @@ function CalendarAccess({ account: a, onAccountsChanged }: { account: Account; o
 }
 
 /** A calendar: shown or not, its color, and under its name the account it's from (for Google's) and when it last synced. */
-function CalendarRow({ calendar: c, account, actions }: { calendar: CalendarInfo; account?: Account; actions?: React.ReactNode }) {
+function CalendarRow({ calendar: c, account, signIn, actions }: {
+  calendar: CalendarInfo;
+  account?: Account;
+  /** Its account's sign-in button. Before the rest, so the color resets line up down the list. */
+  signIn?: React.ReactNode;
+  actions?: React.ReactNode;
+}) {
   const saved = c.customColor ?? c.googleColor;
   const [color, setColor] = useState(saved);
   useEffect(() => setColor(saved), [saved]);
@@ -1067,7 +1083,7 @@ function CalendarRow({ calendar: c, account, actions }: { calendar: CalendarInfo
 
   const access = c.accessRole === "owner" ? null : (ACCESS_TEXT[c.accessRole] ?? c.accessRole);
   const lastSync = account ? account.calendarSync : c.lastSync;
-  const synced = lastSync ? `Synced ${relativeTime(lastSync)}` : "Not synced yet";
+  const synced = lastSync ? `${account?.signedOut ? "Last synced" : "Synced"} ${relativeTime(lastSync)}` : "Not synced yet";
 
   return (
     <div className="flex items-center gap-3 px-3 py-2.5">
@@ -1081,14 +1097,16 @@ function CalendarRow({ calendar: c, account, actions }: { calendar: CalendarInfo
         <div className="truncate text-sm">{calendarName(c)}</div>
         <div className="truncate text-xs text-muted-foreground">
           {account && `${account.email} · `}
-          {account?.calendarError ? <span className="text-destructive">Couldn't sync</span> : synced}
+          {/* Signed out, the strip above the list says why it stopped. */}
+          {account?.calendarError && !account.signedOut ? <span className="text-destructive">Couldn't sync</span> : synced}
           {access && ` · ${access}`}
           {c.lastError && <span className="text-destructive"> · {c.lastError}</span>}
         </div>
       </div>
       {/* Everything you can do to the calendar, together at the row's end. */}
-      {(c.customColor || actions) && (
+      {(signIn || c.customColor || actions) && (
         <div className="flex shrink-0 items-center gap-1.5">
+          {signIn}
           {c.customColor && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1107,8 +1125,8 @@ function CalendarRow({ calendar: c, account, actions }: { calendar: CalendarInfo
   );
 }
 
-/** Mail: the Google accounts and the one-time sign-in setup. Saves when you leave a field. */
-function MailTab({ accounts, onChanged, onSignIn, signingIn }: {
+/** Google: the accounts mail and calendars come from, and the one-time sign-in setup. Saves when you leave a field. */
+function GoogleTab({ accounts, onChanged, onSignIn, signingIn }: {
   accounts: Account[];
   onChanged: () => void;
   onSignIn: () => void;
@@ -1151,47 +1169,59 @@ function MailTab({ accounts, onChanged, onSignIn, signingIn }: {
     return save;
   }, [save]);
 
-  if (!cfg) {
-    return (
-      <div className="flex justify-center py-10">
-        <Spinner />
-      </div>
-    );
-  }
-  const canSignIn = !!cfg.googleClientId.trim() && !!cfg.googleClientSecret.trim();
+  const canSignIn = !!cfg?.googleClientId.trim() && !!cfg.googleClientSecret.trim();
   // Google's sign-in reads the saved ID and secret, so a save under way finishes first.
   const signIn = () => {
     save();
     void saving.current.then(onSignIn);
   };
+  const title = (
+    <SectionTitle
+      action={
+        <Tip label="Add account" align="end">
+          <Button variant="outline" size="icon-sm" aria-label="Add account" disabled={signingIn || !canSignIn} onClick={signIn}>
+            <IconPlus />
+          </Button>
+        </Tip>
+      }
+    >
+      Google accounts
+    </SectionTitle>
+  );
+
+  if (!cfg) {
+    return (
+      <>
+        {title}
+        <div className="flex justify-center py-10">
+          <Spinner />
+        </div>
+      </>
+    );
+  }
 
   return (
-    <div className="flex flex-col divide-y">
-      <Subsection
-        card={accounts.length > 0}
-        title="Accounts"
-        description={
-          !canSignIn ? "Fill in the sign-in setup below to add an account."
+    <>
+      {title}
+      <div className="flex flex-col gap-3">
+        <p className="text-xs leading-snug text-muted-foreground">
+          {!canSignIn ? "Fill in the sign-in setup below to add an account."
             : accounts.length ? "Mail and calendars from these accounts appear in Relay."
-            : "Add an account to start seeing your mail."
-        }
-        action={
-          <Button size="sm" className="shrink-0" disabled={signingIn || !canSignIn} onClick={signIn}>
-            <IconPlus />
-            {signingIn ? "Waiting for sign-in…" : "Add Google account"}
-          </Button>
-        }
-      >
+            : "Add an account to see its mail and calendars in Relay."}
+        </p>
         {accounts.length > 0 && (
-          <div className="flex flex-col divide-y rounded-lg border">
-            {accounts.map((a) => (
-              <AccountRow key={a.id} account={a} onChanged={onChanged} onReconnect={signIn} />
-            ))}
+          <div className="overflow-hidden rounded-lg border">
+            <SignedOutBanner accounts={accounts.filter((a) => a.signedOut)} />
+            <div className="flex flex-col divide-y">
+              {accounts.map((a) => (
+                <AccountRow key={a.id} account={a} onChanged={onChanged} onReconnect={signIn} />
+              ))}
+            </div>
           </div>
         )}
-      </Subsection>
+      </div>
       <GoogleSetup id={cfg.googleClientId} secret={cfg.googleClientSecret} startOpen={!canSignIn} onEdit={edit} onSave={save} />
-    </div>
+    </>
   );
 }
 
@@ -1203,35 +1233,23 @@ function GoogleSetup({ id, secret, startOpen, onEdit, onSave }: {
   onEdit: (patch: Partial<Config>) => void;
   onSave: () => void;
 }) {
-  const [open, setOpen] = useState(startOpen);
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="py-5">
-      <div className="flex items-center justify-between gap-8">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h3 className="text-sm font-semibold">Sign-in setup</h3>
-          <p className="text-xs leading-snug text-muted-foreground">
-            Relay signs in with your own app registration, so your mail and calendars only travel between this PC and
-            Google. You set this up once; the steps are in <code>docs/SETUP.md</code>.
-          </p>
-        </div>
-        <CollapsibleTrigger asChild>
-          <Button variant="outline" size="sm" className="shrink-0">{open ? "Hide" : "Edit"}</Button>
-        </CollapsibleTrigger>
-      </div>
-      <CollapsibleContent className={FOLD}>
-        {/* Room at the sides and bottom for the fields' focus rings, which the fold would clip. */}
-        <FieldGroup className="-mx-1 w-auto px-1 pt-5 pb-1">
-          <Field>
-            <FieldLabel htmlFor="g-id">OAuth client ID (Desktop app)</FieldLabel>
-            <Input id="g-id" value={id} onChange={(e) => onEdit({ googleClientId: e.target.value })} onBlur={onSave} placeholder="1234-abc.apps.googleusercontent.com" />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="g-secret">OAuth client secret</FieldLabel>
-            <Input id="g-secret" type="password" value={secret} onChange={(e) => onEdit({ googleClientSecret: e.target.value })} onBlur={onSave} placeholder="GOCSPX-…" />
-          </Field>
-        </FieldGroup>
-      </CollapsibleContent>
-    </Collapsible>
+    <FoldCard
+      title="Sign-in setup"
+      description={<>The Google app Relay signs in with. Steps are in <code>docs/SETUP.md</code>.</>}
+      startOpen={startOpen}
+    >
+      <FieldGroup className="border-t p-4">
+        <Field>
+          <FieldLabel htmlFor="g-id">OAuth client ID (Desktop app)</FieldLabel>
+          <Input id="g-id" value={id} onChange={(e) => onEdit({ googleClientId: e.target.value })} onBlur={onSave} placeholder="1234-abc.apps.googleusercontent.com" />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="g-secret">OAuth client secret</FieldLabel>
+          <Input id="g-secret" type="password" value={secret} onChange={(e) => onEdit({ googleClientSecret: e.target.value })} onBlur={onSave} placeholder="GOCSPX-…" />
+        </Field>
+      </FieldGroup>
+    </FoldCard>
   );
 }
 
@@ -1500,6 +1518,37 @@ const CALENDAR_COLORS = [
   "#039be5", "#3f51b5", "#7986cb", "#8e24aa", "#616161", "#a79b8e",
 ];
 
+/** The top strip of a list of accounts or their calendars while any account needs signing in again. The rows have the button for it. */
+function SignedOutBanner({ accounts }: { accounts: Account[] }) {
+  return (
+    <AnimatePresence initial={false}>
+      {accounts.length > 0 && (
+        <motion.div
+          role="status"
+          className="overflow-hidden"
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: "auto", opacity: 1 }}
+          exit={{ height: 0, opacity: 0 }}
+          transition={smooth}
+        >
+          <div className="truncate border-b bg-destructive/10 px-3 py-2.5 text-sm font-medium text-destructive">
+            Sign in again to keep syncing {accounts.length === 1 ? accounts[0]!.email : `${accounts.length} accounts`}
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function SignInAgain({ onClick }: { onClick: () => void }) {
+  return (
+    <Button variant="outline" size="sm" className="shrink-0" onClick={onClick}>
+      <IconLogin2 />
+      Sign in again
+    </Button>
+  );
+}
+
 function AccountRow({ account: a, onChanged, onReconnect }: {
   account: Account;
   onChanged: () => void;
@@ -1537,10 +1586,23 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
 
   return (
     <div className="flex items-center gap-3 px-3 py-2.5">
-      <ColorPicker label="Account color" value={color} onChange={pickColor} presets={accountColors()} />
+      {/* Signed out, the mark takes the colour's place, as in the sidebar. */}
+      <IconSwap>
+        {a.signedOut ? (
+          <span key="signed-out" className="flex size-7 items-center justify-center">
+            <IconAlertCircle className="size-4.5 text-destructive" aria-label="Signed out" />
+          </span>
+        ) : (
+          <ColorPicker key="color" label="Account color" value={color} onChange={pickColor} presets={accountColors()} />
+        )}
+      </IconSwap>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm">{a.email}</div>
-        {a.lastError ? (
+        {a.signedOut ? (
+          <div className="truncate text-xs text-muted-foreground">
+            {a.lastSync ? `Last synced ${relativeTime(a.lastSync)}` : "Not synced yet"}
+          </div>
+        ) : a.lastError ? (
           <div className="text-xs wrap-anywhere text-destructive">{a.lastError}</div>
         ) : (
           <div className="truncate text-xs text-muted-foreground">
@@ -1548,24 +1610,22 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
           </div>
         )}
       </div>
-      <Select value={a.label} onValueChange={(label) => update(label, color)}>
-        <SelectTrigger size="sm">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {labels.map((l) => (
-            <SelectItem key={l} value={l}>
-              {l}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {/* Only when it can't sync: Google's sign-in lasts until it expires or is revoked. */}
-      {a.lastError && (
-        <Button variant="outline" size="sm" className="shrink-0" onClick={onReconnect}>
-          <IconLogin2 />
-          Sign in again
-        </Button>
+      {/* Signing in is the only thing to do with a signed-out account; its label can wait. */}
+      {a.signedOut ? (
+        <SignInAgain onClick={onReconnect} />
+      ) : (
+        <Select value={a.label} onValueChange={(label) => update(label, color)}>
+          <SelectTrigger size="sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {labels.map((l) => (
+              <SelectItem key={l} value={l}>
+                {l}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       )}
       <AlertDialog>
         <Tip label="Remove account" align="end">
@@ -1597,7 +1657,6 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
 
 function UpdatesTab() {
   const u = useUpdater();
-  const appIcon = useAppIcon();
   const s = u.status;
   const busy = s.kind === "checking" || s.kind === "downloading" || s.kind === "installing";
   const checked = u.checkedAt ? `Checked ${relativeTime(u.checkedAt)}` : null;
@@ -1686,16 +1745,18 @@ function UpdatesTab() {
 }
 
 /** A labelled setting: title and description on the left, the control on the right (or below). */
-function SettingRow({ title, description, children, stacked }: {
+function SettingRow({ title, description, children, stacked, divider = true }: {
   title: string;
   description: string;
   children: React.ReactNode;
   stacked?: boolean;
+  /** Off above a card, whose own edge does the divider's job; the gap is then the one between two cards. */
+  divider?: boolean;
 }) {
   return (
     // The control takes only the room it needs (up to 16rem) and the text gets the rest, 32px short of it.
     // Text boxes use FIELD_WIDTH; dropdowns fit their selected option.
-    <div className={cn("py-5 first:pt-0", stacked ? "flex flex-col gap-4" : "grid grid-cols-[minmax(0,1fr)_fit-content(16rem)] items-center gap-8")}>
+    <div className={cn("py-5 first:pt-0", !divider && "border-b-0 pb-1", stacked ? "flex flex-col gap-4" : "grid grid-cols-[minmax(0,1fr)_fit-content(16rem)] items-center gap-8")}>
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="text-sm font-semibold">{title}</div>
         <div className="text-xs leading-snug text-muted-foreground">{description}</div>
@@ -1798,39 +1859,42 @@ function ThemeCard({ id, label, selected, onSelect }: {
   );
 }
 
-/** The corner shape of each app icon: a circular radius as a fraction of its size, or the
- *  exponent of the squircle (|x|^n + |y|^n = 1) its artwork is drawn on. */
-const APP_ICON_SHAPE = { relay: { radius: 0.23 }, terminal: { n: 4.4 }, command: { n: 5.2 } } as const;
-
-/** Centre line of an outline drawn `gap`px outside an `iconSize`px icon of the given shape, in a
- *  viewBox just big enough for it (stroke width 2), so it follows the icon's corners at an even distance. */
-function iconOutlinePath(id: AppIconId, iconSize: number, gap: number): string {
-  const shape = APP_ICON_SHAPE[id];
-  const half = iconSize / 2 + gap;
-  const c = half + 1;
-  if ("radius" in shape) {
-    // A rounded square: the outline's radius is the icon's plus the gap.
-    const r = shape.radius * iconSize + gap;
-    return `M${c - half + r} ${c - half}H${c + half - r}A${r} ${r} 0 0 1 ${c + half} ${c - half + r}V${c + half - r}A${r} ${r} 0 0 1 ${c + half - r} ${c + half}H${c - half + r}A${r} ${r} 0 0 1 ${c - half} ${c + half - r}V${c - half + r}A${r} ${r} 0 0 1 ${c - half + r} ${c - half}Z`;
-  }
-  const points: string[] = [];
-  for (let i = 0; i < 128; i++) {
-    const t = (i / 128) * Math.PI * 2;
-    const cos = Math.cos(t);
-    const sin = Math.sin(t);
-    const x = c + half * Math.sign(cos) * Math.abs(cos) ** (2 / shape.n);
-    const y = c + half * Math.sign(sin) * Math.abs(sin) ** (2 / shape.n);
-    points.push(`${i ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`);
-  }
-  return points.join("") + "Z";
-}
-
 /** A row of the frosted background's card. Every control's box is as tall as the sliders, so the rows match. */
 function FrostRow({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-8 px-4 py-2.5">
+    <div className="flex items-center justify-between gap-8 px-4 py-3.5">
       <span className="text-sm">{title}</span>
-      <div className="flex h-control w-64 items-center justify-end">{children}</div>
+      <div className="flex h-control-lg w-64 items-center justify-end">{children}</div>
+    </div>
+  );
+}
+
+/** A setting on a card of its own that unfolds to more, with the control (if any) at the header's right end. */
+function FoldCard({ title, description, control, startOpen = false, children }: {
+  title: string;
+  description: React.ReactNode;
+  control?: React.ReactNode;
+  startOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(startOpen);
+  return (
+    // As in a `card` Subsection, no divider follows it.
+    <div className="border-b-0 pt-5 pb-1">
+      <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border">
+        <div className="group relative flex items-center justify-between gap-8 px-4 py-3.5">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            {/* The title is the button; its ::after stretches it over the whole header, under the control. */}
+            <CollapsibleTrigger className="flex w-fit items-center gap-1 text-left text-sm font-semibold outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-1 focus-visible:after:ring-ring">
+              {title}
+              <RowChevron open={open} className="group-hover:text-foreground" />
+            </CollapsibleTrigger>
+            <div className="text-xs leading-snug text-muted-foreground">{description}</div>
+          </div>
+          {control}
+        </div>
+        <CollapsibleContent className={FOLD}>{children}</CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }
@@ -1839,34 +1903,22 @@ function FrostRow({ title, children }: { title: string; children: React.ReactNod
 function FrostCard() {
   const prefs = useAppearance();
   const block = useFrostBlock();
-  const [open, setOpen] = useState(false);
-  const on = prefs.frosted && !block;
   return (
-    // As in a `card` Subsection, no divider follows it.
-    <div className="border-b-0 pt-5 pb-1">
-      <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border">
-        <div className="group relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-8 px-4 py-3.5">
-          <div className="flex min-w-0 flex-col gap-0.5">
-            {/* The title is the button; its ::after stretches it over the whole header, under the switch. */}
-            <CollapsibleTrigger className="flex w-fit items-center gap-1 text-left text-sm font-semibold outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-1 focus-visible:after:ring-ring">
-              Frosted background
-              <RowChevron open={open} className="group-hover:text-foreground" />
-            </CollapsibleTrigger>
-            <div className="text-xs leading-snug text-muted-foreground">
-              {block === "unsupported"
-                ? "Needs Windows 11, so Relay's background stays solid on this PC."
-                : prefs.frosted && block === "effects-off"
-                  ? "Transparency effects are off in Windows Settings, so the background is solid for now."
-                  : "The sidebar and window edges show a soft blur of what's behind Relay."}
-            </div>
-          </div>
-          <Switch className="z-10" checked={prefs.frosted && block !== "unsupported"} disabled={block === "unsupported"} onCheckedChange={(frosted) => setAppearance({ frosted })} aria-label="Frosted background" />
-        </div>
-        <CollapsibleContent className={FOLD}>
-          <FrostSettings disabled={!on} />
-        </CollapsibleContent>
-      </Collapsible>
-    </div>
+    <FoldCard
+      title="Frosted background"
+      description={
+        block === "unsupported"
+          ? "Needs Windows 11, so Relay's background stays solid on this PC."
+          : prefs.frosted && block === "effects-off"
+            ? "Transparency effects are off in Windows Settings, so the background is solid for now."
+            : "The sidebar and window edges show a soft blur of what's behind Relay."
+      }
+      control={
+        <Switch className="z-10 shrink-0" checked={prefs.frosted && block !== "unsupported"} disabled={block === "unsupported"} onCheckedChange={(frosted) => setAppearance({ frosted })} aria-label="Frosted background" />
+      }
+    >
+      <FrostSettings disabled={!prefs.frosted || !!block} />
+    </FoldCard>
   );
 }
 
@@ -1900,7 +1952,7 @@ function FrostSettings({ disabled }: { disabled: boolean }) {
             </TooltipTrigger>
             <TooltipContent>Theme gray</TooltipContent>
           </Tooltip>
-          <CustomSwatch color={prefs.frostColor} value={prefs.frostColor || ACCENTS[0].light} selected={prefs.frostColor !== ""} onChange={(frostColor) => change({ frostColor })} />
+          <CustomSwatch color={prefs.frostColor} value={prefs.frostColor || ACCENTS[0].light} selected={prefs.frostColor !== ""} ring="var(--primary)" onChange={(frostColor) => change({ frostColor })} />
         </div>
       </FrostRow>
     </div>
@@ -1916,7 +1968,7 @@ function AppearanceTab() {
 
   return (
     <div className="flex flex-col divide-y">
-      <SettingRow title="Theme" description="Choose how Relay looks." stacked>
+      <SettingRow title="Theme" description="Choose how Relay looks." stacked divider={false}>
         <div className="grid grid-cols-3 gap-4">
           {THEMES.map((t) => (
             <ThemeCard key={t.id} id={t.id} label={t.label} selected={current === t.id} onSelect={() => setTheme(t.id)} />
@@ -1955,36 +2007,6 @@ function AppearanceTab() {
             onChange={(hex) => setAppearance({ accent: CUSTOM_ACCENT, customAccent: hex })}
             onSelect={() => setAppearance({ accent: CUSTOM_ACCENT })}
           />
-        </div>
-      </SettingRow>
-      <SettingRow
-        title="App icon"
-        description="Shown in the title bar and on the taskbar. The installer and shortcuts always use the Terminal icon."
-      >
-        <div className="flex shrink-0 items-center gap-1">
-          {APP_ICONS.map((icon, i) => {
-            const selected = prefs.appIcon === icon.id;
-            return (
-              <Tooltip key={icon.id}>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label={icon.label}
-                    aria-pressed={selected}
-                    onClick={() => setAppearance({ appIcon: icon.id })}
-                    className="group relative p-1 transition-[scale] duration-200 ease-(--ease-out-soft) outline-none hover:scale-105"
-                  >
-                    <img src={appIconSrc(icon.id)} alt="" draggable={false} className="size-10" />
-                    {/* The outline follows the icon's own corner shape, 3px out from it. */}
-                    <svg viewBox="0 0 48 48" fill="none" strokeWidth="2" aria-hidden className={cn("pointer-events-none absolute inset-0 size-full transition-[stroke] duration-200", selected ? "stroke-primary" : "stroke-transparent")}>
-                      <path d={iconOutlinePath(icon.id, 40, 3)} />
-                    </svg>
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent align={i === APP_ICONS.length - 1 ? "end" : "center"}>{icon.label}</TooltipContent>
-              </Tooltip>
-            );
-          })}
         </div>
       </SettingRow>
       <SettingRow
@@ -2053,12 +2075,14 @@ const RAINBOW = "conic-gradient(#f44 0deg, #fb3 60deg, #4d6 120deg, #3cf 180deg,
 
 /** A swatch for a colour of your own (the accent's, the frosted tint's): a rainbow ring around the picked colour
  *  that opens Relay's colour picker. */
-function CustomSwatch({ color, value, selected, onChange, onSelect }: {
+function CustomSwatch({ color, value, selected, ring = color, onChange, onSelect }: {
   /** The colour picked, as it's shown; "" until one is. */
   color: string;
   /** Where the picker starts. */
   value: string;
   selected: boolean;
+  /** The selected ring's colour, where the picked one can be too dark to see. */
+  ring?: string;
   onChange: (hex: string) => void;
   /** Goes back to the colour picked before, when another swatch is selected. */
   onSelect?: () => void;
@@ -2078,7 +2102,7 @@ function CustomSwatch({ color, value, selected, onChange, onSelect }: {
                 className="relative flex size-6 items-center justify-center rounded-full transition-[box-shadow,scale] duration-200 ease-(--ease-out-soft) outline-none hover:scale-110 focus-visible:scale-110"
                 style={{
                   background: RAINBOW,
-                  boxShadow: selected && color ? `0 0 0 2px var(--background), 0 0 0 3.5px ${color}` : undefined,
+                  boxShadow: selected && color ? `0 0 0 2px var(--background), 0 0 0 3.5px ${ring}` : undefined,
                 }}
                 onClick={() => {
                   if (color && !selected) onSelect?.();

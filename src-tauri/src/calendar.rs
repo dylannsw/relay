@@ -500,7 +500,13 @@ pub async fn sync_account(state: &AppState, account: &Account) -> Result<()> {
     if let Some(Error::Api { status: 401, .. }) = result.as_ref().err() {
         state.invalidate_token(&account.id);
     }
-    state.db(|c| set_account_calendar_result(c, &account.id, err.as_deref()))?;
+    state.db(|c| {
+        // An expired sign-in stops mail too, so the account itself is marked: whichever sync meets it first.
+        if matches!(result, Err(Error::ReauthRequired)) {
+            crate::db::set_sync_result(c, &account.id, err.as_deref())?;
+        }
+        set_account_calendar_result(c, &account.id, err.as_deref())
+    })?;
     result
 }
 

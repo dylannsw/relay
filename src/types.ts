@@ -17,6 +17,8 @@ export interface Account {
   unreadCount: number;
   lastSync: number | null;
   lastError: string | null;
+  /** Whether lastError is an expired or revoked sign-in, which only signing in again fixes. */
+  signedOut: boolean;
   /** Google accounts: whether the sign-in includes the Calendar scopes. */
   calendarAccess: boolean;
   /** When the calendars last synced without error (ms). */

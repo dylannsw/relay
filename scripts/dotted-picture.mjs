@@ -1,4 +1,4 @@
-// Draws the dotted pictures on the Settings cards (src/components/picture-card.tsx): grey dots on a clear
+// Draws the dotted pictures on the Settings cards (src/components/picture-card.tsx): dots on a clear
 // background, one picture for each theme. Needs ffmpeg.
 //
 //   node scripts/dotted-picture.mjs photo.png src/assets/chats/phone
@@ -7,8 +7,11 @@
 // see-through in it becomes the quiet dots of the background, so cut the subject out first if it should stand
 // clear. Strong shapes work best: there are only 93 by 58 dots.
 //
-// In place of an image it also takes a .txt with the dots themselves, to touch up by hand. Telegram's computer
-// is one, as its word is too fine to come out of a photo:
+// The dots are grey unless you add --color. For a dark image, --gamma below 1 brings up its shadows. The
+// browser's desk used --color --gamma 0.45, on the part 928 by 579 starting 355 down its 928 by 1232 picture.
+//
+// In place of an image it also takes a .txt with the dots themselves, to touch up by hand. The old computer
+// saying hello is one, as its word is too fine to come out of a photo:
 //
 //   node scripts/dotted-picture.mjs scripts/telegram-computer.txt src/assets/telegram/mac
 //
@@ -16,6 +19,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { parseArgs } from "node:util";
 
 const COLS = 93, ROWS = 58;
 /** Pixels to a dot: 4 on the card, saved at twice that. */
@@ -38,25 +42,27 @@ function fromImage(file) {
   const cells = [];
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     let seen = 0, light = 0;
+    const rgb = [0, 0, 0];
     for (let y = r * N; y < (r + 1) * N; y++) for (let x = c * N; x < (c + 1) * N; x++) {
       const i = (y * W + x) * 4, a = px[i + 3] / 255;
       seen += a;
+      for (let k = 0; k < 3; k++) rgb[k] += a * px[i + k];
       light += (a * (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2])) / 255;
     }
-    cells.push(seen / (N * N) < 0.5 ? null : light / seen);
+    cells.push(seen / (N * N) < 0.5 ? null : { light: light / seen, rgb: rgb.map((v) => v / seen) });
   }
   // Spread over the whole range, but for the few darkest and brightest dots, so a flat photo still has shape.
-  const sorted = cells.filter((l) => l !== null).sort((a, b) => a - b);
+  const sorted = cells.filter(Boolean).map((cell) => cell.light).sort((a, b) => a - b);
   if (!sorted.length) throw new Error("There's nothing to draw: the image is see-through.");
   const at = (p) => sorted[Math.round((sorted.length - 1) * p)];
   const low = at(0.02), range = at(0.98) - low || 1;
-  return cells.map((l) => l === null ? null : clamp((l - low) / range));
+  return cells.map((cell) => cell && { light: clamp((cell.light - low) / range) ** gamma, rgb: cell.rgb });
 }
 
 function fromText(file) {
   const cells = readFileSync(file, "utf8").trim().split(/\r?\n/).flatMap((row) => row.match(/.{4}/g) ?? []);
   if (cells.length !== COLS * ROWS) throw new Error(`${file} should have ${ROWS} rows of ${COLS} dots.`);
-  return cells.map((cell) => cell === "...." ? null : Number(cell) / 9999);
+  return cells.map((cell) => cell === "...." ? null : { light: Number(cell) / 9999 });
 }
 
 /** A dot's radius, opacity and grey, and how much it lights the gaps around it. */
@@ -68,11 +74,23 @@ function dot(light, dark) {
   if (light === null) return { radius: 1.7, alpha: 0.8, grey: 209, glow: 0 };
   // On white the dark parts are the ink.
   const ink = 1 - light;
+  // In colour, softer than black and never so pale that the colour is lost.
+  if (color) return { radius: lerp(1.9, 2.9, ink), alpha: lerp(0.84, 1, ink), grey: lerp(172, 64, ink), glow: 0 };
   return { radius: lerp(1.9, 3.2, ink), alpha: lerp(0.84, 1, ink), grey: lerp(196, 20, ink), glow: 0 };
 }
 
+/** The colour at the brightness its grey dot would have. Near black there's no colour to speak of, only noise. */
+function tint(rgb, grey) {
+  const light = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  const strength = clamp((light - 6) / 24);
+  return rgb.map((v) => lerp(grey, (v * grey) / Math.max(1, light), strength));
+}
+
 function draw(cells, dark) {
-  const dots = cells.map((light) => dot(light, dark));
+  const dots = cells.map((cell) => {
+    const d = dot(cell ? cell.light : null, dark);
+    return { ...d, rgb: color && cell?.rgb ? tint(cell.rgb, d.grey) : [d.grey, d.grey + 2, d.grey + 4] };
+  });
   const near = (r, c) => dots[Math.min(ROWS - 1, Math.max(0, r)) * COLS + Math.min(COLS - 1, Math.max(0, c))].glow;
   const glow = (x, y) => {
     const u = x / N - 0.5, v = y / N - 0.5, c = Math.floor(u), r = Math.floor(v);
@@ -89,14 +107,18 @@ function draw(cells, dark) {
     }
     const g = dark ? glow(x + 0.5, y + 0.5) : 0;
     const alpha = lerp(g, Math.max(d.alpha, g), cover);
-    if (alpha > 0) out.set([d.grey, Math.min(255, d.grey + 2), Math.min(255, d.grey + 4), Math.round(alpha * 255)], (y * W + x) * 4);
+    if (alpha > 0) out.set([...d.rgb.map((v) => Math.min(255, v)), Math.round(alpha * 255)], (y * W + x) * 4);
   }
   return out;
 }
 
-const [source, out] = process.argv.slice(2);
+const { values, positionals: [source, out] } = parseArgs({
+  allowPositionals: true,
+  options: { color: { type: "boolean" }, gamma: { type: "string", default: "1" } },
+});
+const color = values.color, gamma = Number(values.gamma);
 if (!source || !out) {
-  console.error("Usage: node scripts/dotted-picture.mjs <image, or .txt of dots> <where to save, without -dark.webp>");
+  console.error("Usage: node scripts/dotted-picture.mjs [--color] [--gamma 0.5] <image, or .txt of dots> <where to save, without -dark.webp>");
   process.exit(1);
 }
 const cells = source.endsWith(".txt") ? fromText(source) : fromImage(source);

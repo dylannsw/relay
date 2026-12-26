@@ -2,8 +2,6 @@ import { useState } from "react";
 import { IconArrowRight, IconBrandTelegram, IconLogout } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { appIconSrc } from "@/app-icon";
-import { useAppearance } from "@/appearance";
 import { PictureCard, PictureCardFrame } from "@/components/picture-card";
 import {
   AlertDialog,
@@ -19,11 +17,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { GradientButton } from "@/components/ui/gradient-button";
 import { setStatus, useTelegram } from "@/telegram/store";
-import macDark from "../../assets/telegram/mac-dark.webp";
-import macLight from "../../assets/telegram/mac-light.webp";
+import appIcon from "../../../app-icon.svg";
+import lakeDark from "../../assets/telegram/lake-dark.webp";
+import lakeLight from "../../assets/telegram/lake-light.webp";
 
-/** An old computer saying hello, in the same dots as the lake. */
-const COMPUTER = { dark: macDark, light: macLight };
+/** Someone sitting on a hill, in the same dots as the browser's desk. */
+const LAKE = { dark: lakeDark, light: lakeLight };
 
 /** Telegram's logo on its blue, at the size of an app icon. */
 export function TelegramMark() {
@@ -37,9 +36,8 @@ export function TelegramMark() {
 /** Settings > Chats: the Telegram account. Signing in has steps of its own, on the Chats page (`onConnect`). */
 export function TelegramCard({ onConnect }: { onConnect: () => void }) {
   const { status } = useTelegram();
-  const relayIcon = appIconSrc(useAppearance().appIcon);
   const [busy, setBusy] = useState(false);
-  if (!status) return <PictureCardFrame picture={COMPUTER} />;
+  if (!status) return <PictureCardFrame picture={LAKE} />;
 
   const run = async (step: () => ReturnType<typeof api.telegram.signOut>) => {
     setBusy(true);
@@ -57,7 +55,7 @@ export function TelegramCard({ onConnect }: { onConnect: () => void }) {
     const handle = me && (me.username ? `@${me.username}` : me.phone);
     return (
       <PictureCard
-        picture={COMPUTER}
+        picture={LAKE}
         icons={<TelegramMark />}
         title={me ? `Signed in as ${me.name}` : "Signed in to Telegram"}
         text={`${handle ? `Telegram is connected as ${handle}.` : "Telegram is connected."} Signing out keeps your chats in Telegram.`}
@@ -68,12 +66,12 @@ export function TelegramCard({ onConnect }: { onConnect: () => void }) {
   const offline = status.stage === "offline";
   return (
     <PictureCard
-      picture={COMPUTER}
+      picture={LAKE}
       icons={
         <>
           <TelegramMark />
           <IconArrowRight aria-hidden className="size-4 text-muted-foreground" />
-          <img src={relayIcon} alt="" draggable={false} className="size-11" />
+          <img src={appIcon} alt="" draggable={false} className="size-11" />
         </>
       }
       title={offline ? "Relay can't reach Telegram" : "Connect Telegram to Relay"}

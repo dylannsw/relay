@@ -17,7 +17,7 @@ import {
   DEFAULT_BOOKMARKS_CONFIG, type Bookmark, type BookmarkBoard, type BookmarkNoteChange,
   type BookmarksConfig, type BookmarksSnapshot, type BookmarkWriteOutcome,
 } from "./bookmarks/types";
-import relayIcon from "./assets/app-icons/relay.png";
+import relayIcon from "../app-icon.svg";
 
 const MOCK_BROWSER_ICON = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="#e8e4dc"/><circle cx="24" cy="24" r="12" fill="none" stroke="#3a3936" stroke-width="4"/></svg>');
 const now = Date.now();
@@ -235,7 +235,7 @@ const accounts: Account[] = [
 
 function acct(id: string, email: string, label: string, color: string): Account {
   return {
-    id, email, displayName: "Alex Kim", label, color, unreadCount: 0, lastSync: now, lastError: null,
+    id, email, displayName: "Alex Kim", label, color, unreadCount: 0, lastSync: now, lastError: null, signedOut: false,
     // The personal Gmail already allows Calendar; the work one was added before Calendar existed.
     calendarAccess: id === "a1", calendarSync: id === "a1" ? now - 2 * 60_000 : null, calendarError: null,
   };

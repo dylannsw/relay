@@ -213,6 +213,14 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
     // Switching to Code hides the Hub sidebar without leaving the account: it stays as it was.
   }, [viewing, view.kind]);
 
+  // An expired sign-in has its own button below, which says it all. Anything else (no connection, a Google
+  // outage) can clear on the next sync, so the mark and the address only say what went wrong.
+  const tip = a.signedOut
+    ? undefined
+    : a.lastError
+      ? `Last synced ${relativeTime(a.lastSync)} · ${a.lastError}`
+      : `Gmail · ${a.label} · synced ${relativeTime(a.lastSync)}`;
+
   return (
     <Collapsible
       asChild
@@ -232,7 +240,9 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
           >
             <IconSwap>
               {a.lastError ? (
-                <IconAlertCircle className="text-destructive" />
+                <Tip label={tip} align="start" className="max-w-48">
+                  <IconAlertCircle className="text-destructive" aria-label={a.signedOut ? "Signed out" : "Couldn't sync"} />
+                </Tip>
               ) : (
                 // The dot sits in an icon-sized slot so the address lines up with the labels above.
                 <span className="flex size-4.5 shrink-0 items-center justify-center">
@@ -240,7 +250,7 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
                 </span>
               )}
             </IconSwap>
-            <Tip label={`Gmail · ${a.label} · synced ${relativeTime(a.lastSync)}`} align="start" className="max-w-48">
+            <Tip label={tip} align="start" className="max-w-48">
               <span className="min-w-0 flex-1 truncate">{a.email}</span>
             </Tip>
             <RowChevron open={open} />
@@ -249,21 +259,14 @@ function AccountItem({ account: a, view, onView, onReconnect, drafts }: {
         <CollapsibleContent className={FOLD}>
           {/* A light indent, as under All Chats: enough to read as the account's folders, not a full step. */}
           <SidebarMenuSub className="pl-3">
-            {a.lastError && (
+            {a.signedOut && (
               <SidebarMenuSubItem>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <SidebarMenuSubButton asChild>
-                      <button type="button" className="w-full text-destructive" onClick={onReconnect}>
-                        <IconLogin2 className="text-destructive!" />
-                        <span>Sign In Again</span>
-                      </button>
-                    </SidebarMenuSubButton>
-                  </TooltipTrigger>
-                  <TooltipContent align="start" className="max-w-48">
-                    {a.lastError}
-                  </TooltipContent>
-                </Tooltip>
+                <SidebarMenuSubButton asChild>
+                  <button type="button" className="w-full text-destructive" onClick={onReconnect}>
+                    <IconLogin2 className="text-destructive!" />
+                    <span>Sign In Again</span>
+                  </button>
+                </SidebarMenuSubButton>
               </SidebarMenuSubItem>
             )}
             {FOLDERS.map((f) => {

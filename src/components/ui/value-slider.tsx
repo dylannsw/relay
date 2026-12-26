@@ -13,7 +13,7 @@ const GAP = 6
 const SLACK = 12
 
 /**
- * A setting's slider, as tall and as round as a switch and coloured like the tabs: on their track, a fill like
+ * A setting's slider, as tall and as round as a button and coloured like the tabs: on their track, a fill like
  * the pill behind the active one (3px in from the edge) that ends in a slim handle, a dot for every step still ahead of it, and the value written inside at the right. When the fill comes to the value,
  * the value glides over to the left end.
  */
@@ -69,7 +69,7 @@ function ValueSlider({ label, text, min, max, step = 1, value, onValueChange, on
       disabled={disabled}
       {...root}
       className={cn(
-        "group/slider relative flex h-control w-full touch-none items-center rounded-[10px] corner-smooth select-none has-focus-visible:ring-1 has-focus-visible:ring-ring data-disabled:opacity-50",
+        "group/slider relative flex h-control-lg w-full touch-none items-center rounded-[10px] corner-smooth select-none has-focus-visible:ring-1 has-focus-visible:ring-ring data-disabled:opacity-50",
         className,
       )}
     >
@@ -93,7 +93,7 @@ function ValueSlider({ label, text, min, max, step = 1, value, onValueChange, on
             />
           )
         })}
-        <span aria-hidden className="absolute inset-x-2.5 inset-y-0 flex items-center text-xs font-medium">
+        <span aria-hidden className="absolute inset-x-2.5 inset-y-0 flex items-center text-meta font-medium text-muted-foreground">
           <span data-slot="slider-value" data-aside={aside || undefined} className="w-full">
             <span ref={written} data-label="" className="whitespace-nowrap tabular-nums">{text}</span>
           </span>
@@ -104,9 +104,9 @@ function ValueSlider({ label, text, min, max, step = 1, value, onValueChange, on
         aria-label={label}
         aria-valuenow={value}
         aria-valuetext={text}
-        className="flex h-control w-4 items-center justify-center outline-none"
+        className="flex h-control-lg w-4 items-center justify-center outline-none"
       >
-        <span className="h-3 w-0.5 rounded-full bg-muted-foreground group-hover/slider:bg-foreground group-data-dragging/slider:bg-foreground" />
+        <span className="h-4 w-0.5 rounded-full bg-muted-foreground group-hover/slider:bg-foreground group-data-dragging/slider:bg-foreground" />
       </SliderPrimitive.Thumb>
     </SliderPrimitive.Root>
   )

@@ -645,11 +645,14 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
   }
 }
 
-/* The height of a switch and a setting's slider: 30px, rounded to whole screen pixels so the two are always
-   drawn equally tall (--device-px: lib/device-pixel.ts). The engine cuts sizes down to 1/64 of a pixel, so the
+/* The heights of a switch (30px) and a setting's slider (38px, a button's), rounded to whole screen pixels so
+   two of the same are always drawn equally tall (--device-px: lib/device-pixel.ts). The engine cuts sizes down to 1/64 of a pixel, so the
    hair on top keeps a whole number from landing just under itself. */
 @utility h-control {
   height: calc(round(1.875rem, var(--device-px, 1px)) + 0.005px);
+}
+@utility h-control-lg {
+  height: calc(round(2.375rem, var(--device-px, 1px)) + 0.005px);
 }
 /* Light corner smoothing: the curve eases into the straight edges a little instead of meeting
    them as a circular arc. 1 is a plain round corner, 2 a full squircle; keep it subtle. */
@@ -1501,8 +1504,10 @@ html.menu-layer #root {
   --cb-drop: 8svh;
   --cb-spare: calc(100svh - var(--cb-chrome) - var(--cb-list-max-height));
   --cb-top: max(12px, min(var(--cb-spare) / 2 + var(--cb-drop), var(--cb-spare) - 12px));
+  /* across, the dialog's own margins centre it */
   top: var(--cb-top);
-  translate: -50% 0;
+  bottom: auto;
+  margin-block: 0;
   transform-origin: top center;
   width: min(810px, 90vw);
   max-width: none;

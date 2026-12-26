@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import lakeDark from "../assets/browser/lake-dark.webp";
-import lakeLight from "../assets/browser/lake-light.webp";
+import deskDark from "../assets/browser/desk-dark.webp";
+import deskLight from "../assets/browser/desk-light.webp";
 
 const PICTURE = "absolute right-0 bottom-0 h-58 w-93 max-w-none";
 
@@ -11,11 +11,11 @@ export interface DottedPicture {
   light: string;
 }
 
-const LAKE: DottedPicture = { dark: lakeDark, light: lakeLight };
+const DESK: DottedPicture = { dark: deskDark, light: deskLight };
 
 /**
  * The card at the top of a Settings page for something Relay connects to: its icons, a title, a line of text and
- * a button on the left, a dotted picture on the right (the lake, unless it has its own). Keep `text` to two lines
+ * a button on the left, a dotted picture on the right (the desk, unless it has its own). Keep `text` to two lines
  * in every state, so the card keeps its height when the state changes.
  */
 export function PictureCard({ icons, title, text, action, picture }: { icons: ReactNode; title: ReactNode; text: ReactNode; action: ReactNode; picture?: DottedPicture }) {
@@ -30,7 +30,7 @@ export function PictureCard({ icons, title, text, action, picture }: { icons: Re
 }
 
 /** The same card with nothing on its left yet, while the state it shows is loading. */
-export function PictureCardFrame({ children, picture = LAKE }: { children?: ReactNode; picture?: DottedPicture }) {
+export function PictureCardFrame({ children, picture = DESK }: { children?: ReactNode; picture?: DottedPicture }) {
   return (
     <div className="grid min-h-58.5 grid-cols-2 overflow-hidden rounded-xl border">
       <div data-lit-card="" className="relative flex min-w-0 flex-col items-start p-6 dark:[--media-a:rgb(255_255_255/50%)]">{children}</div>

@@ -1,16 +1,14 @@
 import { IconArrowRight } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import { appIconSrc } from "@/app-icon";
-import { useAppearance } from "@/appearance";
 import { PictureCard, PictureCardFrame } from "@/components/picture-card";
 import { Button } from "@/components/ui/button";
 import { GradientButton } from "@/components/ui/gradient-button";
 import type { DefaultBrowser } from "@/types";
+import appIcon from "../../../app-icon.svg";
 
 /** Settings > Browser: the browser links from other apps open in, and the switch to Relay. */
 export function DefaultBrowserCard({ browser }: { browser: DefaultBrowser | undefined }) {
-  const relayIcon = appIconSrc(useAppearance().appIcon);
   if (!browser) return <PictureCardFrame />;
   const { status, current } = browser;
   const isDefault = status === "relay";
@@ -25,7 +23,7 @@ export function DefaultBrowserCard({ browser }: { browser: DefaultBrowser | unde
               <IconArrowRight aria-hidden className="size-4 text-muted-foreground" />
             </>
           )}
-          <img src={relayIcon} alt="" draggable={false} className="size-11" />
+          <img src={appIcon} alt="" draggable={false} className="size-11" />
         </>
       }
       title={isDefault ? "Relay is your default browser" : current ? `Switch from ${current.name} to Relay` : "Make Relay your default browser"}

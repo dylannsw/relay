@@ -68,7 +68,7 @@ deletes any installer built there, so copy one out first if you need it.
 
 Relay signs in through **your own** Google app registration; none is included
 here. **[docs/SETUP.md](docs/SETUP.md)** walks through creating it and pasting its ID and secret into
-Settings → Mail → Sign-in setup.
+Settings → Google → Sign-in setup.
 
 <details>
 <summary><b>Building the installer and releasing updates</b></summary>

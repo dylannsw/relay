@@ -10,14 +10,13 @@ import { Button } from "@/components/ui/button";
 import { isTauri } from "@/api";
 import { StripTip } from "@/components/strip-tip";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { useAppIcon } from "@/app-icon";
+import appIcon from "../../app-icon.svg";
 
 /**
  * The logo row at the top of the sidebar, level with the frame's window strip. It drags the
  * window like the strip does. The window is undecorated, so these two replace the Windows caption.
  */
 export function SidebarBrand() {
-  const appIcon = useAppIcon();
   return (
     <div data-tauri-drag-region className="flex h-(--window-strip-height) shrink-0 items-center gap-2 pl-3.5 select-none">
       <img src={appIcon} alt="" draggable={false} data-tauri-drag-region className="size-4.5" />

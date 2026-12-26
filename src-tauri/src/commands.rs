@@ -139,7 +139,7 @@ async fn sign_in(app: AppHandle, state: &Arc<AppState>, login_hint: Option<&str>
             // Re-signing in to an existing account: just replace its token.
             Some(id) => {
                 db::set_refresh_token(c, &id, &encrypted)?;
-                db::set_sync_result(c, &id, None)?;
+                db::clear_errors(c, &id)?;
                 id
             }
             None => {
@@ -153,6 +153,7 @@ async fn sign_in(app: AppHandle, state: &Arc<AppState>, login_hint: Option<&str>
                     unread_count: 0,
                     last_sync: None,
                     last_error: None,
+                    signed_out: false,
                     calendar_access: false,
                     calendar_sync: None,
                     calendar_error: None,

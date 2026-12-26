@@ -32,7 +32,6 @@ mod places;
 mod senders;
 mod state;
 mod sync;
-mod taskbar;
 mod tasks;
 mod telegram;
 mod watch;
@@ -166,7 +165,6 @@ fn main() {
             browser::browser_watch_scroll,
             browser::media::browser_media,
             browser::media::browser_media_action,
-            taskbar::set_taskbar_icon,
             frost::set_window_frost,
             dictation::dictation_start,
             dictation::dictation_stop,
