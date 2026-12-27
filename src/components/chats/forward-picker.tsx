@@ -81,7 +81,7 @@ export function ForwardPicker(props: {
         {/* Every word typed must appear in the name (cmdk's fuzzy match lets "dan" find "Admin"). */}
         <Command className="rounded-none! bg-transparent p-0" filter={(value, search) => (search.toLowerCase().split(/\s+/).every((w) => value.toLowerCase().includes(w)) ? 1 : 0)}>
           {/* Styled like the app's SearchField, but tinted from the text colour so it shows on the
-              card in both themes (bg-muted is almost the card's own colour in dark mode). */}
+              card (bg-muted is almost the card's own colour). */}
           <div className="p-2 pb-0">
             <label className="flex h-8 w-full items-center gap-2 rounded-md border border-transparent bg-tint-hover px-2.5 text-sm text-muted-foreground transition-[border-color] focus-within:border-field-focus">
               <IconSearch className="size-4 shrink-0" />

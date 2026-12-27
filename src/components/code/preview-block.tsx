@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type ComponentType } from "react";
 import { IconBrowser, IconCode, IconEye, IconPhoto, IconSitemap } from "@tabler/icons-react";
-import { useTheme } from "next-themes";
 import { useIsCodeFenceIncomplete } from "streamdown";
 import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
@@ -108,12 +107,11 @@ function SvgPreview({ svg }: { svg: string }) {
   );
 }
 
-/** Mermaid loads on the first diagram (it's large), in the app's light or dark theme and font. */
+/** Mermaid loads on the first diagram (it's large), in its dark theme and the app's font. */
 let mermaidLoad: Promise<typeof import("mermaid").default> | null = null;
 const loadMermaid = () => (mermaidLoad ??= import("mermaid").then((m) => m.default));
 
 function MermaidPreview({ source, onError }: { source: string; onError: (message: string | null) => void }) {
-  const { resolvedTheme } = useTheme();
   const id = `mermaid-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [svg, setSvg] = useState<string | null>(null);
   useEffect(() => {
@@ -125,7 +123,7 @@ function MermaidPreview({ source, onError }: { source: string; onError: (message
           startOnLoad: false,
           // Strict: labels are text only, no scripts or links that run anything.
           securityLevel: "strict",
-          theme: resolvedTheme === "dark" ? "dark" : "neutral",
+          theme: "dark",
           fontFamily: getComputedStyle(document.body).fontFamily,
         });
         const { svg } = await mermaid.render(id, source);
@@ -140,7 +138,7 @@ function MermaidPreview({ source, onError }: { source: string; onError: (message
     return () => {
       cancelled = true;
     };
-  }, [source, resolvedTheme, id, onError]);
+  }, [source, id, onError]);
   // Mermaid's own sanitised output (securityLevel strict).
   return svg ? <div className="code-preview" dangerouslySetInnerHTML={{ __html: svg }} /> : <div className="code-preview min-h-24" />;
 }

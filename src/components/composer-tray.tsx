@@ -8,7 +8,7 @@ import { Spinner } from "@/components/ui/spinner";
 
 /*
  * The writing box shared by Home's add-task box and the chat composer: a tray holding the input,
- * with options below it. In dark mode the tray is the darker grey and the input the lighter one,
+ * with options below it. The tray is the darker grey and the input the lighter one,
  * each with a hairline border.
  *
  * Corners are concentric: each frame's radius is the radius inside it plus the gap between.

@@ -1,6 +1,5 @@
 // The colour a browser tab shows until its first page has drawn: the background of the area it sits in, so
-// a loading tab doesn't flash WebView2's own white. Mixed keeps the content area light in a dark window, so
-// it's read off the area rather than the theme's name.
+// a loading tab doesn't flash WebView2's own white.
 
 export type PageBackground = [number, number, number];
 

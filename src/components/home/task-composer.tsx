@@ -19,7 +19,7 @@ import { sectionKey, type TaskStatus } from "@/tasks/tick";
 import { STATUSES, STATUS_META, StatusIcon } from "@/tasks/status";
 import { chooseVault } from "@/components/obsidian-vault";
 
-/** On the frosted tray: white washes over the light glass, light ones over the dark, instead of solid fills. */
+/** On the frosted tray: light washes instead of solid fills. */
 const FROSTED_FIELD = "bg-background/60 shadow-none dark:bg-foreground/5 dark:[&_[data-variant=secondary]]:bg-tint-hover";
 const FROSTED_BUTTON =
   "bg-background/60 hover:bg-background/80 aria-expanded:bg-background/80 dark:bg-tint-hover dark:hover:bg-tint-pressed dark:aria-expanded:bg-tint-pressed";
@@ -137,7 +137,7 @@ export function TaskComposer({ sections, ready, vaultPath, frosted, className, o
     // Floating over Home's glow (which sits at sticky), so the light and the bend pass under it.
     // On Home's canvas the tray takes the card look (off-white fill, white rim inside the border);
     // the chat composer keeps the plain grey tray.
-    <ComposerTray ref={tray} className={cn("z-(--z-floating) bg-card inset-shadow-[0_0_0_1px_var(--card-highlight)]", frosted && "menu-glass shadow-none!", className)}>
+    <ComposerTray ref={tray} className={cn("z-(--z-floating) bg-card", frosted && "menu-glass shadow-none!", className)}>
       {ready ? (
         <form
           onSubmit={(e) => {

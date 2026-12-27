@@ -852,7 +852,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
  * Everything opens the same way, as in the Claude app: under its line, one card with its
  * sections split by hairlines. Code inside it is flat, so the card is the only frame.
  */
-const PANEL = "card-rim overflow-hidden rounded-[10px] border bg-card";
+const PANEL = "relative overflow-hidden rounded-[10px] border bg-card";
 /** A line's opened content without Trace's indent rule: the panel is the frame. */
 const PANEL_CONTENT = "mt-1.5 mb-0 ml-0 border-l-0 pr-0 pl-0";
 

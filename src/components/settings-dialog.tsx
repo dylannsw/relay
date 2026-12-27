@@ -1,13 +1,11 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
-import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { toastError } from "@/lib/toast-error";
 import { queueDelete, usePendingDeletes } from "@/lib/undo-delete";
 import { AnimatePresence, motion } from "motion/react";
 import {
   IconArrowBackUp,
-  IconCheck,
   IconBookmark,
   IconBrandGoogle,
   IconWorld,
@@ -220,9 +218,9 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <MailWindow
         className="h-[min(90svh,54rem)] sm:max-w-5xl"
-        // The menus' edge in place of the frame's ring: their rim and, in dark, the dark outline just outside it
+        // The menus' edge in place of the frame's ring: their rim and the dark outline just outside it
         // (the groove's colour is the same black).
-        frameClassName="border border-(--menu-rim) shadow-none! dark:shadow-[0_0_0_1px_var(--menu-groove)]!"
+        frameClassName="border border-(--menu-rim) shadow-[0_0_0_1px_var(--menu-groove)]!"
         // While a shortcut is being recorded, Escape cancels that rather than closing Settings.
         onEscapeKeyDown={(e) => isRecordingShortcut() && e.preventDefault()}
         onInteractOutside={(event) => {
@@ -253,9 +251,8 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               outer half of the top and bottom padding stays put rather than scrolling, so they're gone just
               before the frame's border. */}
           <ScrollArea hideScrollbar className="h-full w-48 shrink-0 py-1" viewportClassName="fade-scroll px-2 py-1 [--fade-size:--spacing(4)]">
-          <TabsList className="hover-pill-host not-dark:[--sidebar-accent:var(--tint-hover)] relative isolate min-h-full w-full items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0">
-            {/* The app sidebar's own rows and hover fill, so the two always look and behave alike. In light the
-                panel is white, not the sidebar's grey, so the fill is the same step off white. */}
+          <TabsList className="hover-pill-host relative isolate min-h-full w-full items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0">
+            {/* The app sidebar's own rows and hover fill, so the two always look and behave alike. */}
             <SidebarHoverPill active='[aria-selected="true"]' />
             {GROUPS.map((group, i) => (
               <Fragment key={group}>
@@ -493,7 +490,6 @@ const BANNER_SIZES = [
 
 /** The add-task glow's palettes, each drawn as its four rings, then a choice to turn it off. */
 function HaloSwatches() {
-  const { resolvedTheme } = useTheme();
   const chosen = useHaloPalette();
   const ring = (color: string) => `0 0 0 2px var(--background), 0 0 0 3.5px ${color}`;
   const swatch =
@@ -502,7 +498,7 @@ function HaloSwatches() {
   return (
     <div className="flex shrink-0 items-center gap-2.5">
       {HALO_PALETTES.map((p) => {
-        const rings = (resolvedTheme === "dark" ? p.dark : p.light).map((c) => `rgb(${c.join(" ")})`);
+        const rings = p.rings.map((c) => `rgb(${c.join(" ")})`);
         const selected = chosen === p.id;
         return (
           <Tooltip key={p.id}>
@@ -1844,96 +1840,6 @@ function SettingRow({ title, description, children, stacked, divider = true }: {
 /** The one width for text boxes in setting rows, so they match across Settings. */
 const FIELD_WIDTH = "w-48";
 
-const THEMES = [
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
-  { id: "mixed", label: "Mixed" },
-] as const;
-
-const PREVIEW = {
-  light: { window: "#f4f4f5", card: "#ffffff", line: "#d4d4d8", soft: "#e4e4e7" },
-  dark: { window: "#1d1d20", card: "#2a2a2e", line: "#4a4a52", soft: "#38383d" },
-};
-
-/** A tiny drawing of Relay (title bar, sidebar, framed list) in light or dark colours. */
-function MiniRelay({ mode }: { mode: "light" | "dark" }) {
-  const c = PREVIEW[mode];
-  const line = (w: string, color = c.line) => <span className="block h-1 rounded-full" style={{ width: w, backgroundColor: color }} />;
-  return (
-    <span className="absolute inset-0 flex flex-col gap-1.5 p-2.5" style={{ backgroundColor: c.window }}>
-      <span className="flex items-center gap-1">
-        <span className="size-1.5 rounded-[2px] bg-primary" />
-        {line("18%")}
-        <span className="ml-auto flex gap-1">
-          {line("6px")}
-          {line("6px")}
-          {line("6px")}
-        </span>
-      </span>
-      <span className="flex min-h-0 flex-1 gap-1.5">
-        <span className="flex w-[26%] flex-col gap-1.5 pt-1">
-          {line("80%")}
-          {line("60%", c.soft)}
-          {line("70%", c.soft)}
-          {line("50%", c.soft)}
-        </span>
-        <span className="flex flex-1 flex-col gap-1.5 rounded-md p-1.5" style={{ backgroundColor: c.card }}>
-          {[0, 1, 2].map((i) => (
-            <span key={i} className="flex items-center gap-1">
-              <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: i === 0 ? "var(--brand)" : c.line }} />
-              <span className="flex flex-1 flex-col gap-0.5">
-                {line(i === 1 ? "55%" : "70%")}
-                {line(i === 2 ? "40%" : "85%", c.soft)}
-              </span>
-            </span>
-          ))}
-        </span>
-      </span>
-    </span>
-  );
-}
-
-function ThemeCard({ id, label, selected, onSelect }: {
-  id: (typeof THEMES)[number]["id"];
-  label: string;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button type="button" onClick={onSelect} aria-pressed={selected} className="group flex flex-col gap-2 text-left outline-none">
-      <span
-        className={cn(
-          "relative block aspect-[16/10] overflow-hidden rounded-xl border transition-[border-color,box-shadow] duration-200 ease-(--ease-out-soft)",
-          selected ? "border-primary ring-1 ring-primary" : "group-hover:border-border-strong",
-        )}
-      >
-        {id === "dark" ? <MiniRelay mode="dark" /> : <MiniRelay mode="light" />}
-        {id === "mixed" && (
-          // Half light, half dark.
-          <span className="absolute inset-0 [clip-path:inset(0_0_0_50%)]">
-            <MiniRelay mode="dark" />
-          </span>
-        )}
-        <AnimatePresence initial={false}>
-          {selected && (
-            <motion.span
-              data-icon="sm"
-              className="absolute right-2 bottom-2 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm [&_svg]:size-3.5"
-              initial={{ scale: 0.5, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.5, opacity: 0 }}
-              transition={quick}
-            >
-              <IconCheck />
-            </motion.span>
-          )}
-        </AnimatePresence>
-      </span>
-      <span className="text-sm">{label}</span>
-    </button>
-  );
-}
-
 /** A row of the frosted background's card. Every control's box is as tall as the sliders, so the rows match. */
 function FrostRow({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -1955,7 +1861,7 @@ function FoldCard({ title, description, control, startOpen = false, children }: 
   const [open, setOpen] = useState(startOpen);
   return (
     // As in a `card` Subsection, no divider follows it.
-    <div className="border-b-0 pt-5 pb-1">
+    <div className="border-b-0 pt-5 pb-1 first:pt-0">
       <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border">
         <div className="group relative flex items-center justify-between gap-8 px-4 py-3.5">
           <div className="flex min-w-0 flex-col gap-0.5">
@@ -2027,7 +1933,7 @@ function FrostSettings({ disabled }: { disabled: boolean }) {
             </TooltipTrigger>
             <TooltipContent>Theme gray</TooltipContent>
           </Tooltip>
-          <CustomSwatch color={prefs.frostColor} value={prefs.frostColor || ACCENTS[0].light} selected={prefs.frostColor !== ""} ring="var(--primary)" onChange={(frostColor) => change({ frostColor })} />
+          <CustomSwatch color={prefs.frostColor} value={prefs.frostColor || ACCENTS[0].color} selected={prefs.frostColor !== ""} ring="var(--primary)" onChange={(frostColor) => change({ frostColor })} />
         </div>
       </FrostRow>
     </div>
@@ -2035,26 +1941,17 @@ function FrostSettings({ disabled }: { disabled: boolean }) {
 }
 
 function AppearanceTab() {
-  const { theme, resolvedTheme, setTheme } = useTheme();
   const prefs = useAppearance();
-  const current = theme ?? "mixed";
   const font = FONTS.find((x) => x.id === prefs.font);
   const missingFont = font?.needs && !isFontInstalled(font.needs) ? font : null;
 
   return (
     <div className="flex flex-col divide-y">
-      <SettingRow title="Theme" description="Choose how Relay looks." stacked divider={false}>
-        <div className="grid grid-cols-3 gap-4">
-          {THEMES.map((t) => (
-            <ThemeCard key={t.id} id={t.id} label={t.label} selected={current === t.id} onSelect={() => setTheme(t.id)} />
-          ))}
-        </div>
-      </SettingRow>
       <FrostCard />
       <SettingRow title="Accent color" description="Used for buttons, selections and focus.">
         <div className="flex shrink-0 items-center gap-2.5">
           {ACCENTS.map((a) => {
-            const color = resolvedTheme === "dark" ? a.dark : a.light;
+            const color = a.color;
             const selected = prefs.accent === a.id;
             return (
               <Tooltip key={a.id}>
@@ -2076,8 +1973,8 @@ function AppearanceTab() {
             );
           })}
           <CustomSwatch
-            color={prefs.customAccent && (resolvedTheme === "dark" ? customAccent(prefs.customAccent).dark : prefs.customAccent)}
-            value={prefs.customAccent || ACCENTS[0].light}
+            color={prefs.customAccent && customAccent(prefs.customAccent).color}
+            value={prefs.customAccent || ACCENTS[0].color}
             selected={prefs.accent === CUSTOM_ACCENT}
             onChange={(hex) => setAppearance({ accent: CUSTOM_ACCENT, customAccent: hex })}
             onSelect={() => setAppearance({ accent: CUSTOM_ACCENT })}

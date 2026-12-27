@@ -7,8 +7,8 @@
 export type Reach = { left: number; top: number; right: number; bottom: number };
 
 /**
- * Relay's floating shadow (--menu-shadow and --toast-shadow in styles.css: 0 12px 32px, plus a 1px outline
- * in dark): 32px of blur each side, moved 12px down.
+ * Relay's floating shadow (--menu-shadow and --toast-shadow in styles.css: 0 12px 32px, plus a 1px
+ * outline): 32px of blur each side, moved 12px down.
  */
 export const SHADOW_REACH: Reach = { left: 34, top: 22, right: 34, bottom: 46 };
 

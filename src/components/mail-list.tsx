@@ -233,7 +233,7 @@ export function MailList(p: Props) {
 
   return (
     <div className="relative flex h-full flex-col" style={{ "--heat": heat } as React.CSSProperties}>
-      <PageHeader etched className="gap-0">
+      <PageHeader className="gap-0">
         {gv ? (
           <GroupTitle s={gv} />
         ) : (

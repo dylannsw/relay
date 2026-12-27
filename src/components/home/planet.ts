@@ -6,8 +6,6 @@
 // It takes two passes. The first works out how light each dot is, one pixel per dot, so the scene costs
 // the same however sharp the screen is. The second draws the dots: one is lit when its light beats its
 // place in a 16 by 16 ordered pattern (a Bayer matrix), and where it's brightest the gaps partly fill in.
-//
-// Dark theme: lit dots. Light theme: ink dots, so the sun is where the ink is heaviest.
 
 import { link } from "@/tasks/dots";
 
@@ -193,7 +191,6 @@ uniform vec2 u_grid;      // columns, rows
 uniform float u_pitch;    // device px
 uniform float u_dot;      // device px
 uniform float u_height;
-uniform float u_dark;
 out vec4 color;
 
 float pattern(ivec2 v) {
@@ -205,7 +202,7 @@ float pattern(ivec2 v) {
   return (float(m) + 0.5) / 256.0;
 }
 vec3 ink(float light) {
-  return u_dark > 0.5 ? mix(vec3(0.57, 0.575, 0.59), vec3(0.935, 0.935, 0.945), light) : mix(vec3(0.70, 0.71, 0.73), vec3(0.42, 0.43, 0.46), light);
+  return mix(vec3(0.57, 0.575, 0.59), vec3(0.935, 0.935, 0.945), light);
 }
 
 void main() {
@@ -233,8 +230,8 @@ void main() {
   // The shadow dims the dots, and darkens the page between them a little.
   color *= 1.0 - smoothed.g;
   // It's only a few shades deep, so they're mixed pixel by pixel where they meet, or the fade would show as bands.
-  float deep = smoothed.g * (u_dark > 0.5 ? 0.35 : 0.06);
-  deep += (pattern(ivec2(p)) - 0.5) * smoothstep(0.0, 0.03, deep) / (u_dark > 0.5 ? 14.0 : 243.0);
+  float deep = smoothed.g * 0.35;
+  deep += (pattern(ivec2(p)) - 0.5) * smoothstep(0.0, 0.03, deep) / 14.0;
   color.a += (1.0 - color.a) * max(0.0, deep);
 }`;
 
@@ -288,7 +285,6 @@ export interface PlanetLayout {
 }
 
 export interface PlanetFrame extends PlanetLayout {
-  dark: boolean;
   /** The time of day in hours, or null to leave the sun at rest. */
   hour: number | null;
   /** Seconds the planet has turned for, and the stars have twinkled for. */
@@ -453,7 +449,6 @@ export class PlanetRenderer {
     gl.uniform1f(u.u_pitch!, pitch);
     gl.uniform1f(u.u_dot!, Math.max(1, Math.round(pitch * 0.56)));
     gl.uniform1f(u.u_height!, height);
-    gl.uniform1f(u.u_dark!, f.dark ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

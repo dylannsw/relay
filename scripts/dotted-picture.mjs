@@ -1,9 +1,9 @@
 // Draws the dotted pictures on the Settings cards (src/components/picture-card.tsx): dots on a clear
-// background, one picture for each theme. Needs ffmpeg.
+// background. Needs ffmpeg.
 //
 //   node scripts/dotted-picture.mjs photo.png src/assets/chats/phone
 //
-// writes phone-dark.webp and phone-light.webp. The image is cropped around its middle to fit, and anything
+// writes phone-dark.webp. The image is cropped around its middle to fit, and anything
 // see-through in it becomes the quiet dots of the background, so cut the subject out first if it should stand
 // clear. Strong shapes work best: there are only 93 by 58 dots.
 //
@@ -66,17 +66,9 @@ function fromText(file) {
 }
 
 /** A dot's radius, opacity and grey, and how much it lights the gaps around it. */
-function dot(light, dark) {
-  if (dark) {
-    if (light === null) return { radius: 2.6, alpha: 0.36, grey: 236, glow: 0.04 };
-    return { radius: lerp(1.3, 3.2, light), alpha: lerp(0.34, 1, light), grey: lerp(78, 246, light), glow: 0.23 * light * light };
-  }
-  if (light === null) return { radius: 1.7, alpha: 0.8, grey: 209, glow: 0 };
-  // On white the dark parts are the ink.
-  const ink = 1 - light;
-  // In colour, softer than black and never so pale that the colour is lost.
-  if (color) return { radius: lerp(1.9, 2.9, ink), alpha: lerp(0.84, 1, ink), grey: lerp(172, 64, ink), glow: 0 };
-  return { radius: lerp(1.9, 3.2, ink), alpha: lerp(0.84, 1, ink), grey: lerp(196, 20, ink), glow: 0 };
+function dot(light) {
+  if (light === null) return { radius: 2.6, alpha: 0.36, grey: 236, glow: 0.04 };
+  return { radius: lerp(1.3, 3.2, light), alpha: lerp(0.34, 1, light), grey: lerp(78, 246, light), glow: 0.23 * light * light };
 }
 
 /** The colour at the brightness its grey dot would have. Near black there's no colour to speak of, only noise. */
@@ -86,9 +78,9 @@ function tint(rgb, grey) {
   return rgb.map((v) => lerp(grey, (v * grey) / Math.max(1, light), strength));
 }
 
-function draw(cells, dark) {
+function draw(cells) {
   const dots = cells.map((cell) => {
-    const d = dot(cell ? cell.light : null, dark);
+    const d = dot(cell ? cell.light : null);
     return { ...d, rgb: color && cell?.rgb ? tint(cell.rgb, d.grey) : [d.grey, d.grey + 2, d.grey + 4] };
   });
   const near = (r, c) => dots[Math.min(ROWS - 1, Math.max(0, r)) * COLS + Math.min(COLS - 1, Math.max(0, c))].glow;
@@ -105,7 +97,7 @@ function draw(cells, dark) {
     for (let sy = 0.125; sy < 1; sy += 0.25) for (let sx = 0.125; sx < 1; sx += 0.25) {
       if ((cx + sx) ** 2 + (cy + sy) ** 2 <= d.radius ** 2) cover += 1 / 16;
     }
-    const g = dark ? glow(x + 0.5, y + 0.5) : 0;
+    const g = glow(x + 0.5, y + 0.5);
     const alpha = lerp(g, Math.max(d.alpha, g), cover);
     if (alpha > 0) out.set([...d.rgb.map((v) => Math.min(255, v)), Math.round(alpha * 255)], (y * W + x) * 4);
   }
@@ -123,8 +115,6 @@ if (!source || !out) {
 }
 const cells = source.endsWith(".txt") ? fromText(source) : fromImage(source);
 mkdirSync(dirname(out), { recursive: true });
-for (const theme of ["dark", "light"]) {
-  const file = `${out}-${theme}.webp`;
-  ffmpeg(["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${W}x${H}`, "-i", "-", "-c:v", "libwebp", "-lossless", "1", "-compression_level", "6", "-pix_fmt", "bgra", file], draw(cells, theme === "dark"));
-  console.log(file);
-}
+const file = `${out}-dark.webp`;
+ffmpeg(["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${W}x${H}`, "-i", "-", "-c:v", "libwebp", "-lossless", "1", "-compression_level", "6", "-pix_fmt", "bgra", file], draw(cells));
+console.log(file);

@@ -39,26 +39,24 @@ function gripPixels() {
 }
 
 /**
- * The grip's shape, with the strip's line running down round it and back up: the strip's own two lines
- * (title-bar.tsx: `.pane-grip-line` the lowest, `.pane-grip-groove` the one above it), drawn the same distance inside.
- * `bottom`: the strip's bottom edge. The screen's scaling gives its lines a whole number of pixels each, by where they
- * fall, so these are given the same.
+ * The grip's shape, with the strip's line running down round it and back up: the strip's own line
+ * (title-bar.tsx), drawn the same distance inside.
+ * `bottom`: the strip's bottom edge. The screen's scaling gives its line a whole number of pixels, by where it
+ * falls, so this is given the same.
  */
 function GripShape({ bottom }: { bottom: number }) {
   const scale = window.devicePixelRatio;
   const { width: w, height: h, radius: r } = gripPixels();
-  const [end, above, top] = [0, 1, 2].map((v) => Math.round((bottom - v) * scale)) as [number, number, number];
+  const [end, above] = [0, 1].map((v) => Math.round((bottom - v) * scale)) as [number, number];
   const line = end - above;
-  const groove = above - top;
-  /** How much of the strip it's drawn over, to open the lines there. */
-  const over = end - top;
+  /** How much of the strip it's drawn over, to open the line there. */
+  const over = line;
   /** From the strip's line on the left, down round it and up to the line on the right, `i` inside the edge. */
   const edge = (i: number) => `M0 ${-i}H${i}V${h - r}A${r - i} ${r - i} 0 0 0 ${r} ${h - i}H${w - r}A${r - i} ${r - i} 0 0 0 ${w - i} ${h - r}V${-i}H${w}`;
   // (Drawn in screen pixels.)
   return (
     <svg className="pane-grip-shape" width={w / scale} height={(h + over) / scale} viewBox={`0 ${-over} ${w} ${h + over}`} fill="none" style={{ top: -over / scale }}>
       <path className="pane-grip-fill" d={`${edge(0)}V${-over}H0Z`} />
-      <path className="pane-grip-groove" strokeWidth={groove} d={edge(line + groove / 2)} />
       <path className="pane-grip-line" strokeWidth={line} d={edge(line / 2)} />
     </svg>
   );

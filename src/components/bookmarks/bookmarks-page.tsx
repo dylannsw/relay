@@ -184,7 +184,7 @@ export function BookmarksPage({ onOpenSettings }: { onOpenSettings: () => void }
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <PageHeader etched className="gap-1.5 px-3 sm:gap-2 sm:px-4">
+      <PageHeader className="gap-1.5 px-3 sm:gap-2 sm:px-4">
         <PageTitle className="flex-none">Bookmarks</PageTitle>
         {ready && snapshot && (
           <>

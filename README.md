@@ -42,7 +42,7 @@ it's instant and still works offline.
 | 📌 **Bookmarks** | A board of saved links, pictures and videos, kept as ordinary notes and files in `Documents\Relay\Bookmarks`. |
 | 💬 **Chats** | Telegram, through your own API keys: chats and folders, media, stickers, voice messages and reactions. |
 | 🧑‍💻 **Code** | Claude Code and Codex sessions in your project folders, run by the CLIs installed on your PC with their own logins. |
-| 🎨 **Make it yours** | Light, dark or match Windows, a choice of accent color and font. |
+| 🎨 **Make it yours** | A choice of accent color and font. |
 | 🔄 **Updates itself** | Relay checks for new versions and installs them when you say so (Settings → Updates). |
 
 ## Built with

@@ -166,7 +166,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const doneZone = useRef<HTMLDivElement | null>(null);
   const deleteZone = useRef<HTMLDivElement | null>(null);
   const endDrag = useRef<(() => void) | null>(null);
-  /** The page: the dragged copy is drawn in it (not in <body>, which is outside the light content frame in mixed mode). */
+  /** The page: the dragged copy is drawn in it. */
   const page = useRef<HTMLDivElement>(null);
   const halo = useRef<ShockwaveHandle>(null);
 
@@ -520,7 +520,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
 
   return (
     <div ref={page} className="relative flex h-full flex-col overflow-hidden">
-      <PageHeader etched>
+      <PageHeader>
         <PageTitle>Tasks</PageTitle>
       </PageHeader>
       {/* Out of the way while cards are held: the Done and Delete zones take over then. */}
@@ -579,15 +579,12 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
               aria-label={STATUS_META[status].label}
               className={cn(
                 // The overview card's corner (rounded-xl); the cards inside, 6px in, are 6px less.
-                // --column: in light mode the sidebar grey (0.935), a step below the canvas; in dark mode a step
-                // above the page and below the cards. In light mode the cards' outer outline and an inner rim; in
-                // dark mode no outline, the fill alone sets the column off (the border stays, transparent, so
+                // --column: a step above the page and below the cards. No outline, the fill alone sets the column off (the border stays, transparent, so
                 // nothing shifts when a drag target lights it).
-                "flex min-h-0 flex-col rounded-2xl border bg-column inset-shadow-[0_0_0_1px_oklch(0.985_0_0)] dark:border-transparent dark:inset-shadow-none transition-[background-color,border-color,box-shadow] duration-400 ease-(--ease-out-soft)",
-                // Under the pointer: the column's colour pushed toward the text colour (darker in light mode, lighter in
-                // dark). Dark mode barely lifts it (#131314 to about #161617) with a faint 5% hairline, since the column
+                "flex min-h-0 flex-col rounded-2xl border bg-column border-transparent transition-[background-color,border-color,box-shadow] duration-400 ease-(--ease-out-soft)",
+                // Under the pointer: the column's colour pushed toward the text colour. It's barely lifted (#131314 to about #161617) with a faint 5% hairline, since the column
                 // has no outline at rest.
-                target && "border-border-strong dark:border-[oklch(1_0_0/5%)] bg-[color-mix(in_srgb,var(--column)_94%,var(--foreground))] dark:bg-[color-mix(in_srgb,var(--column)_98.5%,var(--foreground))]",
+                target && "border-[oklch(1_0_0/5%)] bg-[color-mix(in_srgb,var(--column)_98.5%,var(--foreground))]",
               )}
             >
               <h2 className="flex h-11 shrink-0 items-center gap-2 px-3.5 text-sm font-semibold">

@@ -6,9 +6,6 @@ const GREY: EventColors = {
   base: "#9e9e9e",
   text: "#000000",
   muted: "#1f1f1f",
-  lightBg: "#efefef",
-  lightText: "#575757",
-  lightMuted: "#7a7a7a",
   darkBg: "#4a4a4a",
   darkText: "#f0f0f0",
   darkMuted: "#cfcfcf",
@@ -23,10 +20,10 @@ const GREY: EventColors = {
  * - declined: outlined, faded, struck through (the strike is on the title)
  * - selected (its details are open): the calendar's solid color
  */
-export function eventStyle(e: CalendarEvent, cal: CalendarInfo | undefined, dark: boolean, selected: boolean): CSSProperties {
+export function eventStyle(e: CalendarEvent, cal: CalendarInfo | undefined, selected: boolean): CSSProperties {
   const c = cal?.colors ?? GREY;
-  const bg = dark ? c.darkBg : c.lightBg;
-  const fg = dark ? c.darkText : c.lightText;
+  const bg = c.darkBg;
+  const fg = c.darkText;
   // The card's edge (CARD_EDGE in calendar-page.tsx) and the lighter second lines.
   const vars = (bar: string, muted: string) => ({ "--event-bar": bar, "--event-muted": muted }) as CSSProperties;
   if (selected) {
@@ -38,7 +35,7 @@ export function eventStyle(e: CalendarEvent, cal: CalendarInfo | undefined, dark
       zIndex: 5,
     };
   }
-  const muted = dark ? c.darkMuted : c.lightMuted;
+  const muted = c.darkMuted;
   switch (e.myResponse) {
     case "needsAction":
       return { ...vars(c.base, muted), backgroundColor: "var(--background)", color: fg, border: `1px dashed ${c.base}` };
@@ -66,15 +63,15 @@ export function eventStyle(e: CalendarEvent, cal: CalendarInfo | undefined, dark
  * A new event that isn't saved yet: a see-through wash of the calendar's colour with a dashed
  * edge, so it reads as "not there yet" next to real events.
  */
-export function draftStyle(cal: CalendarInfo | undefined, dark: boolean): CSSProperties {
+export function draftStyle(cal: CalendarInfo | undefined): CSSProperties {
   const c = cal?.colors ?? GREY;
   return {
     "--event-bar": c.base,
-    "--event-muted": dark ? c.darkMuted : c.lightMuted,
-    backgroundColor: `color-mix(in srgb, ${c.base} ${dark ? 24 : 16}%, transparent)`,
+    "--event-muted": c.darkMuted,
+    backgroundColor: `color-mix(in srgb, ${c.base} 24%, transparent)`,
     border: `1px dashed ${c.base}`,
     boxShadow: "none",
-    color: dark ? c.darkText : c.lightText,
+    color: c.darkText,
     zIndex: 5,
   } as CSSProperties;
 }

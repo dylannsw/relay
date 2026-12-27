@@ -2,7 +2,6 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { AnimatePresence, LayoutGroup, animate, motion, useMotionValue, useSpring, useVelocity, type MotionValue } from "motion/react";
 import { IconChevronLeft, IconChevronRight, IconMapPin, IconRepeat, IconTrash } from "@tabler/icons-react";
 import { CalendarIcon } from "@/components/icons";
-import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
 import { ease, glide, smooth, tilt, trail } from "@/lib/motion";
 import { Button } from "@/components/ui/button";
@@ -177,8 +176,6 @@ function savedHour(): number {
 export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const cal = useCalendars();
   const ev = useCalendarEvents();
-  const { resolvedTheme } = useTheme();
-  const dark = resolvedTheme === "dark";
 
   const [days, setDays] = useState(savedDays);
   const [hour, setHour] = useState(savedHour);
@@ -1009,7 +1006,7 @@ export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void })
                               width: (z - a) * colW - 5,
                               top: STRIP_TOP + b.lane * (BAR + BAR_GAP),
                               height: BAR,
-                              ...(isDraft ? draftStyle(barCal, dark) : eventStyle(b.event, barCal, dark, selected === b.event.id || picked.has(b.event.id))),
+                              ...(isDraft ? draftStyle(barCal) : eventStyle(b.event, barCal, selected === b.event.id || picked.has(b.event.id))),
                             }}
                           >
                             <span data-label className="truncate">{b.event.title}</span>
@@ -1065,7 +1062,6 @@ export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void })
                       placed={placedFor(d, timedByDay.get(i) ?? NO_EVENTS)}
                       hour={hour}
                       calendars={calendars}
-                      dark={dark}
                       selected={selected}
                       picked={pickedEvents}
                       ghostEnters={ghostEnters}
@@ -1146,7 +1142,6 @@ export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void })
           key={lifted.event.id}
           event={moving ? { ...moving.event, ...withTimes(dragTimes(moving)!) } : landing!.event}
           calendar={calendars.get(lifted.event.calendarId)}
-          dark={dark}
           selected={selected === lifted.event.id || picked.has(lifted.event.id)}
           label={moving ? landingLabel(moving) : landing!.label}
           x={liftX}
@@ -1177,11 +1172,10 @@ function landingLabel(d: Extract<Drag, { kind: "move" }>): string {
 const TRAIL = trail;
 const TILT = tilt;
 
-function LiftedEvent({ event, calendar, dark, selected, label, x, y, w, h, landing, onLanded }: {
+function LiftedEvent({ event, calendar, selected, label, x, y, w, h, landing, onLanded }: {
   /** The event at the times it would land on (so the card reads as it will once dropped). */
   event: CalendarEvent;
   calendar: CalendarInfo | undefined;
-  dark: boolean;
   /** Drawn selected, as the grid will draw it (its panel is open, or it's picked). */
   selected: boolean;
   label: string;
@@ -1255,7 +1249,7 @@ function LiftedEvent({ event, calendar, dark, selected, label, x, y, w, h, landi
   // the end is invisible. Only the outer shadow differs: a deep one while held, easing into the
   // real card's own (the selected lift, or none) as it lands.
   const isDraft = event.id === DRAFT_ID;
-  const look = isDraft ? draftStyle(calendar, dark) : eventStyle(event, calendar, dark, selected);
+  const look = isDraft ? draftStyle(calendar) : eventStyle(event, calendar, selected);
   const edge = isDraft || selected ? "inset 0 0 0 1px transparent" : CARD_EDGE_SHADOW;
   const outer = !landing ? HELD_SHADOW : selected ? "var(--shadow-lift)" : NO_SHADOW;
   return (
@@ -1307,7 +1301,7 @@ function MonthTitle({ month, year }: { month: string; year: string }) {
 
 function CalendarHeader({ title, children }: { title: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <PageHeader etched>
+    <PageHeader>
       <PageTitle>{title}</PageTitle>
       {children}
     </PageHeader>
@@ -1354,11 +1348,10 @@ function CardBody({ event: e, height }: { event: CalendarEvent; height: number }
 }
 
 /** One day's timed events, side by side where they overlap. Yours can be dragged and resized. */
-const DayEvents = memo(function DayEvents({ placed, hour, calendars, dark, selected, picked, ghostEnters, resizing, placeholder, hidden, onClick, onOpen, onDeleted, onPointerDown }: {
+const DayEvents = memo(function DayEvents({ placed, hour, calendars, selected, picked, ghostEnters, resizing, placeholder, hidden, onClick, onOpen, onDeleted, onPointerDown }: {
   placed: Placed[];
   hour: number;
   calendars: Map<string, CalendarInfo>;
-  dark: boolean;
   selected: string | null;
   /** The events picked with Ctrl+click, drawn as selected. */
   picked: CalendarEvent[];
@@ -1419,7 +1412,7 @@ const DayEvents = memo(function DayEvents({ placed, hour, calendars, dark, selec
               height,
               left: resizing === e.id ? "2px" : `calc(${(p.col / p.cols) * 100}% + 2px)`,
               width: resizing === e.id ? "calc(100% - 5px)" : `calc(${100 / p.cols}% - 5px)`,
-              ...(isDraft ? draftStyle(cal, dark) : eventStyle(e, cal, dark, selected === e.id || isPicked)),
+              ...(isDraft ? draftStyle(cal) : eventStyle(e, cal, selected === e.id || isPicked)),
               ...(e.id === hidden ? { opacity: 0 } : null),
             }}
           >

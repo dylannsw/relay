@@ -94,7 +94,7 @@ export function HomeOverview(p: OverviewProps) {
           {s ? <Delta change={s.previousWeek - s.weekBeforeLast} versus="vs last week" /> : "Connect your vault"}
         </Stat>
         <Stat
-          icon={<Fire weight="bold" className="ph-icon text-(--home)" />}
+          icon={<Fire weight="bold" className="text-(--home)" />}
           label="Current Streak"
           value={s ? plural(s.currentStreak, "day") : "–"}
           onClick={p.onOpenTasks}
@@ -115,7 +115,7 @@ export function HomeOverview(p: OverviewProps) {
               : `in ${plural(p.accountsWithUnread, "inbox", "inboxes")}`}
         </Stat>
         <Stat
-          icon={<CalendarDot weight="bold" className="ph-icon text-[#03a4f4]" />}
+          icon={<CalendarDot weight="bold" className="text-[#03a4f4]" />}
           label="Events Today"
           value={p.events ? p.events.count.toLocaleString() : "–"}
           onClick={p.onOpenCalendar}
@@ -171,8 +171,8 @@ export function Delta({ change, versus }: { change: number; versus: string }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5" style={{ "--delta": color } as React.CSSProperties}>
       <span className="flex size-4 shrink-0 items-center justify-center rounded-sm bg-(--delta)">
-        {/* White on the colour in light mode; a dark arrow on it in dark mode, as in the reference. */}
-        <Icon className="size-3 stroke-[length:1.75px]! text-white dark:text-black/75" />
+        {/* A dark arrow on the colour, as in the reference. */}
+        <Icon className="size-3 stroke-[length:1.75px]! text-black/75" />
       </span>
       {/* One line of text: the number, a plain space, then what it's compared with. */}
       <span data-label className="truncate">

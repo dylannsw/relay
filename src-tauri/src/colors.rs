@@ -12,13 +12,10 @@ pub const TEXT_CONTRAST: f64 = 4.5;
 /// Contrast for the lighter second lines (time, location).
 pub const MUTED_CONTRAST: f64 = 3.0;
 
-/// The surfaces tinted fills are mixed toward. Light is the app's white background;
-/// dark is close to the dark theme's cards (oklch 0.205 ≈ #171717).
-const LIGHT_SURFACE: Rgb = Rgb(1.0, 1.0, 1.0);
+/// The surface tinted fills are mixed toward, close to the app's cards (oklch 0.205 ≈ #171717).
 const DARK_SURFACE: Rgb = Rgb(0.090, 0.090, 0.090);
 
 /// How much of the calendar color goes into the tinted fills.
-const LIGHT_TINT: f64 = 0.22;
 const DARK_TINT: f64 = 0.38;
 
 /// Grey, used when a calendar has no color or an unreadable one.
@@ -32,11 +29,7 @@ pub struct EventColors {
     /// Title and second-line text on `base`.
     pub text: String,
     pub muted: String,
-    /// A pale tint for events in the light theme, and its text.
-    pub light_bg: String,
-    pub light_text: String,
-    pub light_muted: String,
-    /// A deep tint for events in the dark theme, and its text.
+    /// A deep tint for events, and its text.
     pub dark_bg: String,
     pub dark_text: String,
     pub dark_muted: String,
@@ -47,15 +40,11 @@ struct Rgb(f64, f64, f64);
 
 pub fn event_colors(hex: &str) -> EventColors {
     let base = parse_hex(hex).unwrap_or_else(|| parse_hex(FALLBACK).expect("valid fallback"));
-    let light_bg = mix(base, LIGHT_SURFACE, LIGHT_TINT);
     let dark_bg = mix(base, DARK_SURFACE, DARK_TINT);
     EventColors {
         base: to_hex(base),
         text: to_hex(readable_on(base, base, TEXT_CONTRAST)),
         muted: to_hex(readable_on(base, base, MUTED_CONTRAST)),
-        light_bg: to_hex(light_bg),
-        light_text: to_hex(readable_on(light_bg, base, TEXT_CONTRAST)),
-        light_muted: to_hex(readable_on(light_bg, base, MUTED_CONTRAST)),
         dark_bg: to_hex(dark_bg),
         dark_text: to_hex(readable_on(dark_bg, base, TEXT_CONTRAST)),
         dark_muted: to_hex(readable_on(dark_bg, base, MUTED_CONTRAST)),
@@ -213,7 +202,7 @@ mod tests {
         ];
         for hex in samples {
             let c = event_colors(hex);
-            for (bg, fg, muted) in [(&c.base, &c.text, &c.muted), (&c.light_bg, &c.light_text, &c.light_muted), (&c.dark_bg, &c.dark_text, &c.dark_muted)] {
+            for (bg, fg, muted) in [(&c.base, &c.text, &c.muted), (&c.dark_bg, &c.dark_text, &c.dark_muted)] {
                 let r = ratio(bg, fg);
                 assert!(r >= TEXT_CONTRAST, "{hex}: title {fg} on {bg} is only {r:.2}:1");
                 let m = ratio(bg, muted);
@@ -225,9 +214,9 @@ mod tests {
 
     #[test]
     fn text_keeps_the_calendar_hue() {
-        // A blue calendar gets dark blue text on its pale tint, not black.
+        // A blue calendar gets light blue text on its deep tint, not white.
         let c = event_colors("#4986e7");
-        let (h, s, _) = to_hsl(parse_hex(&c.light_text).unwrap());
+        let (h, s, _) = to_hsl(parse_hex(&c.dark_text).unwrap());
         let (base_h, _, _) = to_hsl(parse_hex("#4986e7").unwrap());
         assert!((h - base_h).abs() < 0.02, "hue drifted: {h} vs {base_h}");
         assert!(s > 0.3);

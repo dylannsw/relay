@@ -18,11 +18,8 @@ import { Button } from "@/components/ui/button";
 import { GradientButton } from "@/components/ui/gradient-button";
 import { setStatus, useTelegram } from "@/telegram/store";
 import appIcon from "../../../app-icon.svg";
-import lakeDark from "../../assets/telegram/lake-dark.webp";
-import lakeLight from "../../assets/telegram/lake-light.webp";
-
 /** Someone sitting on a hill, in the same dots as the browser's desk. */
-const LAKE = { dark: lakeDark, light: lakeLight };
+import lake from "../../assets/telegram/lake-dark.webp";
 
 /** Telegram's logo on its blue, at the size of an app icon. */
 export function TelegramMark() {
@@ -37,7 +34,7 @@ export function TelegramMark() {
 export function TelegramCard({ onConnect }: { onConnect: () => void }) {
   const { status } = useTelegram();
   const [busy, setBusy] = useState(false);
-  if (!status) return <PictureCardFrame picture={LAKE} />;
+  if (!status) return <PictureCardFrame picture={lake} />;
 
   const run = async (step: () => ReturnType<typeof api.telegram.signOut>) => {
     setBusy(true);
@@ -55,7 +52,7 @@ export function TelegramCard({ onConnect }: { onConnect: () => void }) {
     const handle = me && (me.username ? `@${me.username}` : me.phone);
     return (
       <PictureCard
-        picture={LAKE}
+        picture={lake}
         icons={<TelegramMark />}
         title={me ? `Signed in as ${me.name}` : "Signed in to Telegram"}
         text={`${handle ? `Telegram is connected as ${handle}.` : "Telegram is connected."} Signing out keeps your chats in Telegram.`}
@@ -66,7 +63,7 @@ export function TelegramCard({ onConnect }: { onConnect: () => void }) {
   const offline = status.stage === "offline";
   return (
     <PictureCard
-      picture={LAKE}
+      picture={lake}
       icons={
         <>
           <TelegramMark />

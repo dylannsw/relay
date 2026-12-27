@@ -169,7 +169,7 @@ export function ChatsPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader etched className="gap-2">
+      <PageHeader className="gap-2">
         {tg.folders.length > 0 ? (
           <>
             <h1 className="sr-only">Chats</h1>

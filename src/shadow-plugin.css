@@ -30,26 +30,10 @@
     0 3px 6px 0 rgba(0, 0, 0, 0.03);
 }
 
-/* The ring's hairline: black in light mode, white in dark (the ring paints on the page behind). */
+/* The ring's hairline (the ring paints on the page behind). styles.css sets Relay's own, quieter one. */
 :root {
-  --smooth-ring-color: rgba(0, 0, 0, 0.05);
-  --smooth-ring-width: theme(--default-ring-width, 1px);
-}
-
-@supports (color: light-dark(black, white)) {
-  :root {
-    --smooth-ring-color: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.18));
-  }
-}
-
-.light,
-[data-theme='light'] {
-  --smooth-ring-color: rgba(0, 0, 0, 0.05);
-}
-
-.dark,
-[data-theme='dark'] {
   --smooth-ring-color: rgba(255, 255, 255, 0.18);
+  --smooth-ring-width: theme(--default-ring-width, 1px);
 }
 
 @utility smooth-shadow-ring {

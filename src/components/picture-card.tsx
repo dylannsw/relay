@@ -1,24 +1,15 @@
 import type { ReactNode } from "react";
-import { cn } from "@/lib/utils";
-import deskDark from "../assets/browser/desk-dark.webp";
-import deskLight from "../assets/browser/desk-light.webp";
+import desk from "../assets/browser/desk-dark.webp";
 
+/** A picture drawn as dots on a 4px grid, 372 by 232px (saved at twice that). Never scaled, only cropped, so the dots stay even. */
 const PICTURE = "absolute right-0 bottom-0 h-58 w-93 max-w-none";
-
-/** A picture drawn as dots on a 4px grid, 372 by 232px (saved at twice that), one for each theme. */
-export interface DottedPicture {
-  dark: string;
-  light: string;
-}
-
-const DESK: DottedPicture = { dark: deskDark, light: deskLight };
 
 /**
  * The card at the top of a Settings page for something Relay connects to: its icons, a title, a line of text and
  * a button on the left, a dotted picture on the right (the desk, unless it has its own). Keep `text` to two lines
  * in every state, so the card keeps its height when the state changes.
  */
-export function PictureCard({ icons, title, text, action, picture }: { icons: ReactNode; title: ReactNode; text: ReactNode; action: ReactNode; picture?: DottedPicture }) {
+export function PictureCard({ icons, title, text, action, picture }: { icons: ReactNode; title: ReactNode; text: ReactNode; action: ReactNode; picture?: string }) {
   return (
     <PictureCardFrame picture={picture}>
       <div className="flex items-center gap-2.5">{icons}</div>
@@ -30,21 +21,11 @@ export function PictureCard({ icons, title, text, action, picture }: { icons: Re
 }
 
 /** The same card with nothing on its left yet, while the state it shows is loading. */
-export function PictureCardFrame({ children, picture = DESK }: { children?: ReactNode; picture?: DottedPicture }) {
+export function PictureCardFrame({ children, picture = desk }: { children?: ReactNode; picture?: string }) {
   return (
     <div className="grid min-h-58.5 grid-cols-2 overflow-hidden rounded-xl border">
-      <div data-lit-card="" className="relative flex min-w-0 flex-col items-start p-6 dark:[--media-a:rgb(255_255_255/50%)]">{children}</div>
-      <div aria-hidden className="relative overflow-hidden"><Dots picture={picture} /></div>
+      <div data-lit-card="" className="relative flex min-w-0 flex-col items-start p-6 [--media-a:rgb(255_255_255/50%)]">{children}</div>
+      <div aria-hidden className="relative overflow-hidden"><img src={picture} alt="" draggable={false} className={PICTURE} /></div>
     </div>
-  );
-}
-
-/** Never scaled, only cropped, so the dots stay even. */
-function Dots({ picture: { dark, light } }: { picture: DottedPicture }) {
-  return (
-    <>
-      <img src={light} alt="" draggable={false} className={cn(PICTURE, "dark:hidden")} />
-      <img src={dark} alt="" draggable={false} className={cn(PICTURE, "not-dark:hidden")} />
-    </>
   );
 }

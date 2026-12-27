@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { framePage } from "@/lib/frame-page";
 import { IconChartDots3, IconCopy, IconDots, IconFileCode, IconPhoto } from "@tabler/icons-react";
-import { useTheme } from "next-themes";
 import { openLink } from "@/browser/links";
 import { toast } from "sonner";
 import { toastError } from "@/lib/toast-error";
@@ -43,61 +42,45 @@ const RAMPS: Record<string, string[]> = {
 };
 
 /**
- * `c-{ramp}` on a shape or a group: light is the 50 fill, 600 stroke, 800 title and 600 subtitle;
- * dark the 800 fill, 200 stroke, 100 title and 200 subtitle. Direct children only, as in the app.
+ * `c-{ramp}` on a shape or a group: the app's dark look, the 800 fill,
+ * 200 stroke, 100 title and 200 subtitle. Direct children only, as in the app.
  */
-const rampCss = (dark: boolean) =>
+const rampCss = () =>
   Object.entries(RAMPS)
-    .map(([name, [s50, s100, s200, , s600, s800]]) => {
-      const [fill, stroke, title, sub] = dark ? [s800, s200, s100, s200] : [s50, s600, s800, s600];
+    .map(([name, [, s100, s200, , , s800]]) => {
       const shape = `rect,circle,ellipse,polygon`;
       return (
-        `${shape.split(",").map((s) => `${s}.c-${name},.c-${name}>${s}`).join(",")}{fill:${fill};stroke:${stroke}}` +
-        `.c-${name}>.t,.c-${name}>.th{fill:${title}}.c-${name}>.ts{fill:${sub}}`
+        `${shape.split(",").map((s) => `${s}.c-${name},.c-${name}>${s}`).join(",")}{fill:${s800};stroke:${s200}}` +
+        `.c-${name}>.t,.c-${name}>.th{fill:${s100}}.c-${name}>.ts{fill:${s200}}`
       );
     })
     .join("");
 
 /**
  * Relay's own colours and font where the visual sits, for the app's variable names. Read off the
- * visual's own element: in the mixed theme the sidebar is dark and the conversation light.
+ * visual's own element.
  */
-type Tokens = { bg: string; card: string; muted: string; fg: string; mutedFg: string; border: string; font: string; dark: boolean };
+type Tokens = { bg: string; card: string; muted: string; fg: string; mutedFg: string; border: string; font: string };
 function relayTokens(el: Element): Tokens {
   const css = getComputedStyle(el);
   const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
-  const bg = v("--background", "#fff");
   return {
-    bg,
-    card: v("--card", "#fafafa"),
-    muted: v("--muted", "#f5f5f5"),
-    fg: v("--foreground", "#222"),
-    mutedFg: v("--muted-foreground", "#666"),
-    border: v("--border", "rgba(0,0,0,.1)"),
+    bg: v("--background", "#0e0e0f"),
+    card: v("--card", "#1f1f1f"),
+    muted: v("--muted", "#1f1f1f"),
+    fg: v("--foreground", "#f2f2f2"),
+    mutedFg: v("--muted-foreground", "#999"),
+    border: v("--border", "rgba(255,255,255,.08)"),
     font: css.fontFamily || "system-ui, sans-serif",
-    dark: luminance(bg) < 0.4,
   };
-}
-
-/** How light a CSS colour is, 0 to 1, by drawing it (any syntax: oklch, hex, rgb). */
-function luminance(color: string) {
-  const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  if (!c) return 1;
-  c.fillStyle = color;
-  c.fillRect(0, 0, 1, 1);
-  const [r, g, b] = c.getImageData(0, 0, 1, 1).data;
-  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
 
 /** The app's stylesheet for visuals, rebuilt: variables, SVG classes, form controls. */
 function hostCss(t: Tokens) {
-  const dark = t.dark;
-  const role = dark
-    ? { accent: "#85B7EB", danger: "#F09595", success: "#97C459", warning: "#EF9F27", bgA: "rgba(55,138,221,.2)", bgD: "rgba(226,75,74,.2)", bgS: "rgba(99,153,34,.2)", bgW: "rgba(239,159,39,.2)" }
-    : { accent: "#185FA5", danger: "#A32D2D", success: "#3B6D11", warning: "#854F0B", bgA: "rgba(55,138,221,.13)", bgD: "rgba(226,75,74,.13)", bgS: "rgba(99,153,34,.13)", bgW: "rgba(239,159,39,.16)" };
-  const ink = dark ? "255,255,255" : "0,0,0";
-  return `:root{color-scheme:${dark ? "dark" : "light"};
---surface-0:${t.muted};--surface-1:${t.bg};--surface-2:${t.card};--surface-3:${t.card};--surface-popover:${t.card};--bg-neutral:rgba(${ink},${dark ? ".06" : ".04"});
+  const role = { accent: "#85B7EB", danger: "#F09595", success: "#97C459", warning: "#EF9F27", bgA: "rgba(55,138,221,.2)", bgD: "rgba(226,75,74,.2)", bgS: "rgba(99,153,34,.2)", bgW: "rgba(239,159,39,.2)" };
+  const ink = "255,255,255";
+  return `:root{color-scheme:dark;
+--surface-0:${t.muted};--surface-1:${t.bg};--surface-2:${t.card};--surface-3:${t.card};--surface-popover:${t.card};--bg-neutral:rgba(${ink},.06);
 --text-primary:${t.fg};--text-secondary:${t.mutedFg};--text-muted:${t.mutedFg};
 --text-accent:${role.accent};--text-danger:${role.danger};--text-success:${role.success};--text-warning:${role.warning};
 --bg-accent:${role.bgA};--bg-danger:${role.bgD};--bg-success:${role.bgS};--bg-warning:${role.bgW};
@@ -119,7 +102,7 @@ svg{font-family:var(--font-sans);max-width:100%;display:block}
 .node{cursor:pointer}.node:hover{opacity:.82}
 .arr{stroke:var(--text-secondary);stroke-width:1.5;fill:none}
 .leader{stroke:var(--text-secondary);stroke-width:.5;stroke-dasharray:3 3;fill:none}
-${rampCss(dark)}
+${rampCss()}
 button{font:inherit;font-size:14px;line-height:1.4;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:var(--radius);border:.5px solid var(--border-strong);background:transparent;color:var(--text-primary);cursor:pointer;transition:background .15s,transform .1s}
 button:hover{background:var(--fill-ghost-hover)}button:active{transform:scale(.98)}
 input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea{font:inherit;font-size:14px;height:36px;padding:0 10px;border-radius:var(--radius);border:.5px solid var(--border-strong);background:var(--surface-2);color:var(--text-primary)}
@@ -160,7 +143,7 @@ post({png:cv.toDataURL("image/png")})}catch(err){post({captureError:String(err&&
 
 /** The visual as a page of its own: the app's stylesheet, then the widget. */
 function page(code: string, t: Tokens, bridge: boolean) {
-  return `<!DOCTYPE html><html data-mode="${t.dark ? "dark" : "light"}"><head><meta charset="utf-8">${ICON_FONT}<style>${hostCss(t)}</style></head><body>${code}${bridge ? BRIDGE : ""}</body></html>`;
+  return `<!DOCTYPE html><html data-mode="dark"><head><meta charset="utf-8">${ICON_FONT}<style>${hostCss(t)}</style></head><body>${code}${bridge ? BRIDGE : ""}</body></html>`;
 }
 
 /** A visual's file name, from its snake_case title. */
@@ -178,13 +161,12 @@ const FRAME_START = 160;
 export function Visual({ item }: { item: AgentToolItem }) {
   const code = typeof item.input?.widget_code === "string" ? item.input.widget_code : "";
   const title = typeof item.input?.title === "string" ? item.input.title : "visual";
-  const { theme, resolvedTheme } = useTheme();
   const box = useRef<HTMLDivElement>(null);
-  // Read once the box is on the page, and again when the theme changes.
+  // Read once the box is on the page.
   const [tokens, setTokens] = useState<Tokens | null>(null);
   useLayoutEffect(() => {
     if (box.current) setTokens(relayTokens(box.current));
-  }, [theme, resolvedTheme]);
+  }, []);
   const doc = useMemo(() => (tokens ? page(code, tokens, true) : ""), [code, tokens]);
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(FRAME_START);

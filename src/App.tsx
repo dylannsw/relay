@@ -1214,8 +1214,8 @@ export default function App() {
 
       {/* The window-wide shockwave: over the whole app (title bar, sidebar, page) and under toasts. It
           frames itself against this box, takes the window's corners for its edge line, and lights the
-          borders of everything in the app. Absolute with no z-index, so it's not a stacking context: in dark
-          mode the rings screen-blend, which would isolate a stacking context round them and leave the bend
+          borders of everything in the app. Absolute with no z-index, so it's not a stacking context: the
+          rings screen-blend, which would isolate a stacking context round them and leave the bend
           nothing behind it to warp. The layers carry the z-index instead. */}
       <div aria-hidden className="pointer-events-none absolute inset-0">
         <Shockwave ref={windowHalo} radii={windowCorners} scope={() => document.body} layerZ="z-(--z-shockwave)" />

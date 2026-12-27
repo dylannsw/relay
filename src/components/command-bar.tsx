@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
-import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { toastError } from "@/lib/toast-error";
 import {
@@ -15,7 +14,6 @@ import {
   IconChecklist,
   IconChevronLeft,
   IconChevronRight,
-  IconCircleHalf2,
   IconCornerDownLeft,
   IconEdit,
   IconFilter,
@@ -23,7 +21,6 @@ import {
   IconInbox,
   IconLayoutSidebar,
   IconLink,
-  IconMoon,
   IconRefresh,
   IconSearch,
   IconHistory,
@@ -32,7 +29,6 @@ import {
   IconSmartHome,
   IconSparkles,
   IconStar,
-  IconSun,
   IconX,
   type TablerIcon, IconTerminal2, IconWorld } from "@tabler/icons-react";
 import { IconSwap } from "@/components/icon-swap";
@@ -304,7 +300,6 @@ function OptionRow({ row, label, icon, rowRef, onStep, held, value, valueColor }
  * ">" shows commands only.
  */
 function CommandPanel(p: Props & { onRemoved: () => void }) {
-  const { resolvedTheme, setTheme } = useTheme();
   const { toggleSidebar } = useSidebar();
   const [query, setQuery] = useState("");
   /** The text the bar opened with: the list stays short until it changes. */
@@ -594,16 +589,6 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
       { id: "unread", label: "Show unread only", keywords: "filter", icon: <IconFilter />, run: () => p.onFilter("unread") },
       { id: "starred", label: "Show starred", keywords: "filter flagged", icon: <IconStar />, run: () => p.onFilter("starred") },
       { id: "all", label: "Show all mail", keywords: "filter clear", icon: <IconInbox />, run: () => p.onFilter("all") },
-      // A command for each theme other than the current one.
-      ...(
-        [
-          { id: "theme-light", theme: "light", label: "Switch to light theme", icon: <IconSun /> },
-          { id: "theme-dark", theme: "dark", label: "Switch to dark theme", icon: <IconMoon /> },
-          { id: "theme-mixed", theme: "mixed", label: "Switch to mixed theme", icon: <IconCircleHalf2 /> },
-        ] as const
-      )
-        .filter((t) => t.theme !== resolvedTheme)
-        .map(({ theme, ...t }) => ({ ...t, keywords: "appearance mode", run: () => setTheme(theme) })),
       { id: "sidebar", label: "Toggle sidebar", keywords: "hide show", icon: <IconLayoutSidebar />, fixedKey: "alt+d", run: toggleSidebar },
       { id: "reopen-tab", label: "Reopen closed tab", keywords: "restore undo close last recently browser page", icon: <IconArrowBackUp />, shortcut: "reopenTab", run: reopenTab },
       { id: "history", label: "Open history", keywords: "library visited pages browsing recent sites", icon: <IconHistory />, shortcut: "history", run: () => toggleLibrary("history") },
@@ -617,7 +602,7 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
       { id: "new-bookmark-board", label: "New bookmark board", keywords: "create collection bookmarks", icon: <IconBookmark />, run: () => openBookmarkDialog({ kind: "board" }) },
       { id: "bookmark-settings", label: "Bookmark settings", keywords: "bookmarks preferences folder appearance", icon: <IconBookmark />, run: () => p.onSettings("bookmarks") },
     ],
-    [p.onCompose, p.onSync, p.onFilter, p.onSettings, onModeChange, resolvedTheme, setTheme, toggleSidebar, bookmarksReady],
+    [p.onCompose, p.onSync, p.onFilter, p.onSettings, onModeChange, toggleSidebar, bookmarksReady],
   );
 
   const destinations: Entry[] = useMemo(() => {

@@ -9,14 +9,14 @@
 @import "streamdown/styles.css";
 @source "../node_modules/streamdown/dist/*.js";
 
-/* Dark covers the whole app in Dark, and everything outside the frames in Mixed (the framed
-   content, marked .frame, stays light there, and so do dialogs, menus and popovers: keep the
-   popup list here in step with the three .mixed rules below). The command bar is a dialog, so it follows too. */
-@custom-variant dark (&:is(.dark *, .mixed *):not(.mixed .frame, .mixed .frame *, .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]), .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) *));
+/* Relay is dark only (<html class="dark"> in index.html and menu.html). `dark:` stays because the stock shadcn
+   components and streamdown are written with it. The class is repeated so a dark: utility still wins over a plain or
+   hover: one. (Light and Mixed are kept on the archive/light-mixed-themes branch.) */
+@custom-variant dark (&:is(.dark.dark.dark *));
 
 /* The one red for "down" and "now": Home's falling-delta badge and the calendar's current-time line. */
 :root {
-    /* Selected text, the same in every theme: the highlight from the personal Zen theme
+    /* Selected text, the highlight from the personal Zen theme
        (zzz-my-arc/selection.css). */
     --selection: #83e0ff;
     --selection-foreground: #0982d5;
@@ -126,7 +126,6 @@
     --color-popover: var(--popover);
     --color-card-foreground: var(--card-foreground);
     --color-card: var(--card);
-    --color-card-highlight: var(--card-highlight);
     --color-canvas: var(--canvas);
     --color-column: var(--column);
     --color-card-hover: var(--card-hover);
@@ -153,143 +152,13 @@
     --shadow-lift: 0 2px 8px rgb(0 0 0 / 0.18);
 }
 
-:root,
-/* Mixed theme: the framed content (main panel, email/compose/settings cards) keeps the light
-   colours, and so do the popups (dialogs, sheets, popovers, menus, selects, tooltips), wherever they open. */
-.mixed .frame,
-.mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) {
-    color-scheme: light;
-    --smooth-ring-color: rgba(0, 0, 0, 0.05);
+:root {
+    color-scheme: dark;
     /* Relay's accent: the logo blue. Filled buttons, checked boxes, links and unread dots.
        The fallback is the default accent, ACCENTS[0] in src/appearance.ts; keep the two in step. */
-    --brand: var(--accent-light, #3ea4e0);
+    --brand: var(--accent-color, #3ea4e0);
     /* Text on the accent: white, or near-black when a light custom colour needs it. */
-    --brand-foreground: var(--accent-light-fg, oklch(0.985 0 0));
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.34 0 0);
-    /* Cards are a step off white, so the white rim just inside their edge (--card-highlight)
-       reads as light catching it. They sit on --canvas, a step darker again, where a view is a
-       list of cards (mail, drafts, Home); text-heavy views keep the white --background. */
-    --card: oklch(0.985 0 0);
-    --card-foreground: oklch(0.34 0 0);
-    --card-highlight: oklch(1 0 0);
-    --canvas: oklch(0.965 0 0);
-    /* Tasks' columns: the sidebar grey, a step below the canvas. */
-    --column: var(--sidebar);
-    --card-hover: color-mix(in srgb, var(--accent) 50%, var(--card));
-    /* The track behind every segmented control (TabsList), the same shade as the box round split tabs. */
-    --track: var(--sidebar-well);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.34 0 0);
-    --primary: var(--brand);
-    --primary-foreground: var(--brand-foreground);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.34 0 0);
-    --muted: oklch(0.97 0 0);
-    /* The Zen browser theme's light-bar ink (my-arc): a grey with a faint blue cast. */
-    --muted-foreground: hsl(240 3.5% 40%);
-    /* The Code page's step lines (ui/trace.tsx): a step dimmer than muted so they sit back from
-       the reply text; 4.8:1 on --canvas. */
-    --trace-foreground: hsl(240 3.5% 42%);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.34 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    /* Focus: a light cyan-blue hairline around whatever has keyboard focus (not the accent). */
-    --focus: oklch(0.72 0.12 222);
-    --ring: var(--focus);
-    /* Status: done/going, needs attention, for your information. (Danger is --destructive.) */
-    --success: oklch(0.596 0.145 163.2);
-    --warning: oklch(0.666 0.179 58.3);
-    --info: oklch(0.546 0.245 262.9);
-    /* Links in message text. */
-    --link: oklch(0.588 0.158 242);
-    /* Tagged people in message text: the accent colour. */
-    --mention: var(--brand);
-    /* A selected (ticked) card: its frame, and the card colour tinted the same way. */
-    --selected-border: oklch(0.746 0.16 232.661);
-    --selected: color-mix(in srgb, var(--card) 92%, var(--selected-border));
-    --selected-hover: color-mix(in srgb, var(--card) 89%, var(--selected-border));
-    /* Fills over a surface, in three strengths: under the pointer, held down, and switched on. */
-    --tint-hover: color-mix(in oklab, var(--foreground) 7%, transparent);
-    --tint-pressed: color-mix(in oklab, var(--foreground) 10%, transparent);
-    --tint-active: color-mix(in oklab, var(--foreground) 12%, transparent);
-    /* A step up from --border (a hovered card), and a focused text field's quiet edge. */
-    --border-strong: color-mix(in oklab, var(--foreground) 15%, transparent);
-    --field-focus: color-mix(in oklab, var(--foreground) 20%, transparent);
-    /* An incoming chat bubble: a light grey that stays solid over whatever is behind it, with a
-       hairline frame softened 30% toward its fill. Yours: the same as in Dark, your accent colour
-       with its own text colour, in a rim of the accent lifted toward white. */
-    --bubble: color-mix(in srgb, var(--foreground) 4%, var(--background));
-    --bubble-border: color-mix(in oklab, var(--border) 70%, var(--bubble));
-    --bubble-out: var(--primary);
-    --bubble-out-border: color-mix(in oklab, var(--bubble-out) 80%, #fff);
-    /* A reply quoted in your bubble: a wash of the bubble's text colour over it, with that text colour. */
-    --quote-out: color-mix(in srgb, var(--primary-foreground) 16%, transparent);
-    --quote-out-foreground: var(--primary-foreground);
-    /* Text inside your bubble: white (or whatever reads) on the accent, as in Dark. */
-    --bubble-out-foreground: var(--primary-foreground);
-    --bubble-out-muted: color-mix(in srgb, var(--primary-foreground) 78%, transparent);
-    --bubble-out-link: var(--primary-foreground);
-    --bubble-out-mention: var(--primary-foreground);
-    /* The same corners as Dark: 14px, and 6px where stacked bubbles touch. */
-    --bubble-radius: 0.875rem;
-    --bubble-radius-tight: 0.375rem;
-    /* Dark only: a faint top-lit wash over theirs. */
-    --bubble-sheen: none;
-    /* A reaction badge on a bubble's corner, and yours in your accent colour (as in Dark). */
-    --reaction: color-mix(in srgb, var(--foreground) 9%, var(--background));
-    --reaction-mine: var(--primary);
-    --reaction-mine-foreground: var(--primary-foreground);
-    /* What dims the window behind a dialog, and what backs labels drawn over photos and video. */
-    --scrim: rgb(0 0 0 / 40%);
-    --scrim-media: rgb(0 0 0 / 55%);
-    --radius: 0.5rem;
-    /* A step below --canvas (0.965) so the framed panel still stands off the sidebar. The selected
-       item and the border are a step below the sidebar in turn. */
-    --sidebar: oklch(0.935 0 0);
-    /* A step darker than the sidebar: the box round split tabs, and every switch's track (--track). */
-    --sidebar-well: oklch(0.9275 0 0);
-    /* Its outline on the sidebar, which it's nearly the shade of: half the sidebar's border. */
-    --sidebar-well-border: color-mix(in srgb, var(--sidebar-border) 50%, transparent);
-    --sidebar-foreground: oklch(0.34 0 0);
-    --sidebar-primary: var(--brand);
-    --sidebar-primary-foreground: var(--brand-foreground);
-    --sidebar-accent: oklch(0.895 0 0);
-    --sidebar-accent-foreground: oklch(0.34 0 0);
-    --sidebar-border: oklch(0.875 0 0);
-    --sidebar-ring: var(--focus);
-    /* The selected sidebar item's icon: the accent, kept readable on the sidebar grey. */
-    --sidebar-icon-active: var(--brand);
-    /* Sidebar section headers (Overview, Telegram, Mail, Accounts): a quieter grey than the rows. */
-    --sidebar-label: oklch(0.52 0 0);
-    /* Chip palette (Badge variant="tint"). The first six are also the account defaults, copied in
-       src-tauri/src/commands.rs: change both together. Settings reads the account colours it offers
-       from here (src/palette.ts). Dark mode derives its colors from these. */
-    --chip-blue: #008dff;
-    --chip-green: #33c759;
-    --chip-purple: #6a42e1;
-    --chip-orange: #df9147;
-    --chip-red: #ee665a;
-    --chip-amber: #cf9943;
-    --chip-gray: #777777;
-    /* Task section chips (src/tasks/chips.ts). */
-    --chip-sky: #0ea5e9;
-    --chip-teal: #0f9f8c;
-    --chip-pink: #e6287a;
-    --chip-tangerine: #f5760f;
-    /* The app-wide easing curve (matches `ease` in src/lib/motion.ts). */
-    --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.dark,
-/* Mixed theme: everything outside the frames is dark. */
-.mixed {
-    color-scheme: dark;
-    /* A touch brighter so filled controls stand out on dark surfaces. */
-    --brand: var(--accent-dark, #3ea4e0);
-    --brand-foreground: var(--accent-dark-fg, oklch(0.985 0 0));
+    --brand-foreground: var(--accent-color-fg, oklch(0.985 0 0));
     /* Greys, neutral but for a trace of blue in the page, its columns and the sidebar, darkest to
        lightest: the wells of tab switches and sliders (#050505); the frame with its title bar,
        page header and page (#0e0e0f), sunk into the sidebar; Tasks' columns (#131314); the
@@ -301,8 +170,6 @@
     --card-hover: #242424;
     --column: #131314;
     --card-foreground: oklch(0.96 0 0);
-    /* No rim and no separate canvas in dark mode (yet). */
-    --card-highlight: transparent;
     --canvas: var(--background);
     --track: var(--sidebar-well);
     --popover: #262626;
@@ -378,6 +245,24 @@
     /* Lifted so the accent reads clearly on the near-black sidebar. */
     --sidebar-icon-active: oklch(from var(--brand) max(l, 0.7) c h);
     --sidebar-label: oklch(0.58 0 0);
+    --radius: 0.5rem;
+    /* Chip palette (Badge variant="tint"). The first six are also the account defaults, copied in
+       src-tauri/src/commands.rs: change both together. Settings reads the account colours it offers
+       from here (src/palette.ts). */
+    --chip-blue: #008dff;
+    --chip-green: #33c759;
+    --chip-purple: #6a42e1;
+    --chip-orange: #df9147;
+    --chip-red: #ee665a;
+    --chip-amber: #cf9943;
+    --chip-gray: #777777;
+    /* Task section chips (src/tasks/chips.ts). */
+    --chip-sky: #0ea5e9;
+    --chip-teal: #0f9f8c;
+    --chip-pink: #e6287a;
+    --chip-tangerine: #f5760f;
+    /* The app-wide easing curve (matches `ease` in src/lib/motion.ts). */
+    --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
@@ -391,12 +276,6 @@
     }
   body {
     @apply bg-background text-foreground;
-    }
-  /* Mixed theme: text inherits body's colour already resolved to the dark theme's near-white,
-     so the light frames restate it from their own (light) variables. */
-  .mixed .frame,
-  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) {
-    @apply text-foreground;
     }
   html {
     @apply font-sans font-normal;
@@ -466,14 +345,6 @@
   /* Sidebar rows (and their sub-rows): a finer 1.4px line, so the larger icons don't read heavy. */
   :is([data-sidebar="menu-button"], [data-sidebar="menu-sub-button"]) .tabler-icon {
     stroke-width: 1.4px;
-  }
-  /* Light mode: icons are never darker than mid-grey, so ones that inherit near-black
-     text colour don't read as solid black. Lighter colours (muted grey, chip colours,
-     white icons on filled buttons) are already above the floor and stay as they are. */
-  :root:not(.dark, .mixed) :is(.tabler-icon, .ph-icon),
-  .mixed .frame :is(.tabler-icon, .ph-icon),
-  .mixed :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"]) :is(.tabler-icon, .ph-icon) {
-    color: oklch(from currentColor max(l, 0.5) c h);
   }
   /* Native scrollbars match the thin ScrollArea ones. */
   ::-webkit-scrollbar {
@@ -555,16 +426,10 @@
   to { opacity: 0; scale: 0.92; }
 }
 
-/* Light mode: the framed content (main panel, email/compose/settings cards) sits flat, outlined
-   by the shadow ring's hairline alone. Unlayered so it beats their smooth-shadow-ring-* utility. */
-:root:not(.dark, .mixed) .frame {
-  box-shadow: 0 0 0 var(--smooth-ring-width, 1px) var(--smooth-ring-color);
-}
-
 /* ==== Frosted window (Settings > Appearance, src/frost.ts) ====
    Windows draws a live blur of what's behind Relay beneath the webview, and the page's own background is the one
    tint over it: the sidebar's colour at 80% (--frost-tint), as in the user's Zen theme, with a fifth of a chosen
-   colour mixed in (--frost-color), little enough that the sidebar's text stays readable on any. In dark the tint
+   colour mixed in (--frost-color), little enough that the sidebar's text stays readable on any. The tint
    starts from a darker grey than the solid sidebar's (--frost-base) and covers two fifths more of the blur
    (--frost-cover), since what's behind only ever lightens it: at 80% and black, about 16 over a dark desktop and
    23 over a bright one (of 255), near Zen's. What fills the window with the sidebar's
@@ -574,15 +439,14 @@
 @property --frost-color { syntax: "*"; inherits: false; }
 html[data-frosted] {
   background-color: transparent;
-  /* A dark scheme gives a see-through page a dark canvas behind everything, so it starts at the body instead.
-     (!important: next-themes writes the scheme on <html> itself.) */
-  color-scheme: light !important;
+  /* A dark scheme gives a see-through page a dark canvas behind everything, so it starts at the body instead. */
+  color-scheme: light;
 }
 html[data-frosted] body {
-  --frost-base: var(--sidebar);
-  --frost-cover: var(--frost-tint, 80%);
+  --frost-base: #101011;
+  --frost-cover: calc(40% + 0.6 * var(--frost-tint, 80%));
   background-color: color-mix(in srgb, color-mix(in srgb, var(--frost-color, var(--frost-base)) 20%, var(--frost-base)) var(--frost-cover), transparent);
-  color-scheme: light;
+  color-scheme: dark;
 }
 html[data-frosted] [data-slot="dialog-overlay"] {
   transition: opacity 200ms var(--ease-out-soft);
@@ -590,46 +454,19 @@ html[data-frosted] [data-slot="dialog-overlay"] {
 html[data-frosted][data-frost-tuning] [data-slot="dialog-overlay"] {
   opacity: 0;
 }
-html[data-frosted]:is(.dark, .mixed) body {
-  --frost-base: #101011;
-  --frost-cover: calc(40% + 0.6 * var(--frost-tint, 80%));
-  color-scheme: dark;
-}
 html[data-frosted] :is([data-slot="sidebar-wrapper"], [data-slot="sidebar-inner"]) {
   background-color: transparent;
 }
 /* On the frost, the sidebar's fills are the same steps drawn as washes of black or white, so they stay a step off
    whatever shows through, and its section headers read a little stronger over a bright or dark window. */
 html[data-frosted] [data-slot="sidebar"] {
-  --sidebar-accent: rgb(0 0 0 / 5.5%);
-  --sidebar-well: rgb(0 0 0 / 1.5%);
-  --track: var(--sidebar-well);
-  --sidebar-label: oklch(0.45 0 0);
-}
-html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
   --sidebar-accent: rgb(255 255 255 / 5%);
   --sidebar-well: rgb(0 0 0 / 17%);
+  --track: var(--sidebar-well);
   --sidebar-label: oklch(0.68 0 0);
 }
 
-/* A card's white rim, 1px inside its edge. Drawn over the card's children (an inset shadow on the
-   card itself would sit under their backgrounds, e.g. Home's stat tiles). ::before because
-   .halo-glint-inset uses ::after. Transparent in dark mode. List cards, whose children have no
-   fill, use the cheaper inset shadow in listCard instead. */
-@utility card-rim {
-  position: relative;
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    border-radius: inherit;
-    box-shadow: inset 0 0 0 1px var(--card-highlight);
-    pointer-events: none;
-  }
-}
-
-/* Their chat bubble: the Dark theme's top-lit wash over its fill (none in Light). */
+/* Their chat bubble: a top-lit wash over its fill. */
 .bubble-in {
   background-image: var(--bubble-sheen);
 }
@@ -761,20 +598,13 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
    tints the glass green (Done) or red (Delete), still see-through, in the app's own colours. */
 .drop-zone {
   --zone: var(--chip-green);
-  --zone-ink: oklch(from var(--zone) min(l, 0.5) c h);
-  --zone-shine: var(--foreground);
+  --zone-ink: oklch(from var(--zone) max(l, 0.8) c h);
+  --zone-shine: #fff;
   color: var(--muted-foreground);
   transition: background-color 0.15s ease, color 0.15s ease;
-  @variant dark {
-    --zone-ink: oklch(from var(--zone) max(l, 0.8) c h);
-    --zone-shine: #fff;
-  }
   &[data-active] {
     color: var(--zone-ink);
-    background-color: color-mix(in srgb, var(--zone) 18%, var(--menu-bg));
-    @variant dark {
-      background-color: color-mix(in srgb, var(--zone) 24%, var(--menu-bg));
-    }
+    background-color: color-mix(in srgb, var(--zone) 24%, var(--menu-bg));
   }
 }
 .drop-zone[data-kind="delete"] {
@@ -834,20 +664,9 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
     fill: var(--site-bg, var(--background));
     transition: fill 0.15s ease;
   }
-  /* (As the strip's: a groove with a light edge under it in light, one line in dark or in a site's colour.) */
-  & .pane-grip-groove {
-    stroke: var(--border);
-  }
+  /* (As the strip's.) */
   & .pane-grip-line {
-    stroke: var(--card-highlight);
-  }
-  .dark &, [data-site-tint] & {
-    & .pane-grip-groove {
-      display: none;
-    }
-    & .pane-grip-line {
-      stroke: var(--site-line, var(--border));
-    }
+    stroke: var(--site-line, var(--border));
   }
   & > svg:not(.pane-grip-shape) {
     /* (Over the shape, which is positioned, at full opacity too.) */
@@ -1014,13 +833,6 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
    The tints are the colours of the efforts above Low, walking back from Ultra's rose and Max's purple through
    indigo and blue to teal; Low stays grey. */
 :root {
-  --effort-teal: #0d9488;
-  --effort-blue: #2b8ae6;
-  --effort-indigo: #4a4fdc;
-  --effort-purple: #8e4fd6;
-  --effort-rose: #c8407a;
-}
-.dark {
   --effort-teal: #2dd4bf;
   --effort-blue: #60a5fa;
   --effort-indigo: #818cf8;
@@ -1087,7 +899,7 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
 }
 
 /* The floating action bar for selected items (selection-bar.tsx): the menus' frosted glass (.menu-glass,
-   below) in every theme, with its chips and hover fills in the same translucent foreground tints as the
+   below), with its chips and hover fills in the same translucent foreground tints as the
    menu hover pill, and its own grey pill divider (.selection-bar-divider). */
 .selection-bar .sb-chip {
   background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
@@ -1100,36 +912,24 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
 }.selection-bar .sb-action:active {
   background-color: color-mix(in srgb, var(--foreground) 18%, transparent);
 }
-/* The divider between action groups: a plain 2px grey pill, light grey on the light glass, darker on the dark. */
+/* The divider between action groups: a plain 2px grey pill. */
 .selection-bar-divider {
-  background-color: #cdcdcd;
-}
-.dark .selection-bar-divider {
-  background-color: #2c2c2c;
+    background-color: #2c2c2c;
 }
 .selection-bar .sb-action[data-destructive] {
   color: var(--destructive);
 }
 
 /* ==== Toasts: frosted glass ====
-   White at 75% (light) or --frost-dark at 80% (dark), plus --frost-shade of black, over the menus' 12px blur,
-   saturate 1.8; hairline border, squircle. Tinted to the toast's own theme. Keyed to Sonner's data-sonner-theme, so Mixed (dark toasts over a
-   light app) gets the dark glass. Unlayered with one more attribute than Sonner's injected rules,
+   --frost-dark at 80%, plus --frost-shade of black, over the menus' 12px blur,
+   saturate 1.8; hairline border, squircle. Unlayered with one more attribute than Sonner's injected rules,
    so these win. --normal-bg stays the solid popover colour: Sonner paints the action button's
    label with it, and a translucent value would let the page show through the label. */
 [data-sonner-toaster] {
-  --toast-bg: color-mix(in srgb, black var(--frost-shade), rgb(255 255 255 / 75%));
-  --toast-edge: rgb(0 0 0 / 8%);
-  --toast-title: rgb(10 10 10);
-  /* 55% black over the glass: ≈4.7:1 on white */
-  --toast-description: rgb(0 0 0 / 55%);
-  --toast-shadow: 0 12px 32px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%);
-}
-[data-sonner-toaster][data-sonner-theme="dark"] {
   --toast-bg: color-mix(in srgb, black var(--frost-shade), color-mix(in srgb, var(--frost-dark) 80%, transparent));
   --toast-edge: rgb(255 255 255 / 10%);
   --toast-title: rgb(250 250 250);
-  /* 60% white over the glass: ≈6.5:1 on the dark tint */
+  /* 60% white over the glass: ≈6.5:1 */
   --toast-description: rgb(255 255 255 / 60%);
   --toast-shadow: 0 12px 32px rgb(0 0 0 / 45%), 0 0 0 1px rgb(0 0 0 / 45%);
 }
@@ -1149,8 +949,8 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
   color: var(--toast-description);
 }
 /* The status icon glows softly in its own colour, as the dot loader does (ui/dot-loader.tsx): about its strength at
-   the icon's edge, and its reach. Dark toasts only, where it reads as light rather than a smudge; not the spinner. */
-[data-sonner-toaster][data-sonner-theme="dark"] [data-sonner-toast]:not([data-type="loading"]) [data-icon] > svg {
+   the icon's edge, and its reach. Not the spinner. */
+[data-sonner-toaster] [data-sonner-toast]:not([data-type="loading"]) [data-icon] > svg {
   filter: drop-shadow(0 0 5px color-mix(in srgb, currentColor 30%, transparent));
 }
 /* The action (Undo): Sonner's own button (it closes the toast, and Ctrl+Z finds it) with the tinted Button's fills
@@ -1184,43 +984,33 @@ html[data-frosted]:is(.dark, .mixed) [data-slot="sidebar"] {
 }
 
 /* ==== Frosted glass for menus, tooltips and surfaces marked .menu-glass ====
-   The sidebar colour at 72% (light) or --frost-dark at 80% (dark), plus --frost-shade of black, over a 12px blur,
+   --frost-dark at 80%, plus --frost-shade of black, over a 12px blur,
    saturate 1.8: the blur is kept light so colour behind still reads as soft shapes rather than a flat tint;
    a hairline rim inside and engraved separators (a dark line over a light one).
-   Light glass in Light and Mixed (menus stay light there), dark glass in Dark. Unlayered, so these
+   Unlayered, so these
    win over the components' bg-popover / smooth-shadow-ring-lg / focus:bg-accent / bg-border. */
 :root {
-  --menu-rim: rgb(0 0 0 / 8%);
+  --menu-rim: rgb(255 255 255 / 9%);
   /* How much black the frosted surfaces (menus here, the command bar below) have mixed into their tint.
-     The one knob for "how dark is the glass"; it shows on the light glass, while the dark tints are
-     already near-black and get theirs from the higher alpha set on each. */
+     The one knob for "how dark is the glass", slight as the tints are near-black already. */
   --frost-shade: 5%;
-  /* The dark glass's tint (menus, command bar, dark toasts): a lifted charcoal rather than the near-black
-     sidebar (#151516), so the dark glass reads as grey frost, not black. */
+  /* The glass's tint (menus, command bar, toasts): a lifted charcoal rather than the near-black
+     sidebar (#151516), so the glass reads as grey frost, not black. */
   --frost-dark: rgb(22 22 22);
   /* The engraved divider (.menu-divider): a dark groove with a light edge under it. Here rather than
      on the menus so the sidebar's divider is the same one. */
-  --menu-groove: rgb(0 0 0 / 9%);
-  --menu-groove-light: rgb(255 255 255 / 75%);
-}
-.dark {
-  --menu-rim: rgb(255 255 255 / 9%);
   --menu-groove: rgb(0 0 0 / 45%);
   --menu-groove-light: rgb(255 255 255 / 6%);
 }
 :is([data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"], .menu-glass) {
-  --menu-bg: color-mix(in srgb, black var(--frost-shade), color-mix(in srgb, var(--sidebar) 72%, transparent));
-  --menu-shadow: 0 12px 32px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%);
-  background-color: var(--menu-bg);
-  backdrop-filter: blur(12px) saturate(1.8);
-  border: 1px solid var(--menu-rim);
-  box-shadow: var(--menu-shadow);
-}
-.dark :is([data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="select-content"], [data-slot="tooltip-content"], .menu-glass) {
   --menu-bg: color-mix(in srgb, black var(--frost-shade), color-mix(in srgb, var(--frost-dark) 80%, transparent));
   /* a dark outline just outside the rim, and a deep shadow. No inset top highlight: inside the rim it
      doubled the top edge into a brighter 2px band. */
   --menu-shadow: 0 0 0 1px rgb(0 0 0 / 45%), 0 12px 32px rgb(0 0 0 / 45%);
+  background-color: var(--menu-bg);
+  backdrop-filter: blur(12px) saturate(1.8);
+  border: 1px solid var(--menu-rim);
+  box-shadow: var(--menu-shadow);
 }
 /* What the layer shows over a page (src/browser/layer.ts, menu.html: menus, cards, toasts): its rim, corners and
    shadow are Relay's own (the layer shows the shadow's reach round each). Its frost is the compositor's live
@@ -1329,16 +1119,13 @@ html.menu-layer #root {
 }
 /* Glass buttons (variant="glass" on Button and SelectTrigger): a button wearing the menus' frosted surface.
    The surface rule above is unlayered, so it would also pin the colour while hovered; this steps the glass
-   toward the foreground instead (8% light, 10% dark), the way the hover pill tints a menu row, and holds
+   toward the foreground instead (10%), the way the hover pill tints a menu row, and holds
    that tint while the button's own menu is open. */
 .menu-glass[data-variant="glass"] {
   /* A plain round corner, like the action bar's (Button and SelectTrigger add corner-smooth). */
   corner-shape: round;
 }
 .menu-glass[data-variant="glass"]:is(:hover, [aria-expanded="true"]):not(:disabled) {
-  background-color: color-mix(in srgb, var(--foreground) 8%, var(--menu-bg));
-}
-.dark .menu-glass[data-variant="glass"]:is(:hover, [aria-expanded="true"]):not(:disabled) {
   background-color: color-mix(in srgb, var(--foreground) 10%, var(--menu-bg));
 }
 /* The gradient button (ui/gradient-button.tsx): a blue surface with a stronger or brighter blue glow near the
@@ -1366,10 +1153,6 @@ html.menu-layer #root {
   --gb-pale: radial-gradient(closest-side, #fff, rgb(255 255 255 / 55%) 45%, rgb(255 255 255 / 0%));
   --gb-pale-inset: 45% 12% -55%;
   color: #04214a;
-}
-/* Light mode's icon floor would turn the icon a paler blue than its label. */
-.gradient-button .tabler-icon {
-  color: inherit;
 }
 .gradient-button::before,
 .gradient-button::after {
@@ -1412,20 +1195,14 @@ html.menu-layer #root {
   border-right: 1px solid var(--menu-groove-light);
 }
 /* Either divider, a little stronger, for flat surfaces rather than glass (Settings, the sidebar's footer).
-   Each theme lifts the edge that shows there: the groove in light, the light edge in dark. In dark the
-   groove is also 1.5px, as 1px of it is lost against a near-black surface. The dark variant, not .dark, so
-   it covers Mixed's dark sidebar too; the groove is set again there because Mixed inherits the light one. */
+   The light edge is lifted, and the groove is 1.5px, as 1px of it is lost against a near-black surface. */
 .menu-divider-strong {
-  --menu-groove: var(--border-strong);
-  @variant dark {
-    --menu-groove: rgb(0 0 0 / 45%);
-    --menu-groove-light: var(--input);
-    &.menu-divider {
-      border-top-width: 1.5px;
-    }
-    &.menu-divider-upright {
-      border-left-width: 1.5px;
-    }
+  --menu-groove-light: var(--input);
+  &.menu-divider {
+    border-top-width: 1.5px;
+  }
+  &.menu-divider-upright {
+    border-left-width: 1.5px;
   }
 }
 /* The request dock's keys (code/items.tsx QuestionDock): an option's number, or the pencil on the
@@ -1482,14 +1259,13 @@ html.menu-layer #root {
 }
 
 /* ==== Command bar: the Zen theme's floating URL bar (my-tweaks.css sections 8, 9, 14, 20, 21, 24) ====
-   The menus' frosted glass (.menu-glass, which the panel also carries: tint, blur, rim and shadow), so it
-   follows the theme as they do: light in Light and Mixed, dark in Dark. Unlayered, so these win over the
-   Dialog's and cmdk's utility classes. */
+   The menus' frosted glass (.menu-glass, which the panel also carries: tint, blur, rim and shadow).
+   Unlayered, so these win over the Dialog's and cmdk's utility classes. */
 .cmdbar {
   --cb-text: var(--foreground);
   --cb-text-muted: var(--muted-foreground);
-  /* a step darker than the muted text in either theme: stronger on the light glass, dimmer on the dark */
-  --cb-placeholder: color-mix(in srgb, var(--cb-text) 74%, transparent);
+  /* a step dimmer than the muted text */
+  --cb-placeholder: color-mix(in srgb, var(--cb-text) 32%, transparent);
   /* Translucent, not Relay's solid accent / muted: over the frosted panel a solid fill blocks the frost.
      10% / 9% white give the same lift. */
   --cb-row-selected: color-mix(in srgb, var(--foreground) 10%, transparent);
@@ -1502,9 +1278,6 @@ html.menu-layer #root {
   --cb-key-pressed-ring: color-mix(in srgb, var(--foreground) 25%, transparent);
   --cb-radius: 36px;
   --cb-squircle: superellipse(2.3);
-}
-.dark .cmdbar {
-  --cb-placeholder: color-mix(in srgb, var(--cb-text) 32%, transparent);
 }
 /* The panel: at its full height, it sits --cb-drop below the window's centre (less in a short window, to keep
    12px under it). A shorter list keeps that top edge, so the search field
@@ -1783,48 +1556,30 @@ html.menu-layer #root {
 }
 
 /* Isometric illustrations (empty states). The anatomy kit's tokens, taken from the page's own
-   background and foreground so they follow light, dark and mixed. Shades darken the paper, tops
+   background and foreground so they follow the theme. Shades darken the paper, tops
    lighten it, and lines are the foreground at falling strengths. */
 .iso {
   --anatomy-paper: var(--background);
-  --anatomy-face: color-mix(in oklab, var(--background), white 70%);
-  --anatomy-top: color-mix(in oklab, var(--background), white 70%);
-  --anatomy-shade-0: color-mix(in oklab, var(--background), black 8%);
-  --anatomy-shade-1: color-mix(in oklab, var(--background), black 5.5%);
-  --anatomy-shade-2: color-mix(in oklab, var(--background), black 3.5%);
-  --anatomy-shade-3: color-mix(in oklab, var(--background), black 1.5%);
-  --anatomy-lit-top: var(--anatomy-top);
-  --anatomy-lit-shade: color-mix(in oklab, var(--background), black 4%);
-  --anatomy-hi: color-mix(in oklab, var(--foreground) 92%, var(--background));
-  --anatomy-mid: color-mix(in oklab, var(--foreground) 52%, var(--background));
-  --anatomy-lo: color-mix(in oklab, var(--foreground) 32%, var(--background));
-  --anatomy-faint: color-mix(in oklab, var(--foreground) 17%, var(--background));
+  --anatomy-face: color-mix(in oklab, var(--background), white 4%);
+  --anatomy-top: color-mix(in oklab, var(--background), white 6%);
+  --anatomy-shade-0: color-mix(in oklab, var(--background), black 12%);
+  --anatomy-shade-1: color-mix(in oklab, var(--background), black 7%);
+  --anatomy-shade-2: color-mix(in oklab, var(--background), black 3%);
+  --anatomy-shade-3: color-mix(in oklab, var(--background), white 2%);
+  --anatomy-lit-top: color-mix(in oklab, var(--background), white 9%);
+  --anatomy-lit-shade: color-mix(in oklab, var(--background), white 3%);
+  --anatomy-hi: color-mix(in oklab, var(--foreground) 80%, var(--background));
+  --anatomy-mid: color-mix(in oklab, var(--foreground) 40%, var(--background));
+  --anatomy-lo: color-mix(in oklab, var(--foreground) 22%, var(--background));
+  --anatomy-faint: color-mix(in oklab, var(--foreground) 12%, var(--background));
   --anatomy-lit: var(--foreground);
   --anatomy-dot: var(--foreground);
   --anatomy-halo: black;
-  --anatomy-halo-opacity: 0.09;
-  --anatomy-cavity-0: color-mix(in oklab, var(--background), black 13%);
-  --anatomy-cavity-1: color-mix(in oklab, var(--background), black 9%);
-  --anatomy-cavity-2: color-mix(in oklab, var(--background), black 6%);
+  --anatomy-halo-opacity: 0.45;
+  --anatomy-cavity-0: color-mix(in oklab, var(--background), black 30%);
+  --anatomy-cavity-1: color-mix(in oklab, var(--background), black 22%);
+  --anatomy-cavity-2: color-mix(in oklab, var(--background), black 16%);
   --anatomy-weight: 0.8px;
-  @variant dark {
-    --anatomy-face: color-mix(in oklab, var(--background), white 4%);
-    --anatomy-top: color-mix(in oklab, var(--background), white 6%);
-    --anatomy-shade-0: color-mix(in oklab, var(--background), black 12%);
-    --anatomy-shade-1: color-mix(in oklab, var(--background), black 7%);
-    --anatomy-shade-2: color-mix(in oklab, var(--background), black 3%);
-    --anatomy-shade-3: color-mix(in oklab, var(--background), white 2%);
-    --anatomy-lit-top: color-mix(in oklab, var(--background), white 9%);
-    --anatomy-lit-shade: color-mix(in oklab, var(--background), white 3%);
-    --anatomy-hi: color-mix(in oklab, var(--foreground) 80%, var(--background));
-    --anatomy-mid: color-mix(in oklab, var(--foreground) 40%, var(--background));
-    --anatomy-lo: color-mix(in oklab, var(--foreground) 22%, var(--background));
-    --anatomy-faint: color-mix(in oklab, var(--foreground) 12%, var(--background));
-    --anatomy-halo-opacity: 0.45;
-    --anatomy-cavity-0: color-mix(in oklab, var(--background), black 30%);
-    --anatomy-cavity-1: color-mix(in oklab, var(--background), black 22%);
-    --anatomy-cavity-2: color-mix(in oklab, var(--background), black 16%);
-  }
 }
 .iso-svg { display: block; width: 100%; height: auto; overflow: visible; }
 .iso-svg path, .iso-svg circle { vector-effect: non-scaling-stroke; }
@@ -2035,8 +1790,8 @@ html.menu-layer #root {
   color: var(--foreground);
 }
 /* Unchanged lines: plain code grey like the reference; keywords, strings and names keep their
-   colours. Plain code is the light theme's text colour (github-light #24292E). */
-.file-diff-row[data-type="ctx"] code [style*="#24292E" i] {
+   colours. Plain code is the highlighter theme's text colour (github-dark #E1E4E8). */
+.file-diff-row[data-type="ctx"] code [style*="#E1E4E8" i] {
   color: var(--muted-foreground);
 }
 /* The left bar: solid green for added lines, a red hatch for removed ones. */
@@ -2049,7 +1804,7 @@ html.menu-layer #root {
   width: 3px;
 }
 .file-diff-row[data-type="add"] {
-  background: color-mix(in oklab, var(--success) 10%, transparent);
+  background: color-mix(in oklab, var(--success) 15%, transparent);
 }
 .file-diff-row[data-type="add"]::before {
   background: var(--success);
@@ -2058,7 +1813,7 @@ html.menu-layer #root {
   color: var(--success);
 }
 .file-diff-row[data-type="del"] {
-  background: color-mix(in oklab, var(--destructive) 10%, transparent);
+  background: color-mix(in oklab, var(--destructive) 15%, transparent);
 }
 .file-diff-row[data-type="del"]::before {
   background: repeating-linear-gradient(45deg, var(--destructive) 0 1.5px, transparent 1.5px 3px);
@@ -2093,12 +1848,6 @@ html.menu-layer #root {
 .file-diff-flush .file-diff-block {
   content-visibility: auto;
   contain-intrinsic-block-size: auto calc(var(--rows) * var(--file-diff-text) * 1.7);
-}
-.dark .file-diff-row[data-type="add"] {
-  background: color-mix(in oklab, var(--success) 15%, transparent);
-}
-.dark .file-diff-row[data-type="del"] {
-  background: color-mix(in oklab, var(--destructive) 15%, transparent);
 }
 
 /* Code under a header (code-view.tsx CodeSection): fenced code in a reply, and a tool's command,

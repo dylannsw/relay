@@ -94,7 +94,7 @@ function tableMarkdown(node: HNode | undefined): string {
 /** A table in the file diff's frame (styles.css, .reply-table), with Copy at the headings' end. */
 function ReplyTable({ node, children }: ComponentProps<"table"> & ExtraProps) {
   return (
-    <div data-slot="reply-table" className="reply-table card-rim relative rounded-[10px] border bg-card [--reply-table-body:var(--muted)] dark:[--reply-table-body:color-mix(in_oklab,var(--card),var(--background)_50%)]">
+    <div data-slot="reply-table" className="reply-table relative rounded-[10px] border bg-card [--reply-table-body:color-mix(in_oklab,var(--card),var(--background)_50%)]">
       <CodeBlockCopyButton value={tableMarkdown(node as HNode | undefined)} className="reply-table-copy" />
       <div className="reply-table-scroll">
         <table>{children}</table>

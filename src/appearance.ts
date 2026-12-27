@@ -1,22 +1,21 @@
-// Accent colour and font, chosen in Settings > Appearance. Stored per device (like the
-// theme) and applied before the first render so the app never flashes the defaults.
+// Accent colour and font, chosen in Settings > Appearance. Stored per device and
+// applied before the first render so the app never flashes the defaults.
 
 import { useSyncExternalStore } from "react";
 
 export interface Accent {
   id: string;
   label: string;
-  /** Filled controls in light mode and dark mode; each keeps white text readable. */
-  light: string;
-  dark: string;
+  /** Filled controls; it keeps white text readable. */
+  color: string;
 }
 
 export const ACCENTS: Accent[] = [
-  // A sky blue, the same in both themes: #54b7f5 deepened (same hue) until white text on the reply
+  // A sky blue: #54b7f5 deepened (same hue) until white text on the reply
   // quoted in your bubble (this blue lightened 16%) reaches 2.3:1; on the bubble itself it's 2.77:1.
-  // Brightening it for dark mode would undo that.
-  { id: "blue", label: "Blue", light: "#3ea4e0", dark: "#3ea4e0" },
-  { id: "graphite", label: "Dark gray", light: "#3f3f46", dark: "#6b6b74" },
+  // Brightening it would undo that.
+  { id: "blue", label: "Blue", color: "#3ea4e0" },
+  { id: "graphite", label: "Dark gray", color: "#6b6b74" },
 ];
 
 /** The accent id for a colour picked with the colour picker (`AppearancePrefs.customAccent`). */
@@ -53,10 +52,10 @@ function textOn(hex: string): string {
   return onWhite >= MIN_WHITE_CONTRAST ? "oklch(0.985 0 0)" : "#1f1f1f";
 }
 
-/** The custom colour as an accent: as picked in light mode, a touch brighter in dark mode. */
+/** The custom colour as an accent: a touch brighter than picked, to stand out on dark surfaces. */
 export function customAccent(hex: string): Accent {
-  const dark = toHex(rgb(hex).map((v) => v + (255 - v) * 0.12) as [number, number, number]);
-  return { id: CUSTOM_ACCENT, label: "Custom", light: hex, dark };
+  const color = toHex(rgb(hex).map((v) => v + (255 - v) * 0.12) as [number, number, number]);
+  return { id: CUSTOM_ACCENT, label: "Custom", color };
 }
 
 export interface FontChoice {
@@ -122,7 +121,7 @@ export interface AppearancePrefs {
   frosted: boolean;
   /** How much of the background is Relay's own colour rather than the blur, in percent (FROST_TINT). */
   frostTint: number;
-  /** A colour mixed into the tint as "#rrggbb"; "" for the theme's own. */
+  /** A colour mixed into the tint as "#rrggbb"; "" for Relay's own. */
   frostColor: string;
   /** Steps of blur on top of Windows' own (FROST_BLURS). */
   frostBlur: number;
@@ -169,15 +168,13 @@ export function currentAccent(p: AppearancePrefs): Accent {
   return ACCENTS.find((a) => a.id === p.accent) ?? ACCENTS[0];
 }
 
-/** Sets the CSS variables the stylesheet reads (`--accent-light/-dark(-fg)`, `--app-font`, `--frost-*`). */
+/** Sets the CSS variables the stylesheet reads (`--accent-color(-fg)`, `--app-font`, `--frost-*`). */
 function apply(p: AppearancePrefs) {
   const root = document.documentElement.style;
   const accent = currentAccent(p);
   const font = FONTS.find((f) => f.id === p.font) ?? FONTS[0];
-  root.setProperty("--accent-light", accent.light);
-  root.setProperty("--accent-dark", accent.dark);
-  root.setProperty("--accent-light-fg", textOn(accent.light));
-  root.setProperty("--accent-dark-fg", textOn(accent.dark));
+  root.setProperty("--accent-color", accent.color);
+  root.setProperty("--accent-color-fg", textOn(accent.color));
   root.setProperty("--app-font", font.family);
   // On the body, whose background is all that reads them (styles.css): set on <html>, every step of a drag would
   // restyle the whole page.

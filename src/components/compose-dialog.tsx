@@ -100,10 +100,10 @@ function BareInput({ className, ...props }: React.ComponentProps<"input">) {
 /** A file-type icon, coloured like the app that opens it. */
 function FileIcon({ name }: { name: string }) {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  if (ext === "pdf") return <IconFileTypePdf className="text-red-600 dark:text-red-400" />;
-  if (["xls", "xlsx", "csv"].includes(ext)) return <IconFileTypeXls className="text-green-700 dark:text-green-400" />;
-  if (["ppt", "pptx"].includes(ext)) return <IconFileTypePpt className="text-orange-600 dark:text-orange-400" />;
-  if (["doc", "docx"].includes(ext)) return <IconFileTypeDoc className="text-blue-600 dark:text-blue-400" />;
+  if (ext === "pdf") return <IconFileTypePdf className="text-red-400" />;
+  if (["xls", "xlsx", "csv"].includes(ext)) return <IconFileTypeXls className="text-green-400" />;
+  if (["ppt", "pptx"].includes(ext)) return <IconFileTypePpt className="text-orange-400" />;
+  if (["doc", "docx"].includes(ext)) return <IconFileTypeDoc className="text-blue-400" />;
   if (["zip", "7z", "rar"].includes(ext)) return <IconFileTypeZip />;
   if (["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "svg"].includes(ext)) return <IconPhoto />;
   return <IconFile />;

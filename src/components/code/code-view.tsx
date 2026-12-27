@@ -170,7 +170,7 @@ export function FileDiff({
       data-numbered={numbered || undefined}
       data-wrap={wrap || undefined}
       style={{ "--file-diff-digits": digits } as CSSProperties}
-      className={cn("file-diff", flat ? "file-diff-flat" : "card-rim rounded-[10px] border bg-card", className)}
+      className={cn("file-diff", flat ? "file-diff-flat" : "relative rounded-[10px] border bg-card", className)}
     >
       {header && (
         <div className="file-diff-head">
@@ -276,7 +276,7 @@ export function CodeSection({
       data-wrap={wrap || undefined}
       data-error={error || undefined}
       data-prompt={prompt || undefined}
-      className={cn("file-diff", framed && "card-rim rounded-[10px] border bg-card")}
+      className={cn("file-diff", framed && "relative rounded-[10px] border bg-card")}
     >
       {header ? (
         <div className="file-diff-head">

@@ -708,10 +708,9 @@ function LibraryButton({ open }: { open: boolean }) {
           onClick={() => (open ? setLibrary(false) : toggleLibrary("history"))}
           onPointerEnter={() => !open && next("in")}
           onPointerLeave={() => !open && cue?.kind === "in" && next("out")}
-          className={cn(FOOTER_ICON, "dark:[--sprite-glow:white]")}
+          className={cn(FOOTER_ICON, "[--sprite-glow:white]")}
         >
-          {/* ph-icon: lightened with the other icons in light mode (styles.css). */}
-          <IconSwap>{open ? <IconArrowLeft className="size-5" /> : <Sprite svg={librarySprite} size={20} cue={cue} className="ph-icon" />}</IconSwap>
+          <IconSwap>{open ? <IconArrowLeft className="size-5" /> : <Sprite svg={librarySprite} size={20} cue={cue} />}</IconSwap>
         </Button>
       </TooltipTrigger>
       <TooltipContent side="top" align="start">

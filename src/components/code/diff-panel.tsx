@@ -415,7 +415,7 @@ export function GitDiffPanel({
     // Its layout follows its own width (`/diff`), as its edge is dragged or the window changes.
     <div className="@container/diff flex h-full flex-col">
       {/* Level with the page's header, as the plan panel's. */}
-      <PageHeader etched className="gap-1 px-2.25">
+      <PageHeader className="gap-1 px-2.25">
         <div ref={tabs} className="no-scrollbar min-w-0 flex-1 overflow-x-auto">
           <PillTabs
             id="diff-scope"

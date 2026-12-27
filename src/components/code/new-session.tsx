@@ -152,7 +152,7 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <PageHeader etched>
+      <PageHeader>
         <PageTitle>New session</PageTitle>
       </PageHeader>
 

@@ -1,5 +1,4 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type RefObject } from "react";
-import { useTheme } from "next-themes";
 import { PlanetRenderer, RIPPLE_MS, SHOOTING_STAR_MS, SHOOTING_STAR_TRAVEL, STORM_MS, type Box, type PlanetLayout } from "./planet";
 
 export interface HomePlanetHandle {
@@ -39,12 +38,11 @@ export function HomePlanet({ ref, composer, greeting, overview, space, turns, st
   stars: boolean;
   clock: boolean;
 }) {
-  const dark = useTheme().resolvedTheme === "dark";
   const canvas = useRef<HTMLCanvasElement>(null);
   /** Bumped when the graphics card resets, to start again with a fresh canvas. */
   const [contextKey, setContextKey] = useState(0);
-  const options = useRef({ dark, turns, stars, clock });
-  options.current = { dark, turns, stars, clock };
+  const options = useRef({ turns, stars, clock });
+  options.current = { turns, stars, clock };
   const scene = useRef<{ wake: () => void; ripple: (origin: DOMRect) => void } | null>(null);
 
   useImperativeHandle(ref, () => ({ ripple: (origin) => scene.current?.ripple(origin) }), []);
@@ -94,14 +92,13 @@ export function HomePlanet({ ref, composer, greeting, overview, space, turns, st
 
     const draw = (now: number) => {
       if (!layout) return;
-      const { dark, clock } = options.current;
+      const { clock } = options.current;
       const since = (start: number) => Math.max(0, now - start);
       if (ripple && since(ripple.start) >= RIPPLE_MS) ripple = null;
       if (star && since(star.start) >= SHOOTING_STAR_MS) star = null;
       if (storm && since(storm.start) >= STORM_MS) storm = null;
       renderer.draw({
         ...layout,
-        dark,
         hour: clock ? hourNow() : null,
         turned,
         twinkled,
@@ -196,8 +193,8 @@ export function HomePlanet({ ref, composer, greeting, overview, space, turns, st
     };
   }, [contextKey, composer, greeting, overview, space]);
 
-  // The theme or a setting changed: draw again straight away.
-  useEffect(() => scene.current?.wake(), [dark, turns, stars, clock]);
+  // A setting changed: draw again straight away.
+  useEffect(() => scene.current?.wake(), [turns, stars, clock]);
 
   return <canvas key={contextKey} ref={canvas} className="pointer-events-none absolute inset-0 size-full" aria-hidden />;
 }

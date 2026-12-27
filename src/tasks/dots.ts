@@ -5,8 +5,7 @@
 // precomputed for one size, so resizing the window or dragging the picture redraws at full
 // quality every frame, with the dots always the same 3.5px apart.
 //
-// Dark theme: lit dots, brighter = bigger. Light theme: ink dots, darker = bigger, with a larger
-// minimum so the picture still reads on a white page. The fade into the page is drawn here too
+// Lit dots, brighter = bigger. The fade into the page is drawn here too
 // (the picture goes transparent), so no separate layer can leave a seam at the bottom edge.
 
 /** Distance between dot centres, in CSS pixels. */
@@ -26,7 +25,6 @@ uniform float u_ratio;    // device pixels per CSS px
 uniform vec2 u_imageSize; // picture size, px
 uniform float u_position; // 0 shows the picture's top, 1 its bottom
 uniform float u_pitch;
-uniform float u_dark;     // 1 in the dark theme
 uniform float u_dots;     // 0 draws the plain picture
 uniform float u_reveal;   // 0 → 1 while the dots grow in
 out vec4 color;
@@ -61,7 +59,7 @@ void main() {
   if (s.a < 0.03) discard;
   vec3 rgb = s.rgb / s.a;
   float light = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-  float size = u_dark > 0.5 ? 0.22 + 0.7 * sqrt(light) : 0.58 + 0.42 * sqrt(1.0 - light);
+  float size = 0.22 + 0.7 * sqrt(light);
   float r = u_pitch * 0.5 * size;
   if (u_reveal < 1.0) {
     float shown = clamp((u_reveal * 1.6 - hash(cell) * 0.6) / 0.4, 0.0, 1.0);
@@ -69,14 +67,12 @@ void main() {
   }
   // Antialiased edge, one device pixel wide.
   float alpha = clamp((r - length(p - centre)) * u_ratio + 0.5, 0.0, 1.0) * s.a * fade(centre.y);
-  if (u_dark < 0.5) rgb = pow(rgb, vec3(1.12)); // a touch deeper, so ink dots hold on white
   color = vec4(rgb * alpha, alpha);
 }`;
 
 export interface DrawOptions {
   /** 0–100: 0 shows the picture's top, 100 its bottom. */
   position: number;
-  dark: boolean;
   dots: boolean;
   /** 0 → 1 while the dots grow in; 1 when done. */
   reveal: number;
@@ -97,7 +93,7 @@ export class DotRenderer {
     this.gl = gl;
     this.program = link(gl, VERTEX, FRAGMENT);
     gl.useProgram(this.program);
-    for (const name of ["u_image", "u_view", "u_ratio", "u_imageSize", "u_position", "u_pitch", "u_dark", "u_dots", "u_reveal"]) {
+    for (const name of ["u_image", "u_view", "u_ratio", "u_imageSize", "u_position", "u_pitch", "u_dots", "u_reveal"]) {
       this.uniforms[name] = gl.getUniformLocation(this.program, name);
     }
     // One triangle that covers the whole canvas.
@@ -149,7 +145,6 @@ export class DotRenderer {
     gl.uniform2f(u.u_imageSize!, this.imageSize[0], this.imageSize[1]);
     gl.uniform1f(u.u_position!, Math.min(100, Math.max(0, o.position)) / 100);
     gl.uniform1f(u.u_pitch!, PITCH);
-    gl.uniform1f(u.u_dark!, o.dark ? 1 : 0);
     gl.uniform1f(u.u_dots!, o.dots ? 1 : 0);
     gl.uniform1f(u.u_reveal!, o.reveal);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

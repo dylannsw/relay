@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useTheme } from "next-themes";
 import { toastError } from "@/lib/toast-error";
 import { IconArrowsMoveVertical, IconCheck, IconGrain, IconPhoto, IconTrash, IconX } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
@@ -71,7 +70,6 @@ export function HomeBanner({ className }: { className?: string }) {
   const src = config?.bannerImage ?? "";
   const dots = config?.bannerDots ?? true;
   const saved = config?.bannerPosition ?? 50;
-  const dark = useTheme().resolvedTheme === "dark";
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<DotRenderer | null>(null);
@@ -106,7 +104,7 @@ export function HomeBanner({ className }: { className?: string }) {
 
   // The latest drawing routine, so observers and animation frames see current values.
   const draw = useRef(() => {});
-  draw.current = () => renderer.current?.draw({ position, dark, dots, reveal: reveal.current });
+  draw.current = () => renderer.current?.draw({ position, dots, reveal: reveal.current });
 
   // One renderer per canvas; given the picture once it's decoded.
   useLayoutEffect(() => {
@@ -151,7 +149,7 @@ export function HomeBanner({ className }: { className?: string }) {
   }, [picture, contextKey]);
 
   // Anything that changes the drawing: draw again straight away.
-  useLayoutEffect(() => draw.current(), [position, dark, dots]);
+  useLayoutEffect(() => draw.current(), [position, dots]);
 
   // Resizing redraws in the same frame, so the dots keep their size and spacing throughout.
   useEffect(() => {

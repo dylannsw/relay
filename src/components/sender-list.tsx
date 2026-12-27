@@ -108,13 +108,11 @@ function SenderRow({ g, s, selecting }: { g: SenderGroup; s: SendersProps; selec
           key={depth}
           aria-hidden
           className={cn(
-            "absolute top-3 rounded-xl border border-foreground/10",
-            // Each card further back is darker, as if in the row's shadow: tinted towards the
-            // text colour in light mode, and towards black in dark mode (where mixing in the
-            // text colour would lighten it instead).
+            "absolute top-3 rounded-xl border",
+            // Each card further back is darker, as if in the row's shadow: tinted towards black.
             depth === 1
-              ? "inset-x-2.5 bg-[color-mix(in_oklab,var(--card),var(--foreground)_4%)] dark:border-white/12 dark:bg-[color-mix(in_oklab,var(--card),black_12%)]"
-              : "inset-x-5 bg-[color-mix(in_oklab,var(--card),var(--foreground)_6%)] dark:border-white/9 dark:bg-[color-mix(in_oklab,var(--card),black_16%)]",
+              ? "inset-x-2.5 border-white/12 bg-[color-mix(in_oklab,var(--card),black_12%)]"
+              : "inset-x-5 border-white/9 bg-[color-mix(in_oklab,var(--card),black_16%)]",
           )}
           style={{ bottom: (behind - depth) * PEEK }}
         />

@@ -109,22 +109,20 @@ function gradient(cx: number, cy: number, ring: number, stop: (x: number) => str
 }
 
 /**
- * The rings themselves. Light mode tints the page toward them (with a little added light, which
- * is the same as tinting toward them 20% brighter); dark mode adds light (a screen blend). Their
+ * The rings themselves, added to the page as light (a screen blend). Their
  * strength over time is the layer's opacity.
  */
-function ringGradient(cx: number, cy: number, ring: number, rings: readonly Rgb[], dark: boolean) {
+function ringGradient(cx: number, cy: number, ring: number, rings: readonly Rgb[]) {
   return gradient(cx, cy, ring, (x) => {
     const fade = Math.exp(-1.1 * (x / 2) ** 2);
-    const c = ringColor(rings, x);
-    return dark ? rgb(c, (fade * 0.45).toFixed(4)) : rgb(c.map((v) => v * 1.2) as unknown as Rgb, (fade * 0.24).toFixed(4));
+    return rgb(ringColor(rings, x), (fade * 0.45).toFixed(4));
   });
 }
 
 /** The light borders catch as the halo passes: the ring colour mixed 20% toward white, faint. */
-function glintGradient(cx: number, cy: number, ring: number, rings: readonly Rgb[], dark: boolean) {
+function glintGradient(cx: number, cy: number, ring: number, rings: readonly Rgb[]) {
   return gradient(cx, cy, ring, (x) => {
-    const a = Math.exp(-1.4 * (x / 2) ** 2) * (dark ? 0.14 : 0.3);
+    const a = Math.exp(-1.4 * (x / 2) ** 2) * 0.14;
     const c = ringColor(rings, x).map((v) => v + (255 - v) * 0.2) as unknown as Rgb;
     return rgb(c, `calc(var(--halo-s) * ${a.toFixed(4)})`);
   });
@@ -255,7 +253,7 @@ export function Shockwave({ ref, radii, scope, layerZ = "z-(--z-sticky)" }: {
   ref?: Ref<ShockwaveHandle>;
   /**
    * The z-index class of the bend and ring layers. A window-wide wave sits in a wrapper that must
-   * not be a stacking context (dark mode's screen blend would isolate it, and the bend, which reads
+   * not be a stacking context (the screen blend would isolate it, and the bend, which reads
    * what's behind it only up to that group, would see an empty box), so the layers carry its z-index.
    */
   layerZ?: string;
@@ -300,9 +298,8 @@ export function Shockwave({ ref, radii, scope, layerZ = "z-(--z-sticky)" }: {
         if (!el || !bend || !root || !palette) return;
         stop.current?.();
 
-        const dark = document.documentElement.classList.contains("dark");
         const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const rings = dark ? palette.dark : palette.light;
+        const rings = palette.rings;
         const box = root.getBoundingClientRect();
         // Nothing to sweep across (the window is minimised or the page hidden).
         if (box.width < 1 || box.height < 1) return;
@@ -328,8 +325,8 @@ export function Shockwave({ ref, radii, scope, layerZ = "z-(--z-sticky)" }: {
           fe?.setAttribute("scale", String(px.map * k));
         }
 
-        el.style.background = ringGradient(cx, cy, px.ring, rings, dark);
-        el.style.mixBlendMode = dark ? "screen" : "normal";
+        el.style.background = ringGradient(cx, cy, px.ring, rings);
+        el.style.mixBlendMode = "screen";
         el.style.opacity = "0";
         el.style.display = "block";
 
@@ -354,7 +351,7 @@ export function Shockwave({ ref, radii, scope, layerZ = "z-(--z-sticky)" }: {
         const glints = reduce ? [] : [...lit.querySelectorAll<HTMLElement>(".halo-glint, .halo-glint-inset, .halo-glint-fill")];
         for (const g of glints) {
           const r = g.getBoundingClientRect();
-          g.style.setProperty("--halo-glint", glintGradient(box.left + cx - r.left, box.top + cy - r.top, px.ring, rings, dark));
+          g.style.setProperty("--halo-glint", glintGradient(box.left + cx - r.left, box.top + cy - r.top, px.ring, rings));
         }
         // Marked for the whole run: styles.css lights the glints, and the Browser page keeps its page's picture up (browser-page.tsx).
         lit.dataset.halo = "";

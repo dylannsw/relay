@@ -115,11 +115,11 @@ function ConnectionCard({ c, update }: { c: AgentConnection; update: CliUpdate |
   return (
     <div className="rounded-xl border">
       {/* Lit in the mark's colour, which also tints its tile; a mark in the text colour gets a grey tile and the default
-          browser card's soft white, in dark mode only.
+          browser card's soft white.
           The light ends at the bottom edge, so the divider never cuts it off. */}
       <div
         data-lit-card=""
-        className="relative flex items-center gap-4 rounded-t-xl p-4 [--lit-height:100%] last:rounded-b-xl dark:[--media-a:rgb(255_255_255/50%)]"
+        className="relative flex items-center gap-4 rounded-t-xl p-4 [--lit-height:100%] last:rounded-b-xl [--media-a:rgb(255_255_255/50%)]"
         style={color ? { "--media-a": color } as CSSProperties : undefined}
       >
         <div className={cn("flex size-11 shrink-0 items-center justify-center rounded-xl", color ? "bg-[color-mix(in_oklab,var(--media-a)_15%,var(--muted))]" : "bg-muted")}>

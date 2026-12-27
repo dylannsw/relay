@@ -30,8 +30,8 @@ export function SidebarBrand() {
 /**
  * The strip across the top of the frame: the sidebar toggle on the left, the search field in the
  * middle, the window controls on the right, the rest a drag region (Tauri only honours `data-tauri-drag-region` on the element
- * that was clicked, so the buttons stay clickable; double-click maximizes). An etched line, the
- * same groove as PageHeader's, separates it from the page's own header. Deliberately not layered
+ * that was clicked, so the buttons stay clickable; double-click maximizes). A line, the
+ * same as PageHeader's, separates it from the page's own header. Deliberately not layered
  * above dialogs: an open dialog's overlay dims it like the rest of the window.
  *
  * Sized like the Zen browser theme's docked top bar (my-arc): 48px tall. The end icons line up
@@ -68,7 +68,7 @@ export function WindowStrip({ center, left, under, browsing = false, pane }: {
       className={cn(
         "relative h-(--window-strip-height) shrink-0 items-center px-[11px] select-none",
         pane ? "pane-strip grid gap-2" : "flex justify-between",
-        "shadow-[inset_0_-1px_0_var(--card-highlight),inset_0_-2px_0_var(--border)] dark:shadow-[inset_0_-1px_0_var(--border)]",
+        "shadow-[inset_0_-1px_0_var(--border)]",
       )}
     >
       <div className="flex items-center gap-1.5">
@@ -146,12 +146,12 @@ const TINTS = {
 
 /**
  * A Zen top-bar button. At rest the icon alone, in the shared muted grey (which is Zen's bar
- * ink: its light-site grey in light mode, its docked grey in dark). On
+ * ink, its docked grey). On
  * hover a 28px squircle tile (radius 14px, Zen's squircle 2.3) and the whole tile grows 1.05×
  * over 160ms with no overshoot; a press shrinks it to 0.97, like every Button.
  */
 /** A plain button in the strip (the sidebar toggle, back, forward, reload): a Zen tile with a grey hover. */
-export const stripButton = () => cn(ZEN_TILE, "hover:bg-black/7 dark:hover:bg-white/10 dark:hover:text-white");
+export const stripButton = () => cn(ZEN_TILE, "hover:bg-white/10 hover:text-white");
 
 const ZEN_TILE = cn(
   "size-7 rounded-[14px] [corner-shape:superellipse(2.3)]!",

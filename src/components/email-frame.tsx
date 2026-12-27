@@ -32,7 +32,7 @@ function buildDoc(body: string, allowRemote: boolean): string {
     "frame-src 'none'",
     "form-action 'none'",
   ].join("; ");
-  // Emails are designed for a white page, so the frame stays light in dark mode too.
+  // Emails are designed for a white page, so the frame stays light.
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <base target="_blank">

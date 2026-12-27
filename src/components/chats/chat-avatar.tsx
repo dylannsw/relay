@@ -5,13 +5,13 @@ import { api } from "@/api";
 
 /**
  * Seven name colours like Telegram's (red, orange, violet, green, cyan, blue, pink), deep enough
- * for white initials. Group sender names use them as-is on the light theme and mixed toward
- * white on the dark one (see `nameColorClass`), so they stay readable on either bubble.
+ * for white initials. Group sender names use them mixed toward white
+ * (see `nameColorClass`), so they stay readable on the bubble.
  */
 const COLORS = ["#d64541", "#c4610f", "#7b57d4", "#2f8a29", "#1b8496", "#2f7fd6", "#c2408a"];
 
 /** For text in a peer's colour: set `--peer` to `peerColor(id)` alongside it. */
-export const nameColorClass = "text-(--peer) dark:text-[color-mix(in_oklab,var(--peer)_62%,white)]";
+export const nameColorClass = "text-[color-mix(in_oklab,var(--peer)_62%,white)]";
 
 /** The same person always gets the same colour (Telegram picks by id, too). */
 export function peerColor(id: string | null | undefined): string {

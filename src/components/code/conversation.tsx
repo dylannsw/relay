@@ -697,7 +697,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
     <GlanceHost />
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {/* Just the session's title: its project already heads its group in the sidebar. */}
-      <PageHeader etched className="gap-2">
+      <PageHeader className="gap-2">
         {renaming ? (
           <input
             autoFocus
@@ -810,9 +810,9 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
       {plan && (
         <SlideAside key="plan" label="Plan" width={PLAN_W}>
           <div className="flex h-full flex-col">
-            {/* Level with the page's header, its etched line the divider. The 38px close button
+            {/* Level with the page's header, its line the divider. The 38px close button
                 sits 9px in from the top and, to match, 9px in from the right. */}
-            <PageHeader etched className="pr-2.25 pl-5">
+            <PageHeader className="pr-2.25 pl-5">
               <span className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">Plan</span>
               <Button variant="ghost" size="icon-sm" onClick={() => setPlanFor(null)}>
                 <IconX />

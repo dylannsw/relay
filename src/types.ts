@@ -246,9 +246,6 @@ export interface EventColors {
   base: string;
   text: string;
   muted: string;
-  lightBg: string;
-  lightText: string;
-  lightMuted: string;
   darkBg: string;
   darkText: string;
   darkMuted: string;

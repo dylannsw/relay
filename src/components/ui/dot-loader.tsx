@@ -14,7 +14,7 @@ const FPS = 30
 /** How bright a dot is at rest, against 1 when fully lit. */
 const REST = 0.25
 /**
- * In dark mode, how strong the glow round a fully lit dot is, and how far it reaches from the dot's middle, in CSS
+ * How strong the glow round a fully lit dot is, and how far it reaches from the dot's middle, in CSS
  * pixels, fading evenly. The shape is measured from Linear's loader, a little stronger; neighbouring glows add up.
  */
 const GLOW = 0.1
@@ -124,8 +124,8 @@ function strip(pattern: DotPattern, density: number) {
 
 /**
  * A round grid of dots with light moving through it, in the text colour: a browser tab loading, and what Claude is
- * doing on the Code page, each activity with its own `pattern`. Anything else that waits uses Spinner. The dots glow
- * in dark mode only: round dark dots on a light page a glow reads as a smudge. Decorative: the words beside it say
+ * doing on the Code page, each activity with its own `pattern`. Anything else that waits uses Spinner. The dots
+ * glow. Decorative: the words beside it say
  * what's going on. Only a transform moves, so it keeps going while the page is busy.
  */
 function DotLoader({ className, pattern = "sweep" }: { className?: string; pattern?: DotPattern }) {

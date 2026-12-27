@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useRef } from "react"
-import { useTheme } from "next-themes"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import {
   IconCircleCheckFilled,
@@ -13,8 +12,6 @@ import {
 import { useAppearance } from "@/appearance"
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  // Toasts float outside the frames, so Mixed shows them dark.
-  const { resolvedTheme } = useTheme()
   const { toastPosition } = useAppearance()
   const toaster = useRef<HTMLElement>(null)
 
@@ -49,11 +46,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner
       ref={toaster}
-      theme={resolvedTheme === "light" ? "light" : "dark"}
+      theme="dark"
       position={toastPosition}
       className="toaster group"
-      // Icon colours are the status tokens. They resolve where the toast sits, so
-      // Mixed (dark toasts over a light app) gets the dark values. Each keeps ≥3:1 on the
+      // Icon colours are the status tokens. Each keeps ≥3:1 on the
       // popover background.
       icons={{
         success: (

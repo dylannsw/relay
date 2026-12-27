@@ -418,11 +418,9 @@ function mockEventColors(hex: string): EventColors {
     return contrast([0, 0, 0], bg) >= contrast([1, 1, 1], bg) ? [0, 0, 0] : [1, 1, 1];
   };
   const base = parse(hex) ?? parse("#9e9e9e")!;
-  const light = mix(base, [1, 1, 1], 0.22);
   const dark = mix(base, [0.09, 0.09, 0.09], 0.38);
   return {
     base: toHex(base), text: toHex(readable(base, base, 4.5)), muted: toHex(readable(base, base, 3)),
-    lightBg: toHex(light), lightText: toHex(readable(light, base, 4.5)), lightMuted: toHex(readable(light, base, 3)),
     darkBg: toHex(dark), darkText: toHex(readable(dark, base, 4.5)), darkMuted: toHex(readable(dark, base, 3)),
   };
 }
