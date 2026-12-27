@@ -13,7 +13,8 @@ import {
 } from "@tabler/icons-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { CodeComposer } from "./code-composer";
 import { splitFileRefs, withFiles } from "./attach";
 import { IconSwap } from "@/components/icon-swap";
@@ -98,7 +99,7 @@ export function ModeMenu({ session, onOpenSettings, onChange }: {
   const change = (mode: AgentMode, plan: boolean) => {
     setOpen(false);
     if (onChange) return onChange(mode, plan);
-    setMode(session.id, mode, plan).catch((e) => toast.error(errorText(e)));
+    setMode(session.id, mode, plan).catch((e) => toastError(e));
   };
   const bypass = !session.plan && session.mode === "fullAccess";
   const rows = [
@@ -270,7 +271,7 @@ export function ModelMenu({ session, onProvider }: {
     setSessionPick({ ...session, provider: p }, { model: id });
     if (p === provider) return;
     if (onProvider) return onProvider(p);
-    setProvider(session.id, p).catch((e) => toast.error(errorText(e)));
+    setProvider(session.id, p).catch((e) => toastError(e));
   };
   return (
     <Popover>
@@ -497,12 +498,12 @@ function Composer({
       setPics([]);
       setFiles([]);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setSending(false);
     }
   };
-  const stop = () => api.agent.stop(session.id).catch((e) => toast.error(errorText(e)));
+  const stop = () => api.agent.stop(session.id).catch((e) => toastError(e));
 
   return (
     // As in a chat: 8px wider each side than the messages, and no wider than Settings > Code allows.
@@ -580,7 +581,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
     let t: ReturnType<typeof setTimeout> | undefined;
     // Read again from Claude Code's file each time: it may have moved on in the Claude app.
     void loadItems(session.id, !session.live)
-      .catch((e) => toast.error(errorText(e)))
+      .catch((e) => toastError(e))
       .finally(() => (t = setTimeout(() => setSettled(true), 800)));
     return () => clearTimeout(t);
   }, [session.id]);
@@ -654,22 +655,22 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   const messageActions = useMemo(() => {
     if (!canRewind) return null;
     const id = session.id;
-    const noCheckpoint = "That message has no checkpoint of the files (it was sent before Relay kept them), so only the conversation was rewound.";
+    const noCheckpoint = () => toast.info("Files not restored", { description: "That message has no checkpoint." });
     return {
       rewind: async (item: { id: string; text: string; images?: string[] | null }, how: RewindHow) => {
         const restored = await api.agent.rewind(id, item.id, how !== "code", how !== "conversation");
-        if (how === "code") return void toast.success("Files restored to before that message.");
+        if (how === "code") return void toast.success("Files restored");
         // As Claude Code does: the message goes back into the box, to send again or change.
         const { text, files } = splitFileRefs(item.text ?? "");
         composerFills.get(id)?.(text, item.images ?? [], files);
-        if (how === "both" && !restored) toast.info(noCheckpoint);
+        if (how === "both" && !restored) noCheckpoint();
       },
       edit: async (item: { id: string; text: string; images?: string[] | null }, text: string) => {
         const restored = await api.agent.rewind(id, item.id, true, true);
         const { files } = splitFileRefs(item.text ?? "");
         const { model, effort } = pickFor(sessionNow.current);
         await api.agent.send(id, withFiles(text, files), model, effort, item.images ?? []);
-        if (!restored) toast.info(noCheckpoint);
+        if (!restored) noCheckpoint();
       },
     };
   }, [canRewind, session.id]);
@@ -687,7 +688,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   const rename = async (title: string) => {
     setRenaming(false);
     if (title.trim() && title.trim() !== session.title) {
-      await api.agent.rename(session.id, title).catch((e) => toast.error(errorText(e)));
+      await api.agent.rename(session.id, title).catch((e) => toastError(e));
     }
   };
 
@@ -739,7 +740,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
             </DropdownMenuItem>
             {/* Only from Relay's list: Claude Code's file stays, so the Claude app still has it. */}
             {!isImported(session) && (
-              <DropdownMenuItem onSelect={() => deleteSession(session.id).catch((e) => toast.error(errorText(e)))}>
+              <DropdownMenuItem onSelect={() => deleteSession(session.id).catch((e) => toastError(e))}>
                 <IconArchive />
                 Archive
               </DropdownMenuItem>

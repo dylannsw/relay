@@ -47,6 +47,10 @@ let config: Config = {
   shortcuts: {},
   tasks: {
     vaultPath: bookmarkFixture === "setup" ? "" : mockVault,
+    homeBackground: "image",
+    planetTurns: true,
+    planetStars: true,
+    planetClock: true,
     bannerImage: "mock-banner.png",
     bannerPosition: 40,
     bannerDots: true,
@@ -702,7 +706,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "bookmarks_write_note":
     case "bookmarks_create":
     case "bookmarks_recover_note": {
-      const conflict: BookmarkWriteOutcome = { status: "conflict", message: "The collection changed while saving. Refresh Bookmarks and try again." };
+      const conflict: BookmarkWriteOutcome = { status: "conflict", message: "The collection changed while saving. Try again." };
       if (cmd === "bookmarks_write_boards") {
         if (args.expected !== mockBoardsRevision) return delay(conflict) as Promise<T>;
         mockBoards = args.boards as BookmarkBoard[];
@@ -992,7 +996,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     }
     case "rsvp_calendar_event": {
       const e = mockEvents.find((x) => x.id === args.id);
-      if (!e?.attendees.some((a) => a.isYou)) return Promise.reject("You're not on this event's guest list, so there's nothing to reply to.");
+      if (!e?.attendees.some((a) => a.isYou)) return Promise.reject("You're not on this event's guest list.");
       e.myResponse = args.response as CalendarEvent["myResponse"];
       e.attendees = e.attendees.map((a) => (a.isYou ? { ...a, response: args.response as Attendee["response"] } : a));
       return delay(undefined, 400) as Promise<T>;

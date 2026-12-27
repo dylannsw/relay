@@ -126,6 +126,14 @@ export interface CalendarConfig {
 export interface TasksConfig {
   /** The Obsidian vault with the task notes ("" = not set up). */
   vaultPath: string;
+  /** What's behind Home: the banner picture, or the drawn planet (home/planet.ts). */
+  homeBackground: "image" | "planet";
+  /** The planet slowly turns. */
+  planetTurns: boolean;
+  /** The planet's stars twinkle, with a shooting star now and then. */
+  planetStars: boolean;
+  /** The planet's sun crosses the page with the time of day. */
+  planetClock: boolean;
   /** The Home banner: Relay's own copy of the picture ("" = none). Not synced. */
   bannerImage: string;
   /** Vertical focus of the banner picture: 0 shows its top, 100 its bottom. */

@@ -320,7 +320,7 @@ pub enum WriteOutcome {
 impl WriteOutcome {
     fn conflict() -> Self {
         Self::Conflict {
-            message: "The collection changed while saving. Refresh Bookmarks and try again.",
+            message: "The collection changed while saving. Try again.",
         }
     }
 }

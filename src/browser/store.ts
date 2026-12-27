@@ -4,7 +4,7 @@
 
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, errorText, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
+import { api, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
 import { bindingOf, keyToEvent } from "@/shortcuts";
 import { toUrl } from "./address";
 import { middleClick } from "./middle-click";
@@ -14,6 +14,7 @@ import { afterTab, besideOnSide, clearOfSplits, joinTabs, OPPOSITE, settleSplits
 import { hasClosed, keepClosed, takeClosed } from "./closed-tabs";
 import { SESSION_KEY, decodeSession, encodeSession, validSessionUrl } from "./session";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 
 export interface BrowserState {
   tabs: BrowserTabInfo[];
@@ -85,7 +86,7 @@ const blank = (id: number, url = ""): BrowserTabInfo =>
   ({ id, url, title: "", favicon: null, loading: true, canGoBack: false, canGoForward: false });
 
 
-const fail = (error: unknown) => void toast.error(errorText(error));
+const fail = (error: unknown) => void toastError(error);
 
 // Selection, visibility and focus are barriers. Consecutive positions can be in flight
 // together, but a hide or a tab switch must still wait for them and precede the next batch.
@@ -178,7 +179,7 @@ export function openTab(url: string, side?: Side) {
 export function go(input: string, tab?: number) {
   if (!input.trim()) return;
   const url = toUrl(input);
-  if (!url) return toast.error("Enter a valid web address or start a search with ? and a space.");
+  if (!url) return toastError("Not a web address. Type ? and a space to search.");
   if (tab === undefined || !state.tabs.some(t => t.id === tab)) {
     const side = splitNext;
     splitNext = undefined;
@@ -500,7 +501,7 @@ export async function unloadTabs(ids: number[]) {
   try {
     const done = await api.browser.unload(targets);
     const skipped = targets.length - done.length;
-    toast(done.length ? `Unloaded ${done.length} ${done.length === 1 ? "tab" : "tabs"}${skipped ? ` · ${skipped} skipped` : ""}` : `No tabs unloaded · ${skipped} skipped`);
+    toast(done.length ? `Unloaded ${done.length} ${done.length === 1 ? "tab" : "tabs"}${skipped ? ` · ${skipped} skipped` : ""}` : "No tabs unloaded");
   } catch (error) { fail(error); }
   finally { unloading = false; }
 }
@@ -667,7 +668,7 @@ function start() {
     if (state.prompt?.request === payload) set({ prompt: undefined });
   }),
   listen<[number, string]>("browser-certificate-error", ({payload: [tab, origin]}) => {
-    if (onScreen(state, tab)) toast.error("Blocked an invalid certificate from " + origin);
+    if (onScreen(state, tab)) toastError(`Blocked ${origin}. Invalid certificate.`);
   }),
   listen<number>("browser-focused", ({ payload }) => focusPane(payload)),
   api.browser.onTab((info) => {

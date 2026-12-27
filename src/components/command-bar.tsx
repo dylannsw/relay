@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Command as CommandPrimitive } from "cmdk";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import {
   IconAdjustmentsHorizontal,
   IconArrowBackUp,
@@ -450,9 +451,9 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
       const added = await addTask(taskName, section, undefined, taskStatus);
       lastTask.section = added;
       lastTask.status = taskStatus;
-      toast.success(`Added to ${added}`, { description: taskName });
+      toast.success(`Added to ${added}`);
     } catch (e) {
-      toast.error(errorText(e), { description: `Not added: ${taskName}` });
+      toastError(`Couldn't add “${taskName}”`, { description: errorText(e) });
     } finally {
       setBusy(false);
     }

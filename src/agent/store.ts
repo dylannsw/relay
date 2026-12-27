@@ -336,6 +336,11 @@ function subscribe(l: () => void) {
   return () => void listeners.delete(l);
 }
 
+export const agentState = () => state;
+
+/** Calls `l` after any change here, every streamed word included, until the function it returns is called. */
+export const onAgentChange = subscribe;
+
 /**
  * One piece of the Code page's state. The component re-renders only when that piece changes, not
  * on every streamed word of every conversation. `pick` must return something already in the state

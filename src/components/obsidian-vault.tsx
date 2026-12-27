@@ -1,6 +1,6 @@
 import { IconFolderOpen } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -11,7 +11,7 @@ export async function chooseVault(current?: string): Promise<boolean> {
     await api.saveObsidianVault(path);
     return true;
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
     return false;
   }
 }

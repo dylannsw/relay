@@ -1,6 +1,6 @@
 // Creating, changing, deleting and replying to Google Calendar events.
 
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { queueDelete } from "@/lib/undo-delete";
 import { api, errorText } from "@/api";
 import type { CalendarEvent, EditScope, EventChanges, EventTimes, NewEvent } from "@/types";
@@ -93,7 +93,7 @@ export async function saveChanges(e: CalendarEvent, changes: EventChanges, previ
     await api.updateCalendarEvent(e.id, changes, scope, notify);
     return true;
   } catch (err) {
-    toast.error(errorText(err));
+    toastError(err);
     return false;
   } finally {
     void loadEvents();
@@ -128,7 +128,7 @@ export async function createEvent(input: NewEvent, onShown?: () => void): Promis
     await api.createCalendarEvent(input, notify);
     return true;
   } catch (err) {
-    toast.error(errorText(err));
+    toastError(err);
     return false;
   } finally {
     void loadEvents();
@@ -166,7 +166,7 @@ async function eachSaved(events: CalendarEvent[], save: (e: CalendarEvent) => Pr
     }
   }
   await loadEvents();
-  if (failed) toast.error(failed === events.length ? errorText(lastError) : `${failed} of ${events.length} couldn't be saved: ${errorText(lastError)}`);
+  if (failed) toastError(failed === events.length ? errorText(lastError) : `${failed} of ${events.length} events couldn't be saved. ${errorText(lastError)}`);
   return failed === 0;
 }
 
@@ -212,7 +212,7 @@ export async function reply(e: CalendarEvent, response: Rsvp): Promise<void> {
   try {
     await api.rsvpCalendarEvent(e.id, response, scope);
   } catch (err) {
-    toast.error(errorText(err));
+    toastError(err);
   } finally {
     void loadEvents();
   }

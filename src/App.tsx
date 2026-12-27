@@ -1,5 +1,6 @@
 import { memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { UNDO_DELETE_MS } from "@/lib/undo-delete";
 import { api, errorText, isTauri } from "@/api";
 import type { Account, ComposeMode, Folder, ListQuery, MessageDetail, MessageSummary, SavedDraft, SenderGroup } from "@/types";
@@ -9,6 +10,7 @@ import { loadShortcuts, matchShortcut, isRecordingShortcut, type ShortcutId } fr
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { PageToasts } from "@/browser/page-toasts";
 import { useWebLinks } from "@/browser/default-browser";
+import { useNotifications } from "@/notifications";
 import { toggleLibrary } from "@/library/store";
 import { startDownloads } from "@/downloads/store";
 import { WindowStrip } from "@/components/title-bar";
@@ -160,7 +162,7 @@ export default function App() {
     try {
       setAccounts(await api.listAccounts());
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setAccountsLoaded(true);
     }
@@ -183,7 +185,7 @@ export default function App() {
     try {
       setGroups(await api.listSenderGroups(scopeQuery()));
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   }, [bySenders, scopeQuery]);
 
@@ -217,7 +219,7 @@ export default function App() {
       // replaces the old one in one step instead of the old rows animating out first.
       setListed({ key: wantedKey, folder, filter: listFilter, search: debouncedSearch });
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   }, [scopeQuery, fromEmails, wantedKey, folder, listFilter, debouncedSearch]);
 
@@ -238,7 +240,7 @@ export default function App() {
       });
       setPaged({ key, limit: have + PAGE });
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       loadingMore.current = false;
     }
@@ -286,13 +288,11 @@ export default function App() {
     return startAutoCheck(
       (version) =>
         toast(`Relay ${version} is available`, {
-          description: "Install it from Settings when you're ready.",
           duration: 15000,
           action: view("updates"),
         }),
       (cli, version) =>
         toast(`${CLI_NAMES[cli]} ${version} is available`, {
-          description: "Update it from Settings when you're ready.",
           duration: 15000,
           action: view("code-providers"),
         }),
@@ -329,7 +329,7 @@ export default function App() {
     } catch (e) {
       patchMessage(m.id, { isRead: !read });
       if (inInbox) bumpUnread(m.accountId, read ? 1 : -1);
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -340,7 +340,7 @@ export default function App() {
       await api.setStarred(m.id, starred);
     } catch (e) {
       patchMessage(m.id, { isStarred: !starred });
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -411,7 +411,7 @@ export default function App() {
     try {
       await api.moveMessages(moving.map((m) => m.id), to);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
       refreshAll.current();
       return;
     }
@@ -434,7 +434,7 @@ export default function App() {
     try {
       for (const [folder, ids] of byFolder) await api.moveMessages(ids, folder);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
     refreshAll.current();
   };
@@ -522,7 +522,7 @@ export default function App() {
       setCheckedGroups(new Set());
       await moveMessages(all, to);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -534,7 +534,7 @@ export default function App() {
       (view.kind === "account" || view.kind === "drafts" ? view.id : scope.accountIds?.[0]) ??
       accounts[0]?.id;
     if (!accountId) {
-      toast.error("Add an account first.");
+      toastError("Add an account first.");
       return;
     }
     const me = accountById.get(accountId)?.email ?? "";
@@ -585,7 +585,7 @@ export default function App() {
         attachments,
       });
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -598,12 +598,12 @@ export default function App() {
         duration: UNDO_DELETE_MS,
         action: {
           label: "Undo",
-          onClick: () => void api.saveDraft(d).then(refreshDrafts, (e) => toast.error(errorText(e))),
+          onClick: () => void api.saveDraft(d).then(refreshDrafts, (e) => toastError(e)),
         },
       });
       return true;
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
       return false;
     }
   };
@@ -619,7 +619,7 @@ export default function App() {
         void refreshDrafts();
       }
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -630,12 +630,12 @@ export default function App() {
     setSigningIn(true);
     try {
       const a = await api.addAccount();
-      toast.success(`Signed in as ${a.email}`, { description: "Fetching your mail…" });
+      toast.success(`Signed in as ${a.email}`);
       await refreshAccounts();
     } catch (e) {
       const text = errorText(e);
       if (!/cancelled/i.test(text)) {
-        toast.error(text, /in Settings/i.test(text) ? { action: { label: "Open Settings", onClick: () => openSettings("google") } } : undefined);
+        toastError(text, /in Settings/i.test(text) ? { action: { label: "Open Settings", onClick: () => openSettings("google") } } : undefined);
       }
     } finally {
       setSigningIn(false);
@@ -648,14 +648,12 @@ export default function App() {
       const reports = await api.syncNow();
       const failed = reports.filter((r) => r.error);
       if (failed.length) {
-        toast.error(`${failed.length} account(s) couldn't sync`, {
-          description: "Look for the red icon next to the account in the sidebar.",
-        });
+        toastError(`${failed.length} ${failed.length === 1 ? "account" : "accounts"} couldn't sync.`);
       }
       // In Relay the backend's mail-updated event reloads what changed; the browser preview has none.
       if (!isTauri) refreshAll.current();
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setSyncing(false);
     }
@@ -697,7 +695,7 @@ export default function App() {
     try {
       startCompose(mode, detail?.id === m.id ? detail : await api.getMessage(m.id));
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -879,12 +877,16 @@ export default function App() {
   // ----- render -----
 
   // A link opened in another app shows at once, over Settings or the command bar. A message being written stays open.
-  useWebLinks(() => {
+  const uncover = () => {
     setSettingsOpen(false);
     setSettingsSection(undefined);
     setCommandOpen(false);
+  };
+  useWebLinks(() => {
+    uncover();
     setSignInHere(true);
   });
+  useNotifications(view, (v) => goTo(v), uncover);
 
   // A Raycast link opens Add bookmark once nothing else is in the way.
   useEffect(() => {
@@ -1034,10 +1036,10 @@ export default function App() {
     onDownload: async (attachmentId: string) => {
       if (!detail) return;
       try {
-        const path = await api.downloadAttachment(detail.id, attachmentId);
-        toast.success("Attachment saved", { description: path });
+        // File Explorer opens on the saved file, so there's no toast.
+        await api.downloadAttachment(detail.id, attachmentId);
       } catch (e) {
-        toast.error(errorText(e));
+        toastError(e);
       }
     },
     onMailto: (address: string) => startCompose("new", undefined, address),

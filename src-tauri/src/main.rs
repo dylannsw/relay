@@ -27,6 +27,7 @@ mod ics;
 mod menu_layer;
 mod mime;
 mod models;
+mod notifications;
 mod oauth;
 mod places;
 mod senders;
@@ -48,11 +49,7 @@ fn main() {
     #[cfg(any(not(debug_assertions), all(windows, not(dev))))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         default_browser::receive(app, args);
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
+        notifications::bring_forward(app);
     }));
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
@@ -90,6 +87,7 @@ fn main() {
         })
         .setup(|app| {
             frost::start(app.handle());
+            notifications::clear_all();
             #[cfg(windows)]
             bookmark_handoff::register(app.handle())?;
             default_browser::receive(app.handle(), std::env::args());
@@ -167,6 +165,8 @@ fn main() {
             browser::media::browser_media,
             browser::media::browser_media_action,
             frost::set_window_frost,
+            notifications::notification_show,
+            notifications::notification_clear,
             dictation::dictation_start,
             dictation::dictation_stop,
             commands::get_config,
@@ -314,6 +314,7 @@ fn main() {
                 if let Some(agent) = app.try_state::<Arc<agent::Agent>>() {
                     agent.shutdown();
                 }
+                notifications::clear_all();
             }
         });
 }

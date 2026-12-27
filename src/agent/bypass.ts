@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 
 /*
  * The Claude app's "Allow bypass permissions mode" (its Settings, Claude Code), which Relay reads
@@ -24,7 +24,7 @@ export async function setBypassAllowed(on: boolean) {
   try {
     set(await api.agent.setBypassAllowed(on));
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
   }
 }
 

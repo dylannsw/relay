@@ -4,8 +4,8 @@ import {
   IconArrowDown, IconArrowUp, IconBookmark, IconBriefcase, IconCamera, IconCoffee, IconFolder, IconFolderCog, IconHeart, IconHome,
   IconPalette, IconPencil, IconPhoto, IconPlus, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { createBoardAndMove, deleteBookmarkBoard, editBoards, editBookmarks, equalBookmarkValues } from "@/bookmarks/actions";
 import { captureFiles, startCapture } from "@/bookmarks/capture";
 import { isWebUrl } from "@/bookmarks/ui";
@@ -114,7 +114,7 @@ function useSave() {
     if (busy) return;
     setBusy(true);
     try { await operation(); }
-    catch (error) { toast.error(errorText(error)); }
+    catch (error) { toastError(error); }
     finally { setBusy(false); }
   }
   return { busy, save };
@@ -169,7 +169,7 @@ export function AddBookmarkDialog({ snapshot, initialBoard, initialUrl = "", ini
             <Label>Files</Label>
             <Button type="button" variant="outline" size="sm" onClick={() => void api.pickBookmarkFiles().then(
               (picked) => { if (picked.length) setFiles((current) => [...new Set([...current, ...picked])]); },
-              (error) => toast.error(errorText(error)),
+              (error) => toastError(error),
             )}><IconPhoto /> Choose…</Button>
           </div>
           {files.length > 0 ? (
@@ -250,7 +250,7 @@ export function BoardManager({ snapshot, onClose, onSelect }: EditorProps & { on
     if (busy) return;
     setBusy(true);
     try { await operation(); }
-    catch (e) { toast.error(errorText(e)); }
+    catch (e) { toastError(e); }
     finally { setBusy(false); }
   }
   const editing = mode?.kind === "edit" ? mode.board.id : undefined;

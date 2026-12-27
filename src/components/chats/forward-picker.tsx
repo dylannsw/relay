@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { Command as CommandPrimitive } from "cmdk";
 import { IconSearch } from "@tabler/icons-react";
-import { api, errorText } from "@/api";
+import { api } from "@/api";
 import { Command, CommandEmpty, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { MenuHoverPill } from "@/components/ui/menu-hover-pill";
@@ -48,7 +49,7 @@ export function ForwardPicker(props: {
         action: to.id === props.fromChat.id ? undefined : { label: "Open", onClick: () => requestOpenChat(to.id) },
       });
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setBusy(null);
     }

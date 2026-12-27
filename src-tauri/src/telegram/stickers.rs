@@ -167,7 +167,7 @@ impl Telegram {
 
     fn sticker_doc(&self, id: &str) -> Result<tl::types::Document> {
         let id: i64 = id.parse().map_err(|_| msg("That sticker id isn't valid."))?;
-        self.stickers.read().expect("stickers lock").docs.get(&id).cloned().ok_or_else(|| msg("Open the sticker picker again to load that sticker."))
+        self.stickers.read().expect("stickers lock").docs.get(&id).cloned().ok_or_else(|| msg("Sticker not loaded. Reopen the sticker picker."))
     }
 
     pub(super) fn forget_stickers(&self) {
@@ -322,7 +322,7 @@ pub async fn telegram_send_sticker(app: AppHandle, tg: Tg<'_>, chat_id: String, 
         async move {
             tokio::time::timeout(std::time::Duration::from_secs(30), client.send_message(peer, InputMessage::new().reply_to(reply_to).media(sticker_media(&doc))))
                 .await
-                .map_err(|_| msg("Telegram didn't confirm the sticker in time. It may still have been sent; check the chat before sending it again."))
+                .map_err(|_| msg("Sticker not confirmed. Check the chat before resending."))
         }
     };
     let sent = match send(doc.clone()).await? {

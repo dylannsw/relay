@@ -126,6 +126,7 @@ test("command bar opens new tabs, or navigates the tab whose address is edited",
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     if (context.parentURL === storeUrl || context.parentURL?.endsWith("/src/shortcuts.ts")) {
       if (specifier === "@/api") return { url: apiModule, shortCircuit: true };
+      if (specifier === "@/lib/toast-error") return { url: "data:text/javascript,export const toastError = () => {};", shortCircuit: true };
     }
     return nextResolve(specifier, context);
   } });
@@ -198,12 +199,14 @@ test("restore, tab menu rows and final close go through the real store", async (
   const apiModule = "data:text/javascript," + encodeURIComponent("export const api = globalThis.__relayTestRestoreApi; export const errorText = String;");
   const eventModule = "data:text/javascript," + encodeURIComponent("export const listen = async () => () => {};");
   const sonnerModule = "data:text/javascript," + encodeURIComponent("export const toast = Object.assign(m => globalThis.__relayTestToasts.push(m), { error: m => globalThis.__relayTestToasts.push(m) });");
+  const toastErrorModule = "data:text/javascript," + encodeURIComponent("export const toastError = m => globalThis.__relayTestToasts.push(m);");
   const storeUrl = new URL("../src/browser/store.ts", import.meta.url).href;
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     if (context.parentURL?.startsWith(storeUrl) || context.parentURL?.endsWith("/src/shortcuts.ts")) {
       if (specifier === "@/api") return { url: apiModule, shortCircuit: true };
       if (specifier === "@tauri-apps/api/event") return { url: eventModule, shortCircuit: true };
       if (specifier === "sonner") return { url: sonnerModule, shortCircuit: true };
+      if (specifier === "@/lib/toast-error") return { url: toastErrorModule, shortCircuit: true };
     }
     return nextResolve(specifier, context);
   } });
@@ -347,6 +350,7 @@ test("split tabs stay a pair of neighbours through choosing, moving, opening and
     "@/api": stub("export const api = globalThis.__relayTestSplitApi; export const errorText = String;"),
     "@tauri-apps/api/event": stub("export const listen = async (name, fn) => { globalThis.__relayTestSplitEvents[name] = fn; return () => {}; };"),
     sonner: stub("export const toast = Object.assign(() => {}, { error: () => {} });"),
+    "@/lib/toast-error": stub("export const toastError = () => {};"),
   };
   const storeUrl = new URL("../src/browser/store.ts", import.meta.url).href;
   const hooks = registerHooks({ resolve: (specifier, context, nextResolve) =>

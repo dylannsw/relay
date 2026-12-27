@@ -1,6 +1,6 @@
 import { IconArrowRight } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { PictureCard, PictureCardFrame } from "@/components/picture-card";
 import { Button } from "@/components/ui/button";
 import { GradientButton } from "@/components/ui/gradient-button";
@@ -12,7 +12,7 @@ export function DefaultBrowserCard({ browser }: { browser: DefaultBrowser | unde
   if (!browser) return <PictureCardFrame />;
   const { status, current } = browser;
   const isDefault = status === "relay";
-  const openSettings = () => void api.openDefaultBrowserSettings().catch((e) => toast.error(errorText(e)));
+  const openSettings = () => void api.openDefaultBrowserSettings().catch((e) => toastError(e));
   return (
     <PictureCard
       icons={

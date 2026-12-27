@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTheme } from "next-themes";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconArrowsMoveVertical, IconCheck, IconGrain, IconPhoto, IconTrash, IconX } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -50,7 +50,7 @@ export async function chooseBanner(defaultPath?: string): Promise<void> {
     const path = isTauri ? await api.pickImage("Choose a banner picture", defaultPath) : "mock-banner.png";
     if (path) await setBanner(path);
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
   }
 }
 
@@ -97,7 +97,7 @@ export function HomeBanner({ className }: { className?: string }) {
     let live = true;
     loadPicture(src).then(
       (p) => live && setPicture(p),
-      (e) => live && toast.error("Couldn't load the banner picture", { description: errorText(e) }),
+      (e) => live && toastError("Couldn't load the banner.", { description: errorText(e) }),
     );
     return () => {
       live = false;
@@ -163,7 +163,7 @@ export function HomeBanner({ className }: { className?: string }) {
   }, [picture, contextKey]);
 
   const save = (patch: Parameters<typeof saveTasksConfig>[0]) =>
-    saveTasksConfig(patch).catch((e) => toast.error(errorText(e)));
+    saveTasksConfig(patch).catch((e) => toastError(e));
 
   const endReposition = (keep: boolean) => {
     setRepositioning(false);

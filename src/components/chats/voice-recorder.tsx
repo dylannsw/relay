@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, errorText } from "@/api";
 import { cn } from "@/lib/utils";
 
@@ -106,7 +107,7 @@ export function VoiceRecorder({
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       } catch (e) {
         if (cancelled) return;
-        toast.error(e instanceof DOMException && e.name === "NotAllowedError" ? "Relay isn't allowed to use the microphone." : `The microphone couldn't start. ${errorText(e)}`);
+        toastError(e instanceof DOMException && e.name === "NotAllowedError" ? "Microphone access is blocked." : `Couldn't start the microphone. ${errorText(e)}`);
         callbacks.current.onCancel();
         return;
       }

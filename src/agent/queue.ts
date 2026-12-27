@@ -3,8 +3,8 @@
 // queues with Ctrl+Enter; Relay queues by default. Kept in memory: quitting Relay drops them.
 
 import { useSyncExternalStore } from "react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { pickFor } from "./model-pick";
 import type { AgentSession } from "./types";
 
@@ -47,7 +47,7 @@ export function sendNow(sessionId: string, id: string) {
   const found = list.find((q) => q.id === id);
   if (!found) return;
   setQueue(sessionId, [found, ...list.filter((q) => q.id !== id)]);
-  api.agent.stop(sessionId).catch((e) => toast.error(errorText(e)));
+  api.agent.stop(sessionId).catch((e) => toastError(e));
 }
 
 export function useQueue(sessionId: string): Queued[] {
@@ -88,7 +88,7 @@ function drain() {
       .catch((e) => {
         busy.delete(sessionId);
         held.add(sessionId);
-        toast.error(errorText(e));
+        toastError(e);
       });
   }
 }

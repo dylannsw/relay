@@ -7,8 +7,8 @@ import { useEffect, useRef, useState, type Dispatch, type ReactNode, type RefObj
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { IconPaperclip, IconPlayerStopFilled, IconX } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { api, errorText, isTauri } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api, isTauri } from "@/api";
 import { ComposerAttach, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
 import { openPicture } from "@/components/chats/glance";
 import { InputGroupTextarea } from "@/components/ui/input-group";
@@ -92,7 +92,7 @@ export function CodeComposer({
     for (const f of files.filter((f) => f.type.startsWith("image/"))) {
       const r = new FileReader();
       r.onload = () => setPics((list) => (list.includes(String(r.result)) ? list : [...list, String(r.result)]));
-      r.onerror = () => toast.error(`Couldn't read ${f.name}`);
+      r.onerror = () => toastError(`Couldn't read ${f.name}.`);
       r.readAsDataURL(f);
     }
   };
@@ -138,7 +138,7 @@ export function CodeComposer({
       addImages(files);
     } else if (isTauri) {
       e.preventDefault();
-      api.telegram.pastedFiles(files).then(addPaths, (err) => toast.error(errorText(err)));
+      api.telegram.pastedFiles(files).then(addPaths, (err) => toastError(err));
     }
   };
 

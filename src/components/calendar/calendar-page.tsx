@@ -17,6 +17,7 @@ import { useCalendars } from "@/calendar/store";
 import { RANGE_DAYS, useCalendarEvents } from "@/calendar/events";
 import { addDays, daysBetween, isAllDayLike, laneBars, placeDay, startOfDay, type Placed } from "@/calendar/layout";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { deleteEvent, deleteMany, saveChanges, saveTimesMany, shiftTimes, withTimes } from "@/calendar/edit";
 import type { CalendarEvent, CalendarInfo, EventTimes } from "@/types";
 import { EventMenu } from "./event-menu";
@@ -253,13 +254,13 @@ export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void })
     const mine = pickedEvents.filter(editable);
     const theirs = pickedEvents.length - mine.length;
     if (mine.length === 0) {
-      toast.info(theirs === 1 ? "This event isn't yours to delete." : "None of these events are yours to delete.");
+      toast.info(theirs === 1 ? "This event isn't yours to delete" : "These events aren't yours to delete");
       return;
     }
     void deleteMany(mine).then((ok) => {
       if (!ok) return;
       setPicked(NONE_PICKED);
-      if (theirs) toast.info(`${theirs} ${theirs === 1 ? "event wasn't" : "events weren't"} yours to delete, so ${theirs === 1 ? "it was" : "they were"} left.`);
+      if (theirs) toast.info(`Kept ${theirs} ${theirs === 1 ? "event that isn't" : "events that aren't"} yours`);
     });
   };
 
@@ -546,7 +547,7 @@ export function CalendarPage({ onOpenSettings }: { onOpenSettings: () => void })
         return;
       }
       if (!defaultCal) {
-        toast.error("There's no calendar to add events to. Choose one in Settings → Calendar.");
+        toastError("No calendar selected. Choose one in Settings → Calendar.");
         return;
       }
       const day = addDays(origin, d.day);

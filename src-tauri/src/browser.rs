@@ -10,10 +10,13 @@
 //!
 //! Events to the interface: `browser-tab` (a tab's title, address, icon, loading and history),
 //! `browser-opened` (a page opened a new tab), `browser-closed` (a page closed itself) and
-//! `browser-key` (a Relay shortcut pressed while a page had focus), `browser-menu` (a page's right-click
+//! `browser-key` (a Relay shortcut pressed while a page had focus), `browser-notification-opened` (a tab's
+//! notification was clicked: see browser/notices.rs), `browser-menu` (a page's right-click
 //! menu, to the menu layer only, which draws it in Relay's style: see menu_layer.rs) and `browser-unloaded`
 //! (a tab out of sight long enough was unloaded; showing it again reloads its page).
 
+#[cfg(windows)]
+mod notices;
 #[cfg(windows)]
 mod policy;
 #[cfg(windows)]
@@ -677,6 +680,8 @@ mod imp {
         queued: Option<String>,
         icon: Option<Arc<favicon::Icon>>,
         icon_native: Option<Arc<favicon::Icon>>,
+        /// What the tab showed before, still shown while its new icon is read, so the icon never blinks away between the two.
+        icon_kept: Option<(String, Option<super::FaviconVariants>)>,
         icon_version: u32,
         icon_uri: String,
         icon_site: String,
@@ -747,6 +752,18 @@ mod imp {
             self.icon_responses.retain(|r| r.seen.elapsed() < Duration::from_secs(10));
         }
 
+        /// The icon the interface shows, and its variants.
+        fn shown_icon(&self) -> Option<(String, Option<super::FaviconVariants>)> {
+            self.icon.as_ref().map(|icon| (icon.data.clone(), self.icon_variants())).or_else(|| self.icon_kept.clone())
+        }
+
+        /// Drops the last icon to make way for a new one, which is still to be read.
+        fn replace_icon(&mut self) {
+            self.icon_kept = self.shown_icon();
+            self.icon = None;
+            self.icon_native = None;
+        }
+
         fn icon_variants(&self) -> Option<super::FaviconVariants> {
             let best = self.icon.as_ref()?;
             let native = self.icon_native.as_ref()?;
@@ -802,7 +819,7 @@ mod imp {
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             self.instances.insert(
                 id,
-                Instance { generation, url, navigation: None, navigation_uri: String::new(), queued: None, icon: None, icon_native: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0, blocked_certificate: None, load_failed: None, loading_background: false },
+                Instance { generation, url, navigation: None, navigation_uri: String::new(), queued: None, icon: None, icon_native: None, icon_kept: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0, blocked_certificate: None, load_failed: None, loading_background: false },
             );
             generation
         }
@@ -1054,7 +1071,7 @@ mod imp {
         let (tx, rx) = tokio::sync::oneshot::channel();
         run_wait(app, move |app| {
             if with(|b| !b.instances.is_empty() || !b.unloaded.is_empty()) {
-                return Err(msg("Close your browser tabs before clearing browser data."));
+                return Err(msg("Close your browser tabs first."));
             }
             with_env(
                 app,
@@ -1399,6 +1416,7 @@ mod imp {
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
         super::policy::wire(app, id, generation, webview)?;
+        super::notices::wire(app, id, generation, webview);
         let handle = app.clone();
         webview.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, args| {
@@ -2268,6 +2286,8 @@ mod imp {
     fn publish_icon(app: &AppHandle, id: u32, generation: u32, version: u32, icon: Option<Arc<favicon::Icon>>, native: bool) {
         let updated = with(|b| {
             let Some(i) = b.instances.get_mut(&id).filter(|i| i.generation == generation && i.icon_version == version) else { return false };
+            // The new icon is in, or the page turned out to have none.
+            i.icon_kept = None;
             if !native && icon.is_some() { i.icon_original_verified = true; }
             // An asynchronous native fallback must never replace an already
             // published higher-resolution original, or vice versa.
@@ -2415,8 +2435,7 @@ mod imp {
             // NavigationCompleted can race FaviconChanged for the same icon.
             // Avoid discarding a finished or in-flight enhancement in that case.
             if i.icon_selected && !i.icon_uri.is_empty() && i.icon_uri == uri { return None; }
-            i.icon = None;
-            i.icon_native = None;
+            i.replace_icon();
             i.icon_uri = if icon_http_uri(&uri) { uri } else { String::new() };
             i.icon_site = site;
             i.icon_selected = true;
@@ -2437,6 +2456,9 @@ mod imp {
             Ok(())
         })));
         if let Some((Some(response), _)) = original { read_original_icon(app, id, generation, version, response); }
+        if fallback.is_err() {
+            with(|b| if let Some(i) = b.instances.get_mut(&id).filter(|i| i.generation == generation && i.icon_version == version) { i.icon_kept = None; });
+        }
         fallback
     }
 
@@ -2448,7 +2470,7 @@ mod imp {
             let mut forward = BOOL::default();
             let _ = webview.CanGoBack(&mut back);
             let _ = webview.CanGoForward(&mut forward);
-            let (favicon, favicon_variants) = with(|b| b.instances.get(&id).map(|i| (i.icon.as_ref().map(|icon| icon.data.clone()), i.icon_variants())).unwrap_or_default());
+            let (favicon, favicon_variants) = with(|b| b.instances.get(&id).and_then(|i| i.shown_icon())).map_or((None, None), |(icon, variants)| (Some(icon), variants));
             // WebView2 has no "is loading" property: a navigation is in flight until it completes.
             let url = read(|s| webview.Source(s));
             let loading = with(|b| {
@@ -2623,6 +2645,7 @@ mod imp {
 
     pub fn close(id: u32) -> Result<()> {
         super::policy::cancel(Some(id));
+        super::notices::cancel(Some(id));
         cancel_menu(Some(id));
         let tab = with(|b| b.retire(id));
         if let Some(tab) = tab {
@@ -2641,6 +2664,7 @@ mod imp {
     /// go; the new interface opens its tabs again from the saved session.
     pub fn reset() {
         super::policy::cancel(None);
+        super::notices::cancel(None);
         cancel_menu(None);
         let tabs: Vec<Tab> = with(|b| {
             let ids: std::collections::HashSet<u32> =
@@ -3406,6 +3430,9 @@ mod imp {
         return ![...document.querySelectorAll('audio, video')].some(e => !e.paused && !e.ended);
     })()"#;
 
+    /// A site you've let send notifications: asleep or unloaded it couldn't, so its tab stays awake out of sight.
+    const NOTIFIES: &str = "'Notification' in window && Notification.permission === 'granted'";
+
     #[derive(Clone, Copy)]
     struct Idle {
         id: u32,
@@ -3589,17 +3616,24 @@ mod imp {
                 .collect::<Vec<_>>()
         });
         for (idle, asleep, safe, check) in jobs {
-            if asleep || !check {
+            if asleep {
                 finish_idle(app, idle, safe);
                 continue;
             }
             let handle = app.clone();
+            // Whether it's safe to unload only matters when tabs are unloaded at all.
+            let safe = if check { SAFE_TO_DISCARD } else { "false" };
             devtools(
                 idle.id,
                 "Runtime.evaluate",
-                serde_json::json!({"expression": SAFE_TO_DISCARD, "returnByValue": true}),
+                serde_json::json!({"expression": format!("[{NOTIFIES}, {safe}]"), "returnByValue": true}),
                 move |result| {
-                    let safe = result.as_ref().and_then(|r| r.pointer("/result/value")).and_then(|v| v.as_bool()) == Some(true);
+                    let told = |i: usize| result.as_ref().and_then(|r| r.pointer(&format!("/result/value/{i}"))).and_then(|v| v.as_bool()) == Some(true);
+                    if told(0) {
+                        with(|b| if let Some(t) = b.tabs.get_mut(&idle.id).filter(|t| t.hidden_since == Some(idle.since)) { t.checking = false; });
+                        return;
+                    }
+                    let safe = told(1);
                     // Do not close a controller inside its own WebView2 callback.
                     tauri::async_runtime::spawn(async move {
                         let _ = run(&handle, move |app| {
@@ -4098,6 +4132,125 @@ mod imp {
             window.destroy().unwrap();
         }
 
+        /// Shows two of Relay's notifications for a moment, and takes them down again.
+        #[test]
+        #[ignore = "requires a Windows desktop and WebView2"]
+        #[allow(deprecated)]
+        fn native_notifications() {
+            use super::super::notices;
+            use tauri::{WebviewUrl, WebviewWindowBuilder};
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = tauri::generate_context!();
+            ctx.config_mut().app.windows.clear();
+            ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
+            let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config"), dir.path().join("documents")).unwrap();
+            app.manage(std::sync::Arc::new(state));
+            let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
+                .visible(false)
+                .focused(false)
+                .data_directory(dir.path().join("shell"))
+                .additional_browser_args(super::super::WEBVIEW_ARGS)
+                .build()
+                .unwrap();
+            let handle = app.handle().clone();
+            let pump = |app: &mut tauri::App, what: &str, ready: &dyn Fn() -> bool| {
+                let start = Instant::now();
+                while !ready() {
+                    assert!(start.elapsed() < Duration::from_secs(15), "timed out: {what}");
+                    app.run_iteration(|_, _| {});
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            create_env(&handle).unwrap();
+            pump(&mut app, "environment", &|| with(|b| b.env.is_some()));
+            let site = super::super::favicon_fixture::Site::start();
+            for id in [1, 2] {
+                create_tab(&handle, id, format!("{}low", site.url), None).unwrap();
+                pump(&mut app, "tab", &|| with(|b| b.tabs.contains_key(&id) && b.instances[&id].navigation.is_none() && b.instances[&id].url.ends_with("low")));
+            }
+            let script = |app: &mut tauri::App, tab: u32, expression: &str| {
+                let answer = std::rc::Rc::new(RefCell::new(None));
+                let result = answer.clone();
+                devtools(tab, "Runtime.evaluate", serde_json::json!({ "expression": expression, "returnByValue": true }), move |v| {
+                    *result.borrow_mut() = Some(v.and_then(|v| v.pointer("/result/value").cloned()).unwrap_or_default());
+                });
+                pump(app, "script", &|| answer.borrow().is_some());
+                let value = answer.borrow_mut().take().unwrap();
+                value
+            };
+            let allow = |app: &mut tauri::App, state| {
+                let origin = url::Url::parse(&site.url).unwrap().origin().ascii_serialization();
+                let done = std::rc::Rc::new(std::cell::Cell::new(false));
+                let set = done.clone();
+                let (_, w) = tab_parts(1).unwrap();
+                unsafe {
+                    tab_profile(&w).unwrap().cast::<ICoreWebView2Profile4>().unwrap().SetPermissionState(
+                        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+                        &HSTRING::from(origin),
+                        state,
+                        &SetPermissionStateCompletedHandler::create(Box::new(move |result| { set.set(result.is_ok()); Ok(()) })),
+                    )
+                }
+                .unwrap();
+                pump(app, "permission", &|| done.get());
+            };
+            allow(&mut app, COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+            assert_eq!(script(&mut app, 1, NOTIFIES), true);
+            let send = "globalThis.told = []; globalThis.n = new Notification('Relay test', { body: 'From a page', tag: 'chat' }); \
+                for (const e of ['show', 'click', 'close', 'error']) n['on' + e] = () => told.push(e); 1";
+            let told = |app: &mut tauri::App, tab: u32, wanted: &str| {
+                let start = Instant::now();
+                loop {
+                    let now = script(app, tab, "told.join()");
+                    if now == wanted { return; }
+                    assert!(start.elapsed() < Duration::from_secs(5), "the page was told {now}, not {wanted}");
+                }
+            };
+
+            crate::notifications::clear_all();
+            // Shown by Relay and really with Windows; the click reaches the page.
+            script(&mut app, 1, send);
+            told(&mut app, 1, "show");
+            assert_eq!(notices::showing(), [1]);
+            pump(&mut app, "Windows has it", &|| crate::notifications::held_by_windows("web") == 1);
+            notices::click(&handle, 1);
+            told(&mut app, 1, "show,click");
+            assert!(notices::showing().is_empty());
+
+            // The same tag takes the last one's place, in the same tab or the site's other, and closing it takes it down.
+            script(&mut app, 1, send);
+            told(&mut app, 1, "close,show");
+            script(&mut app, 1, send);
+            told(&mut app, 1, "close,show");
+            assert_eq!(notices::showing(), [1]);
+            script(&mut app, 2, send);
+            told(&mut app, 2, "show");
+            assert_eq!(notices::showing(), [2]);
+            pump(&mut app, "one at a time", &|| crate::notifications::held_by_windows("web") == 1);
+            script(&mut app, 2, "n.close(); 1");
+            pump(&mut app, "closed by the page", &|| notices::showing().is_empty());
+            pump(&mut app, "taken down", &|| crate::notifications::held_by_windows("web") == 0);
+
+            // A site that may notify stays awake out of sight; once it may not, it sleeps like any other.
+            set_sleep(Some(1), None).unwrap();
+            let sleep = || {
+                with(|b| b.tabs.values_mut().for_each(|t| t.hidden_since = Some(Instant::now() - Duration::from_secs(90))));
+                sleep_idle(&handle).unwrap();
+            };
+            sleep();
+            pump(&mut app, "checked", &|| with(|b| b.tabs.values().all(|t| !t.checking)));
+            assert!(with(|b| b.tabs.values().all(|t| !t.asleep)));
+            allow(&mut app, COREWEBVIEW2_PERMISSION_STATE_DENY);
+            sleep();
+            pump(&mut app, "asleep", &|| with(|b| b.tabs.values().all(|t| t.asleep)));
+
+            close(1).unwrap();
+            close(2).unwrap();
+            with(|b| b.env = None);
+            window.destroy().unwrap();
+        }
+
         /// The window is cloaked: Windows treats it as shown, but nothing of it is on screen. It does take the
         /// keyboard for a few seconds: only a page in the active window may go fullscreen.
         #[test]
@@ -4279,6 +4432,24 @@ mod imp {
             set_shortcuts(bindings.map(|(id, key)| (id.to_string(), key.to_string())).into()).unwrap();
             let kept = with(|b| std::mem::take(&mut b.shortcuts));
             assert_eq!(kept, [("commandBar", "ctrl+alt+d".to_string()), ("history", String::new())]);
+        }
+
+        #[test]
+        fn a_tab_keeps_its_icon_while_the_next_one_is_read() {
+            let icon = |data: &str, size| Some(Arc::new(favicon::Icon { data: data.into(), size }));
+            let mut b = Browser::default();
+            b.start(1, String::new());
+            let i = b.instances.get_mut(&1).unwrap();
+            assert!(i.shown_icon().is_none());
+            i.icon = icon("best", 64);
+            i.icon_native = icon("native", 16);
+            i.replace_icon();
+            // A second change before the first icon is in still shows the last one.
+            i.replace_icon();
+            let (shown, variants) = i.shown_icon().unwrap();
+            assert_eq!((shown.as_str(), variants.unwrap().native.as_str()), ("best", "native"));
+            i.icon = icon("next", 32);
+            assert_eq!(i.shown_icon().unwrap().0, "next");
         }
 
         #[test]

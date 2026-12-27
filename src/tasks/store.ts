@@ -9,6 +9,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, errorText } from "@/api";
 import { UNDO_DELETE_MS } from "@/lib/undo-delete";
 import type { Config, NoteFile, NoteKind, TasksConfig } from "@/types";
@@ -200,7 +201,7 @@ async function updateNote<T>(
     const snap = await api.tasksLoad();
     if (snap.error && kind === "todo") throw new Error(snap.error);
     const note = kind === "todo" ? snap.todo : snap.completed;
-    if (!note) throw new Error(snap.error ?? "The note wasn't found. Check the Tick plugin settings in Obsidian.");
+    if (!note) throw new Error(snap.error ?? "Note not found. Check Tick's settings in Obsidian.");
     const { content, result } = change(note.content, parseSettings(snap.settings));
     if (content === note.content) return result;
     try {
@@ -242,7 +243,7 @@ export function editTask(task: ParsedTask, changes: TaskChanges): Promise<string
   return afterEdit(
     updateNote("todo", (content, s) => {
       const r = editInNote(content, s.defaultSection, { text: task.text, line: task.line }, changes);
-      if (!r.updated) throw new Error("That task changed or was removed. Look at the list again.");
+      if (!r.updated) throw new Error("That task changed or was removed.");
       return { content: r.content, result: r.section };
     }),
   );
@@ -252,7 +253,7 @@ export function deleteTask(task: ParsedTask): Promise<void> {
   return afterEdit(
     updateNote("todo", (content, s) => {
       const r = deleteTasks(content, s.defaultSection, [{ text: task.text, line: task.line }]);
-      if (!r.deleted) throw new Error("That task changed or was removed. Look at the list again.");
+      if (!r.deleted) throw new Error("That task changed or was removed.");
       return { content: r.content, result: undefined };
     }),
   );
@@ -263,7 +264,7 @@ export function deleteTaskList(tasks: ParsedTask[]): Promise<number> {
   return afterEdit(
     updateNote("todo", (content, s) => {
       const r = deleteTasks(content, s.defaultSection, tasks.map((t) => ({ text: t.text, line: t.line })));
-      if (!r.deleted) throw new Error("Those tasks changed or were removed. Look at the list again.");
+      if (!r.deleted) throw new Error("Those tasks changed or were removed.");
       return { content: r.content, result: r.missing };
     }),
   );
@@ -418,8 +419,8 @@ export async function completeTask(task: ParsedTask): Promise<UndoComplete> {
       const snap = await api.tasksLoad();
       const settings = parseSettings(snap.settings);
       const lifted = snap.todo && takeTask(snap.todo.content, settings.defaultSection, task);
-      if (!lifted?.completed.length) throw new Error("That task changed or was removed. Look at the list again.");
-      if (!snap.completed) throw new Error("Set the Completed note in the Tick plugin settings in Obsidian.");
+      if (!lifted?.completed.length) throw new Error("That task changed or was removed.");
+      if (!snap.completed) throw new Error("Set a Completed note in Tick's settings in Obsidian.");
 
       const heading = formatDate(new Date(), settings.dateFormat, settings.uppercaseDate);
       // Each write's before and after (the last attempt's, if it had to retry), for undo.
@@ -475,15 +476,15 @@ export async function removeBanner(source: string): Promise<void> {
         label: "Undo",
         onClick: () => {
           if (state.config?.bannerImage) {
-            toast.info("A new banner is already set.");
+            toast.info("There's already a new banner");
             return;
           }
-          void saveTasksConfig({ bannerImage: source }).catch((error) => toast.error(errorText(error)));
+          void saveTasksConfig({ bannerImage: source }).catch((error) => toastError(error));
         },
       },
     });
   } catch (error) {
-    toast.error(errorText(error));
+    toastError(error);
   }
 }
 

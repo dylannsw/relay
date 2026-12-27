@@ -66,7 +66,7 @@ struct TokenJson {
 fn client(cfg: &Config) -> Result<(String, String)> {
     if cfg.google_client_id.is_empty() || cfg.google_client_secret.is_empty() {
         return Err(msg(
-            "Add your Google OAuth client ID and secret in Settings before adding a Gmail account.",
+            "Google isn't set up. Add your client ID and secret in Settings.",
         ));
     }
     Ok((cfg.google_client_id.clone(), cfg.google_client_secret.clone()))
@@ -122,7 +122,7 @@ pub async fn authorize(
         r = wait_for_code(&v4, v6.as_ref(), &state) => r?,
         _ = cancel => return Err(msg("Sign-in cancelled.")),
         _ = tokio::time::sleep(SIGN_IN_TIMEOUT) => {
-            return Err(msg("Sign-in timed out. Try adding the account again."))
+            return Err(msg("Sign-in timed out. Try again."))
         }
     };
 

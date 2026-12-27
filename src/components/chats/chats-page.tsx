@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconArchive, IconCheck, IconMessageDots, IconPin, type TablerIcon } from "@tabler/icons-react";
-import { api, errorText, isTauri } from "@/api";
+import { api, isTauri } from "@/api";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -138,10 +139,10 @@ export function ChatsPage() {
         // The chat leaves this list, so close it rather than leave a conversation with no row.
         if (archived && c.id === selectedId) setSelectedId(null);
         toast(archived ? "Chat archived" : "Chat unarchived", {
-          action: { label: "Undo", onClick: () => void setArchived(c.id, !archived).catch((e) => toast.error(errorText(e))) },
+          action: { label: "Undo", onClick: () => void setArchived(c.id, !archived).catch((e) => toastError(e)) },
         });
       })
-      .catch((e) => toast.error(errorText(e)));
+      .catch((e) => toastError(e));
   };
 
   const askDelete = (c: TgChat) => {
@@ -158,7 +159,7 @@ export function ChatsPage() {
       if (c.id === selectedId) setSelectedId(null);
       setDeleting(null);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setBusy(false);
     }

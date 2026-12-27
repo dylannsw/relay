@@ -27,7 +27,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::crypt;
 use crate::error::{msg, Error, Result};
-use convert::{chat_id, folder_rules, parse_chat_id, ChatEntry, FolderRule, TgChat, TgFolder, TgMessage, TgPreview, TgTopic};
+use convert::{chat_id, folder_rules, parse_chat_id, ChatEntry, FolderRule, MutedKinds, TgChat, TgFolder, TgMessage, TgPreview, TgTopic};
 use session::FileSession;
 
 pub const TELEGRAM_UPDATED: &str = "telegram-updated";
@@ -75,6 +75,7 @@ struct Chats {
     folders: Vec<FolderRule>,
     list: HashMap<PeerId, ChatEntry>,
     loaded: bool,
+    muted_kinds: MutedKinds,
     /// Topic names in groups with topics, for the chat list's previews.
     topics: HashMap<PeerId, HashMap<i32, String>>,
 }
@@ -247,6 +248,20 @@ fn rpc_named(e: &InvocationError, name: &str) -> bool {
     matches!(e, InvocationError::Rpc(r) if r.name == name)
 }
 
+/// Asks Telegram whether private chats, groups and channels are muted as a whole.
+async fn muted_kinds(client: &Client) -> MutedKinds {
+    use tl::enums::InputNotifyPeer as P;
+    let muted = |peer| async move {
+        let settings = client.invoke(&tl::functions::account::GetNotifySettings { peer }).await;
+        settings.is_ok_and(|s| convert::is_muted(&s, false))
+    };
+    MutedKinds {
+        users: muted(P::InputNotifyUsers).await,
+        groups: muted(P::InputNotifyChats).await,
+        channels: muted(P::InputNotifyBroadcasts).await,
+    }
+}
+
 impl Telegram {
     pub fn new(data_dir: &Path) -> Self {
         let dir = data_dir.join("telegram");
@@ -389,10 +404,11 @@ impl Telegram {
         let filters = match client.invoke(&tl::functions::messages::GetDialogFilters {}).await.map_err(tg_error)? {
             tl::enums::messages::DialogFilters::Filters(f) => f.filters,
         };
+        let muted_kinds = muted_kinds(client).await;
         let mut list = HashMap::new();
         let mut dialogs = client.iter_dialogs();
         while let Some(d) = dialogs.next().await.map_err(tg_error)? {
-            if let Some(e) = convert::chat_from_dialog(&d) {
+            if let Some(e) = convert::chat_from_dialog(&d, muted_kinds) {
                 list.insert(e.peer.id(), e);
             }
         }
@@ -422,6 +438,7 @@ impl Telegram {
         chats.me = Some(me);
         chats.folders = folder_rules(filters, Some(me));
         chats.list = list;
+        chats.muted_kinds = muted_kinds;
         chats.loaded = true;
         Ok(())
     }
@@ -454,7 +471,8 @@ impl Telegram {
             }
         });
         self.chats.write().expect("chats lock").topics.insert(id, names);
-        Ok(topics.iter().map(|t| convert::topic(t, latest.get(&t.top_message))).collect())
+        let muted = self.chats.read().expect("chats lock").list.get(&id).is_some_and(|e| e.chat.muted);
+        Ok(topics.iter().map(|t| convert::topic(t, latest.get(&t.top_message), muted)).collect())
     }
 
     /// Learns the topic names of every group with topics, so their previews can say which topic
@@ -563,9 +581,12 @@ impl Telegram {
                     return;
                 }
                 if !known {
-                    // A new chat: fetch the list again so it arrives with its name and folders.
+                    // A new chat: fetch the list again so it arrives with its name and folders. (The chat and
+                    // the message come along for its notification.)
                     let _ = self.load_chats(client).await;
-                    TgEvent { reload: true, ..Default::default() }
+                    let chat = self.patch(id, |_| {});
+                    let message = self.with_replies(client, vec![m.into_inner()]).await.pop();
+                    TgEvent { reload: true, chat, message, ..Default::default() }
                 } else {
                     if let Some(tl::enums::MessageAction::TopicCreate(t)) = m.action() {
                         let title = t.title.clone();
@@ -661,9 +682,22 @@ impl Telegram {
                     TgEvent { chat: Some(chat), ..Default::default() }
                 }
                 tl::enums::Update::NotifySettings(n) => {
-                    let tl::enums::NotifyPeer::Peer(p) = &n.peer else { return };
-                    let muted = convert::is_muted(&n.notify_settings);
-                    TgEvent { chat: self.patch(PeerId::from(p.peer.clone()), |e| e.chat.muted = muted), ..Default::default() }
+                    use tl::enums::NotifyPeer as P;
+                    match &n.peer {
+                        P::Peer(p) => {
+                            let kinds = self.chats.read().expect("chats lock").muted_kinds;
+                            let chat = self.patch(PeerId::from(p.peer.clone()), |e| {
+                                e.chat.muted = convert::is_muted(&n.notify_settings, kinds.of(&e.peer));
+                            });
+                            TgEvent { chat, ..Default::default() }
+                        }
+                        // All private chats, groups or channels at once: each chat that follows it changes.
+                        P::NotifyUsers | P::NotifyChats | P::NotifyBroadcasts => {
+                            let _ = self.load_chats(client).await;
+                            TgEvent { reload: true, ..Default::default() }
+                        }
+                        _ => return,
+                    }
                 }
                 tl::enums::Update::MessageReactions(u) => {
                     let tl::enums::MessageReactions::Reactions(r) = &u.reactions;
@@ -1224,7 +1258,7 @@ pub async fn telegram_send(
     // may well have gone through, and then arrives in the chat as a live update anyway).
     let sent = tokio::time::timeout(Duration::from_secs(30), client.send_message(peer, message))
     .await
-    .map_err(|_| msg("Telegram didn't confirm the message in time. It may still have been sent; check the chat before sending it again."))?
+    .map_err(|_| msg("Message not confirmed. Check the chat before resending."))?
     .map_err(tg_error)?;
     sent_message(&app, &tg, &client, id, sent).await
 }
@@ -1267,7 +1301,7 @@ pub async fn telegram_send_file(
     let message = if photo { message.photo(uploaded) } else { message.document(uploaded) };
     let sent = tokio::time::timeout(Duration::from_secs(60), client.send_message(peer, message))
         .await
-        .map_err(|_| msg("Telegram didn't confirm the file in time. It may still have been sent; check the chat before sending it again."))?
+        .map_err(|_| msg("File not confirmed. Check the chat before resending."))?
         .map_err(tg_error)?;
     sent_message(&app, &tg, &client, id, sent).await
 }
@@ -1320,7 +1354,7 @@ pub async fn telegram_send_voice(
     let message = InputMessage::new().reply_to(reply_to).media(doc);
     let sent = tokio::time::timeout(Duration::from_secs(60), client.send_message(peer, message))
         .await
-        .map_err(|_| msg("Telegram didn't confirm the voice message in time. It may still have been sent; check the chat before sending it again."))?
+        .map_err(|_| msg("Voice message not confirmed. Check the chat before resending."))?
         .map_err(tg_error)?;
     sent_message(&app, &tg, &client, id, sent).await
 }
@@ -1428,7 +1462,7 @@ pub async fn telegram_forward(app: AppHandle, tg: Tg<'_>, from_chat_id: String, 
     let (to_id, to) = tg.entry(&to_chat_id)?;
     let sent = tokio::time::timeout(Duration::from_secs(30), client.forward_messages(to, &ids, from))
         .await
-        .map_err(|_| msg("Telegram didn't confirm the forward in time. It may still have gone through; check the chat before trying again."))?
+        .map_err(|_| msg("Forward not confirmed. Check the chat before resending."))?
         .map_err(tg_error)?;
     let sent: Vec<Message> = sent.into_iter().flatten().collect();
     let Some(newest) = sent.last() else {
@@ -1474,7 +1508,7 @@ pub async fn telegram_edit(
         rich_message: None,
     };
     match tokio::time::timeout(Duration::from_secs(30), client.invoke(&request)).await {
-        Err(_) => return Err(msg("Telegram didn't confirm the edit in time. Check the chat before trying again.")),
+        Err(_) => return Err(msg("Edit not confirmed. Check the chat before retrying.")),
         // Saving the same text again isn't an error.
         Ok(Err(e)) if rpc_named(&e, "MESSAGE_NOT_MODIFIED") => {}
         Ok(r) => {
@@ -1635,7 +1669,7 @@ async fn download(client: &Client, item: &impl grammers_client::media::Downloada
         while let Some(chunk) = iter.next().await.map_err(tg_error)? {
             bytes.extend(chunk);
             if bytes.len() > 40 * 1024 * 1024 {
-                return Err(msg("That file is too big to show here. Open it in Telegram."));
+                return Err(msg("File too big to show. Open it in Telegram."));
             }
         }
         Ok(bytes)
@@ -1652,14 +1686,8 @@ pub async fn telegram_chat_photo(tg: Tg<'_>, chat_id: String) -> Result<tauri::i
     let id = parse_chat_id(&chat_id).ok_or_else(|| msg("That chat id isn't valid."))?;
     let peer = tg.chats.read().expect("chats lock").list.get(&id).map(|e| e.peer.clone());
     let Some(peer) = peer else { return tg.sender_photo(&media, &chat_id, id).await };
-    let photo_id = match &peer {
-        Peer::User(u) => u.photo().map(|p| p.photo_id),
-        Peer::Group(g) => g.photo().map(|p| p.photo_id),
-        Peer::Channel(c) => c.photo().map(|p| p.photo_id),
-        Peer::Community(c) => c.photo().map(|p| p.photo_id),
-    };
-    let Some(photo_id) = photo_id else { return Ok(tauri::ipc::Response::new(Vec::new())) };
-    let path = tg.dir.join("media").join(format!("avatar_{chat_id}_{photo_id}.jpg"));
+    let Some(photo_id) = convert::photo_id(&peer) else { return Ok(tauri::ipc::Response::new(Vec::new())) };
+    let path = tg.avatar_path(&chat_id, photo_id);
     if let Some(r) = cached(&path) {
         return Ok(r);
     }
@@ -1742,7 +1770,7 @@ pub async fn telegram_sticker(tg: Tg<'_>, chat_id: String, message_id: i32) -> R
         _ => return Err(msg("That message has no sticker or GIF.")),
     };
     if doc.size().is_some_and(|n| n > 10 * 1024 * 1024) {
-        return Err(msg("That file is too big to show here. Open it in Telegram."));
+        return Err(msg("File too big to show. Open it in Telegram."));
     }
     download(&media, &doc, &path).await
 }
@@ -1797,12 +1825,30 @@ impl Telegram {
         Ok((media, m))
     }
 
+    fn avatar_path(&self, chat_id: &str, photo_id: i64) -> PathBuf {
+        self.dir.join("media").join(format!("avatar_{chat_id}_{photo_id}.jpg"))
+    }
+
+    /// Where a chat's profile picture is on this PC, fetched first if it isn't yet; none when it has none.
+    pub async fn avatar_file(&self, chat_id: &str) -> Option<PathBuf> {
+        let id = parse_chat_id(chat_id)?;
+        let peer = self.chats.read().expect("chats lock").list.get(&id).map(|e| e.peer.clone())?;
+        let path = self.avatar_path(chat_id, convert::photo_id(&peer)?);
+        let there = || path.metadata().is_ok_and(|m| m.len() > 0);
+        if !there() {
+            let media = Self::media_client(&*self.inner.lock().await).ok()?;
+            let photo = peer.photo(false).await.ok()??;
+            download(&media, &photo, &path).await.ok()?;
+        }
+        there().then_some(path)
+    }
+
     /// A group member's profile picture (someone who isn't in your chat list), fetched by way of a
     /// message of theirs; empty when they have none or haven't been seen.
     async fn sender_photo(&self, media: &Client, chat_id: &str, id: PeerId) -> Result<tauri::ipc::Response> {
         let empty = || Ok(tauri::ipc::Response::new(Vec::new()));
         let Some(seen) = self.sender_photos.read().expect("sender photos lock").get(chat_id).cloned() else { return empty() };
-        let path = self.dir.join("media").join(format!("avatar_{chat_id}_{}.jpg", seen.photo_id));
+        let path = self.avatar_path(chat_id, seen.photo_id);
         if let Some(r) = cached(&path) {
             return Ok(r);
         }

@@ -4,8 +4,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { IconCheck, IconChevronDown, IconDeviceLaptop, IconFolder, IconFolderPlus } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { CodeComposer } from "./code-composer";
 import { withFiles } from "./attach";
 import { PageHeader, PageTitle } from "@/components/page-header";
@@ -131,7 +131,7 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
       setProjectId((await addProject(path)).id);
       box.current?.focus();
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -145,7 +145,7 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
       const { model, effort } = pickFor(s);
       await api.agent.send(s.id, withFiles(t, files), model, effort, pics);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
       setSending(false);
     }
   };

@@ -1,5 +1,6 @@
 import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { queueDelete, UNDO_DELETE_MS } from "@/lib/undo-delete";
 import { reloadBookmarks } from "./store";
 import type { Bookmark, BookmarkBoard, BookmarkNoteChange, BookmarksSnapshot, BookmarkWriteOutcome } from "./types";
@@ -133,18 +134,18 @@ function undoToast(title: string, failures: number, undo: () => Promise<void>) {
   let used = false;
   toast(title, {
     duration: UNDO_DELETE_MS,
-    description: failures ? `${failures} ${failures === 1 ? "item could" : "items could"} not be saved. Refresh and try again.` : undefined,
+    description: failures ? `${failures} ${failures === 1 ? "item" : "items"} couldn't be saved.` : undefined,
     action: { label: "Undo", onClick: () => {
       if (used) return;
       used = true;
-      void run(undo).catch((e) => toast.error(errorText(e)));
+      void run(undo).catch((e) => toastError(e));
     } },
   });
 }
 
 function report(title: string, operation: Operation) {
   if (!operation.notes.length && !operation.board) {
-    if (operation.failed) toast.error(`${operation.failed} ${operation.failed === 1 ? "item changed" : "items changed"} or could not be saved.`);
+    if (operation.failed) toastError(`${operation.failed} ${operation.failed === 1 ? "item" : "items"} couldn't be saved.`);
     return;
   }
   undoToast(title, operation.failed, async () => {
@@ -154,12 +155,11 @@ function report(title: string, operation: Operation) {
     if (board && deleted && await undoBoard(board).catch(() => true)) conflicts++;
     conflicts += await undoNotes(operation.notes);
     if (board && !deleted && await undoBoard(board).catch(() => true)) conflicts++;
-    if (conflicts) toast.error(`Undo could not restore ${conflicts} ${conflicts === 1 ? "item" : "items"} that changed.`);
-    else toast.success("Bookmark changes undone");
+    if (conflicts) toastError(`${conflicts} changed ${conflicts === 1 ? "item" : "items"} couldn't be undone.`);
   });
 }
 
-export function editBookmarks(notes: Bookmark[], changes: Changes, title = "Bookmark properties saved") {
+export function editBookmarks(notes: Bookmark[], changes: Changes, title = "Changes saved") {
   return run(async () => {
     const result = await patchNotes(notes, changes);
     report(title, result);
@@ -181,14 +181,14 @@ export function createBoardAndMove(snapshot: BookmarksSnapshot, board: BookmarkB
     const after = [...snapshot.boards, board];
     saved(await api.bookmarksWriteBoards(snapshot.boardsRevision, after));
     const result = await patchNotes(notes, () => [{ field: "boardId", value: board.id }]);
-    report(notes.length - result.failed ? "Board created and bookmarks moved" : "Board created", { ...result, board: { before: snapshot.boards, after } });
+    report(notes.length - result.failed ? "Bookmarks moved to new board" : "Board created", { ...result, board: { before: snapshot.boards, after } });
   });
 }
 
 export function deleteBookmarkBoard(snapshot: BookmarksSnapshot, id: string) {
   return run(async () => {
     const fresh = await freshSnapshot();
-    if (fresh.boardsRevision !== snapshot.boardsRevision) throw new Error("The board changed. Open Manage boards and try again.");
+    if (fresh.boardsRevision !== snapshot.boardsRevision) throw new Error("The board changed. Try again.");
     const after = fresh.boards.filter((board) => board.id !== id);
     if (after.length === fresh.boards.length) return;
     const result = await patchNotes(fresh.bookmarks.filter((note) => note.boardId === id), () => [{ field: "boardId", value: null }]);
@@ -217,10 +217,9 @@ export function offerUndoAdd(id: string, revision: string, title = "Bookmark add
       void run(async () => {
         const fresh = await freshSnapshot();
         const note = fresh.bookmarks.find((item) => item.bookmarkId === id);
-        if (!note || note.revision !== revision) throw new Error("The bookmark changed after it was added.");
+        if (!note || note.revision !== revision) throw new Error("The bookmark changed, so it wasn't removed.");
         saved(await api.recoverBookmark(target(note)));
-        toast.success("Bookmark removed");
-      }).catch((e) => toast.error(errorText(e)));
+      }).catch((e) => toastError(e));
     } },
   });
 }
@@ -235,7 +234,7 @@ export function removeBookmarks(notes: Bookmark[]) {
       try { saved(await api.recoverBookmark(target(note))); }
       catch { failures++; }
     }
-    if (failures) toast.error(`Could not remove ${failures} ${failures === 1 ? "bookmark" : "bookmarks"} that changed or could not be moved.`);
+    if (failures) toastError(`${failures} ${failures === 1 ? "bookmark" : "bookmarks"} couldn't be removed.`);
   }));
 }
 
@@ -243,6 +242,6 @@ export async function exportBookmarkMedia(paths: string[]) {
   try {
     const result = await api.exportBookmarks(paths);
     if (result.exported.length) toast.success(`Exported ${result.exported.length} ${result.exported.length === 1 ? "file" : "files"} to Downloads`);
-    if (result.errors.length) toast.error(`Could not export ${result.errors.length} ${result.errors.length === 1 ? "file" : "files"}`, { description: result.errors[0] });
-  } catch (e) { toast.error(errorText(e)); }
+    if (result.errors.length) toastError(`${result.errors.length} ${result.errors.length === 1 ? "file" : "files"} couldn't be exported.`, { description: result.errors[0] });
+  } catch (e) { toastError(e); }
 }

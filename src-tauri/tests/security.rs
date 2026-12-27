@@ -131,7 +131,10 @@ fn no_privileged_renderer_disables_smartscreen_or_fetches_remote_tab_icons() {
     assert_eq!(browser.matches(".FaviconUri(").count(), 1);
     assert!(browser.contains("response.uri == self.icon_uri"));
     assert!(browser.contains("add_WebResourceResponseReceived("));
-    assert!(browser.contains("i.icon.as_ref().map(|icon| icon.data.clone())"));
+    // The interface is only sent an icon Relay decoded: the current one, or the one it last showed.
+    assert!(browser.contains("self.icon.as_ref().map(|icon| (icon.data.clone(), self.icon_variants()))"));
+    assert!(browser.contains("and_then(|i| i.shown_icon())"));
+    assert_eq!(browser.matches("icon_kept = ").count(), browser.matches("icon_kept = None;").count() + browser.matches("icon_kept = self.shown_icon();").count());
     let icons = read("src/browser/favicon.rs");
     let recovery = read("src/browser/favicon_recovery.js");
     assert!(browser.contains("Page.createIsolatedWorld") && !browser.contains("grantUniveralAccess") && !browser.contains("grantUniversalAccess"));

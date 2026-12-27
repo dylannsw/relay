@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconCircleCheck, IconTrash } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -7,7 +8,6 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { errorText } from "@/api";
 import { editTask } from "@/tasks/store";
 import { NoteEditor } from "./note-editor";
 import { sectionKey, type ParsedTask, type TaskStatus } from "@/tasks/tick";
@@ -46,16 +46,11 @@ export function TaskDialog({ task, sections, onClose, onDelete, onComplete }: {
     try {
       const moved = sectionKey(target) !== sectionKey(task.section);
       const landed = await editTask(task, { text, section: target, note, status });
-      // Say what was saved: a move, else the note, else the rest.
-      const before = task.note.trim();
-      const after = note.trim();
-      const description = text.trim();
-      if (moved) toast.success(`Moved to ${landed ?? target}`, { description });
-      else if (after !== before) toast.success(!after ? "Note removed" : !before ? "Note added" : "Note saved", { description });
-      else if (description !== task.text.trim() || status !== task.status) toast.success("Task saved", { description });
+      // Other edits show on the card; a move can take it out of sight.
+      if (moved) toast.success(`Moved to ${landed ?? target}`);
       onClose();
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
       setSaving(false);
     }
   };

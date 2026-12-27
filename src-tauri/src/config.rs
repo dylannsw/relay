@@ -53,6 +53,14 @@ pub struct CalendarConfig {
 pub struct TasksConfig {
     /// The shared Tasks and Bookmarks vault. Kept here for compatibility with existing settings.
     pub vault_path: String,
+    /// What's behind Home: "image" (the banner) or "planet" (the drawn, dotted horizon).
+    pub home_background: String,
+    /// The planet slowly turns.
+    pub planet_turns: bool,
+    /// The planet's stars twinkle, with a shooting star now and then.
+    pub planet_stars: bool,
+    /// The planet's sun crosses the page with the time of day.
+    pub planet_clock: bool,
     /// The Home banner: Relay's own copy of the picture, in its data folder ("" = none).
     /// Not synced, and separate from the Tick plugin's banner in Obsidian.
     pub banner_image: String,
@@ -68,6 +76,10 @@ impl Default for TasksConfig {
     fn default() -> Self {
         Self {
             vault_path: String::new(),
+            home_background: "image".into(),
+            planet_turns: true,
+            planet_stars: true,
+            planet_clock: true,
             banner_image: String::new(),
             banner_position: 50.0,
             banner_dots: true,
@@ -123,6 +135,9 @@ impl Config {
             .into_iter()
             .filter_map(|(id, c)| crate::colors::normalize_hex(&c).map(|c| (id, c)))
             .collect();
+        if !matches!(self.tasks.home_background.as_str(), "image" | "planet") {
+            self.tasks.home_background = "image".into();
+        }
         if !matches!(self.tasks.banner_height.as_str(), "s" | "m" | "l") {
             self.tasks.banner_height = "m".into();
         }

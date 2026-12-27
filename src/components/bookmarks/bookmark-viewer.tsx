@@ -6,7 +6,8 @@ import {
   IconMinus, IconPencil, IconPhotoOff, IconPlus, IconTrash, IconX,
 } from "@tabler/icons-react";
 import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { bookmarkDate, bookmarkTitle, bookmarkUrl, mediaName } from "@/bookmarks/presentation";
 import type { Bookmark, BookmarkMedia } from "@/bookmarks/types";
 import { SelectionBar, SelectionBarAction, SelectionBarSeparator } from "@/components/selection-bar";
@@ -74,7 +75,7 @@ function ViewerContents({ bookmark, hasPrevious, hasNext, step, onClose, onEdit,
   const source = bookmarkUrl(bookmark);
   const title = bookmarkTitle(bookmark);
   const mediaPath = active?.mediaPath;
-  const safe = (action: () => Promise<unknown>) => void action().catch((error) => toast.error(errorText(error)));
+  const safe = (action: () => Promise<unknown>) => void action().catch((error) => toastError(error));
   return (
     <>
       <div className="no-scrollbar flex h-full flex-col gap-3 overflow-y-auto p-6 pb-25 md:flex-row md:justify-center md:overflow-hidden"
@@ -224,7 +225,7 @@ function BookmarkDetails({ bookmark, media, dimensions, onEdit }: { bookmark: Bo
         {source && <DetailsRow label="Source">
           <Tip label={source.href} align="start">
             <button type="button" className="max-w-full break-all text-left text-primary underline underline-offset-2"
-              onClick={() => void openLink(source.href).catch((error) => toast.error(errorText(error)))}>{source.hostname}</button>
+              onClick={() => void openLink(source.href).catch((error) => toastError(error))}>{source.hostname}</button>
           </Tip>
         </DetailsRow>}
         {bookmark.description && <DetailsRow label="Description">{bookmark.description}</DetailsRow>}
@@ -243,7 +244,7 @@ function BookmarkDetails({ bookmark, media, dimensions, onEdit }: { bookmark: Bo
                 <button type="button" aria-label={`Copy colour ${color}`}
                   className="size-8 rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   style={{ backgroundColor: color }} onClick={() => {
-                    void navigator.clipboard.writeText(color).then(() => toast.success(`Copied ${color}`), (error) => toast.error(errorText(error)));
+                    void navigator.clipboard.writeText(color).then(() => toast.success(`Copied ${color}`), (error) => toastError(error));
                   }} />
               </Tip>
             ))}

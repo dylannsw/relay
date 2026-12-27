@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
 
 export const UNDO_DELETE_MS = 8000;
 
@@ -45,7 +45,7 @@ export function queueDelete(keys: string[], title: string, commit: () => Promise
     onAutoClose: () => {
       if (!waiting) return;
       waiting = false;
-      void Promise.resolve().then(commit).catch((error) => toast.error(errorText(error))).finally(() => update(keys, false));
+      void Promise.resolve().then(commit).catch((error) => toastError(error)).finally(() => update(keys, false));
     },
   });
   return true;

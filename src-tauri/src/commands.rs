@@ -90,13 +90,13 @@ pub async fn grant_calendar_access(app: AppHandle, state: St<'_>, id: String) ->
     let signed_in = sign_in(app, &state, Some(&account.email)).await?;
     if signed_in.id != account.id {
         return Err(msg(format!(
-            "You signed in as {} instead of {}. That account was added; choose Allow access again and pick {}.",
-            signed_in.email, account.email, account.email
+            "Signed in as {} instead. Choose Allow access again and pick {}.",
+            signed_in.email, account.email
         )));
     }
     if !signed_in.calendar_access {
         return Err(msg(
-            "Google didn't grant calendar access. Try again and leave the Calendar boxes ticked on Google's screen.",
+            "Calendar access not granted. Try again with Google's Calendar boxes ticked.",
         ));
     }
     Ok(signed_in)
@@ -427,7 +427,7 @@ pub async fn send_message(state: St<'_>, message: OutgoingMessage) -> Result<()>
     };
     if let Some(o) = &original {
         if o.summary.account_id != account.id {
-            return Err(msg("Replies must be sent from the account that received the message."));
+            return Err(msg("Reply from the account that received the message."));
         }
     }
     let paths = m.attachments.clone();
@@ -438,7 +438,7 @@ pub async fn send_message(state: St<'_>, message: OutgoingMessage) -> Result<()>
     let total: usize = files.iter().map(|f| f.data.len()).sum();
     if total > 25 * 1024 * 1024 {
         return Err(msg(format!(
-            "Attachments come to {:.1} MB; Gmail accounts can send up to 25 MB from Relay.",
+            "Attachments too big. They're {:.1} MB; Gmail's limit is 25 MB.",
             total as f64 / 1_048_576.0,
         )));
     }

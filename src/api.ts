@@ -134,7 +134,17 @@ function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return preview ? mocks().then((m) => m.mockInvoke<T>(cmd, args)) : invoke<T>(cmd, args);
 }
 
+/** What a notification is about: a Telegram chat, a Code session, or Settings' Test button. */
+export type NotificationKind = "chat" | "session" | "test";
+
 export const api = {
+  /** Windows notifications (src/notifications.ts). Nothing in a preview. */
+  notifications: {
+    /** A newer one about the same thing takes the last one's place. `onScreen`: not shown while Relay is the window in front. */
+    show: (request: { kind: NotificationKind; id: string; title: string; body: string; onScreen: boolean }): Promise<void> =>
+      isTauri ? invoke("notification_show", { request }) : Promise.resolve(),
+    clear: (kind: NotificationKind, id: string): Promise<void> => (isTauri ? invoke("notification_clear", { kind, id }) : Promise.resolve()),
+  },
   /** Draws (or hides) the blur behind Relay's window, `blur` steps softer; false when this Windows can't (src/frost.ts). */
   setWindowFrost: (on: boolean, blur: number) => call<boolean>("set_window_frost", { on, blur }),
   getConfig: () => call<Config>("get_config"),

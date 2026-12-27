@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconClock, IconMapPin, IconRepeat, IconUsers, IconX } from "@tabler/icons-react";
 import { CalendarIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
@@ -161,7 +161,7 @@ export function EventEditor(props: {
     if (!parts.length) return;
     const bad = parts.find((p) => !EMAIL.test(p));
     if (bad) {
-      toast.error(`“${bad}” isn't an email address.`);
+      toastError(`“${bad}” isn't an email address.`);
       return;
     }
     const next = [...f.guests];
@@ -172,7 +172,7 @@ export function EventEditor(props: {
 
   const submit = async () => {
     if (typeof times === "string") {
-      toast.error(times);
+      toastError(times);
       return;
     }
     setSaving(true);

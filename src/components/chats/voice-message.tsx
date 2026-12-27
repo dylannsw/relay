@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconPlayerPauseFilled, IconPlayerPlayFilled } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { api, errorText } from "@/api";
@@ -77,7 +77,7 @@ export function VoiceMessage({ chatId, messageId, media, src, onPlay }: { chatId
       return a;
     } catch (e) {
       setState("idle");
-      toast.error(errorText(e));
+      toastError(e);
       return null;
     }
   };
@@ -93,7 +93,7 @@ export function VoiceMessage({ chatId, messageId, media, src, onPlay }: { chatId
     playing = a;
     a.play().catch((e) => {
       setState("idle");
-      toast.error(`This voice message can't be played here. ${errorText(e)}`);
+      toastError(`Couldn't play this voice message. ${errorText(e)}`);
     });
   };
 

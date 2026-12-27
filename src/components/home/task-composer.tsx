@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconCheck, IconChevronDown, IconFolder, IconFolderOpen } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { IconSwap } from "@/components/icon-swap";
@@ -13,23 +14,29 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { InputGroupInput, InputGroupTextarea } from "@/components/ui/input-group";
 import { COMPOSER_MENU_OFFSET, ComposerField, ComposerOptions, ComposerSubmit, ComposerTray } from "@/components/composer-tray";
-import { errorText } from "@/api";
 import { addTask, lastTask } from "@/tasks/store";
 import { sectionKey, type TaskStatus } from "@/tasks/tick";
 import { STATUSES, STATUS_META, StatusIcon } from "@/tasks/status";
 import { chooseVault } from "@/components/obsidian-vault";
+
+/** On the frosted tray: white washes over the light glass, light ones over the dark, instead of solid fills. */
+const FROSTED_FIELD = "bg-background/60 shadow-none dark:bg-foreground/5 dark:[&_[data-variant=secondary]]:bg-tint-hover";
+const FROSTED_BUTTON =
+  "bg-background/60 hover:bg-background/80 aria-expanded:bg-background/80 dark:bg-tint-hover dark:hover:bg-tint-pressed dark:aria-expanded:bg-tint-pressed";
 
 /**
  * Home's add-task box (the shared composer tray), with the section picker, status and note button
  * below it. Enter adds "- [ ] task" (and its note, indented under it) at the end of
  * the chosen section of Tick's to-do note, tagged with the chosen board status; Shift+Enter in the title opens the note.
  */
-export function TaskComposer({ sections, ready, vaultPath, className, onAdded }: {
+export function TaskComposer({ sections, ready, vaultPath, frosted, className, onAdded }: {
   /** Choices: the default section first, then every heading. */
   sections: string[];
   /** Tasks are set up; otherwise the box offers to connect the vault. */
   ready: boolean;
   vaultPath: string;
+  /** Over the planet: the menus' frosted glass, with no shadow, and see-through washes inside it so the frost shows. */
+  frosted?: boolean;
   className?: string;
   /** Called once a task has been added, with where the box is (the glow on Home starts there). */
   onAdded?: (box: DOMRect) => void;
@@ -117,9 +124,9 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
       setText("");
       setNote("");
       setNoteOpen(false);
-      toast.success(`Added to ${added}`, { description: value });
+      toast.success(`Added to ${added}`);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setBusy(false);
       input.current?.focus();
@@ -130,7 +137,7 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
     // Floating over Home's glow (which sits at sticky), so the light and the bend pass under it.
     // On Home's canvas the tray takes the card look (off-white fill, white rim inside the border);
     // the chat composer keeps the plain grey tray.
-    <ComposerTray ref={tray} className={cn("z-(--z-floating) bg-card inset-shadow-[0_0_0_1px_var(--card-highlight)]", className)}>
+    <ComposerTray ref={tray} className={cn("z-(--z-floating) bg-card inset-shadow-[0_0_0_1px_var(--card-highlight)]", frosted && "menu-glass shadow-none!", className)}>
       {ready ? (
         <form
           onSubmit={(e) => {
@@ -138,7 +145,7 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
             void submit();
           }}
         >
-          <ComposerField>
+          <ComposerField className={cn(frosted && FROSTED_FIELD)}>
             <InputGroupInput
               ref={input}
               value={text}
@@ -194,7 +201,7 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
           <ComposerOptions>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button type="button" variant="outline" size="sm" className="max-w-64 text-muted-foreground">
+                <Button type="button" variant="outline" size="sm" className={cn("max-w-64 text-muted-foreground", frosted && FROSTED_BUTTON)}>
                   <IconFolder />
                   <span className="truncate">{section}</span>
                   <IconChevronDown />
@@ -219,7 +226,7 @@ export function TaskComposer({ sections, ready, vaultPath, className, onAdded }:
             </DropdownMenu>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button type="button" variant="outline" size="sm" className="text-muted-foreground">
+                <Button type="button" variant="outline" size="sm" className={cn("text-muted-foreground", frosted && FROSTED_BUTTON)}>
                   <IconSwap><StatusIcon key={status} status={status} /></IconSwap>
                   <span>{STATUS_META[status].label}</span>
                   <IconChevronDown />

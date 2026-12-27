@@ -299,7 +299,7 @@ export async function mockTelegram<T>(cmd: string, args: Record<string, unknown>
     case "telegram_send": {
       const id = String(args.chatId);
       // In the preview, a message with "fail!" in it fails, to show the not-sent state.
-      if (String(args.text).includes("fail!")) return new Promise<T>((_, no) => setTimeout(() => no("Telegram didn't confirm the message in time. It may still have been sent; check the chat before sending it again."), 1500));
+      if (String(args.text).includes("fail!")) return new Promise<T>((_, no) => setTimeout(() => no("Message not confirmed. Check the chat before resending."), 1500));
       const mentions = (args.mentions as { offset: number; length: number; kind: string }[] | null) ?? [];
       const text = String(args.text).trimEnd();
       const tagged = mentions.filter((x) => x.kind !== "url").map((x) => ({ offset: x.offset, length: x.length, kind: "mention" as const, url: null }));

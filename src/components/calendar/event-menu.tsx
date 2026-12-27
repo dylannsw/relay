@@ -1,4 +1,4 @@
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconCheck, IconCopy, IconExternalLink, IconEye, IconTrash, IconVideo } from "@tabler/icons-react";
 import {
   ContextMenu,
@@ -10,7 +10,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { api, errorText } from "@/api";
+import { api } from "@/api";
 import { deleteMany, reply, type Rsvp } from "@/calendar/edit";
 import type { CalendarEvent, EditScope } from "@/types";
 import { RESPONSE } from "./event-details";
@@ -46,7 +46,7 @@ export function EventMenu({ event: e, editable, group, onOpen, onDeleted, childr
     });
     const when = `${day}, ${e.allDay ? "all day" : timeRange(e)}`;
     const text = [e.title, when, e.location, e.meetLink].filter(Boolean).join("\n");
-    void navigator.clipboard.writeText(text).catch((err) => toast.error(errorText(err)));
+    void navigator.clipboard.writeText(text).catch((err) => toastError(err));
   };
   const Going = e.myResponse ? RESPONSE[e.myResponse] : null;
   /** Of the selected events, the ones yours to delete (invitations and shared calendars aren't). */

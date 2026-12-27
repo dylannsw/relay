@@ -283,7 +283,7 @@ fn with_my_response(current: &Value, response: &str) -> Result<Value> {
     let me = attendees
         .iter_mut()
         .find(|a| a["self"] == true)
-        .ok_or_else(|| msg("You're not on this event's guest list, so there's nothing to reply to."))?;
+        .ok_or_else(|| msg("You're not on this event's guest list."))?;
     me["responseStatus"] = response.into();
     Ok(Value::Array(attendees))
 }
@@ -297,7 +297,7 @@ pub async fn create(state: &AppState, input: NewEvent, notify: bool) -> Result<(
         Ok((db::get_account(c, &meta.account_id)?, meta))
     })?;
     if !calendar::can_write(&meta.access_role) {
-        return Err(msg("That calendar is view-only. Pick one of your own calendars."));
+        return Err(msg("That calendar is view-only."));
     }
     let (start, end) = times_json(&input.times, &meta.time_zone)?;
     let title = input.title.trim();
@@ -325,7 +325,7 @@ pub async fn update(state: &AppState, event_id: &str, changes: EventChanges, sco
     let _guard = state.calendar_lock.lock().await;
     let t = target(state, event_id)?;
     if !t.event.can_edit {
-        return Err(msg("Only the organizer can change this event. You can still reply to it."));
+        return Err(msg("Only the organizer can change this event."));
     }
     let token = state.access_token(&t.account).await?;
     let repeating = t.event.recurring_event_id.is_some();
@@ -397,13 +397,13 @@ pub async fn update(state: &AppState, event_id: &str, changes: EventChanges, sco
     if let Some(dest) = changes.calendar_id.as_deref().filter(|d| *d != t.event.calendar_id) {
         let dest_meta = state.db(|c| calendar::calendar_meta(c, dest))?;
         if dest_meta.account_id != t.account.id {
-            return Err(msg("Events can only move between calendars of the same Google account."));
+            return Err(msg("Events can't move between Google accounts."));
         }
         if !calendar::can_write(&dest_meta.access_role) {
-            return Err(msg("That calendar is view-only. Pick one of your own calendars."));
+            return Err(msg("That calendar is view-only."));
         }
         if t.event.recurring_event_id.is_some() && scope == Scope::This {
-            return Err(msg("One event of a series can't move to another calendar on its own. Choose All events."));
+            return Err(msg("Can't move just one event. Choose All events to move the series."));
         }
         gcal::move_event(&state.http, &token, &t.calendar_remote, &id, &dest_meta.remote_id, send(notify)).await?;
         refresh.push(dest.to_string());
@@ -436,7 +436,7 @@ pub async fn delete(state: &AppState, event_id: &str, scope: Scope, notify: bool
     let _guard = state.calendar_lock.lock().await;
     let t = target(state, event_id)?;
     if !t.event.can_edit {
-        return Err(msg("Only the organizer can delete this event. You can decline it instead."));
+        return Err(msg("Only the organizer can delete this event. Decline it instead."));
     }
     let token = state.access_token(&t.account).await?;
     gcal::delete_event(&state.http, &token, &t.calendar_remote, write_id(&t.event, scope), send(notify)).await?;

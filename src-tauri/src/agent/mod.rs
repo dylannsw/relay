@@ -839,7 +839,7 @@ impl Agent {
         let tx = live.tx.lock().unwrap();
         tx.as_ref()
             .and_then(|tx| tx.send(line).ok())
-            .ok_or_else(|| msg("Claude isn't running for this session. Send a message to start it again."))
+            .ok_or_else(|| msg("Claude isn't running. Send a message to restart it."))
     }
 
     /// The session's process, started (or resumed) if it isn't running, with the model and reasoning
@@ -1487,7 +1487,7 @@ impl Agent {
         // conversation and Codex thread are never touched.
         if session.is_imported() {
             if !forever {
-                return Err(msg("An imported chat can't be archived. Delete it to take it out of Relay."));
+                return Err(msg("Imported chats can't be archived, only deleted."));
             }
             return self.db(|c| store::delete_session(c, session_id));
         }
@@ -1863,7 +1863,7 @@ impl Agent {
             }
         }
         if live.running.load(Ordering::SeqCst) {
-            return Err(msg("Claude is still working. Stop it first, or wait for it to finish."));
+            return Err(msg("Claude is still working. Stop it first."));
         }
         // Claude Code saves the message under this id too, which is what rewinding to it names.
         let uuid = new_id();
@@ -1995,7 +1995,7 @@ impl Agent {
     pub fn answer(&self, session_id: &str, request_id: &str, answer: Answer) -> Result<()> {
         let live = self
             .live_for(session_id)
-            .ok_or_else(|| msg("This request expired: Claude isn't running for this session any more."))?;
+            .ok_or_else(|| msg("This request expired: Claude is no longer running."))?;
         let (name, input) = live
             .adapter
             .lock()
@@ -2077,10 +2077,10 @@ impl Agent {
             return Err(msg("Only Claude sessions can be rewound."));
         }
         if session.running {
-            return Err(msg("Claude is still working. Stop it first, or wait for it to finish."));
+            return Err(msg("Claude is still working. Stop it first."));
         }
         if session.busy_elsewhere {
-            return Err(msg("This conversation is being worked on in another app."));
+            return Err(msg("This conversation is open in another app."));
         }
         let (project, path) = self.find_transcript(session_id).ok_or_else(|| msg("This conversation's file can't be found."))?;
         let target = self
@@ -2094,7 +2094,7 @@ impl Agent {
         // Files first: the message's checkpoint is saved after it, so cutting it would lose it.
         let code = code && claude::has_checkpoint(&path, uuid);
         if !code && !conversation {
-            return Err(msg("There's no checkpoint of the files for this message: it was sent before Relay kept them."));
+            return Err(msg("That message has no file checkpoint."));
         }
         if code {
             let cli = claude::find_cli().ok_or_else(|| msg(NOT_INSTALLED))?;
@@ -2292,7 +2292,7 @@ pub async fn agent_cli_update(agent: Ag<'_>, cli: Cli) -> Result<CliStatus> {
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
         .await
-        .map_err(|_| msg(format!("`{program} update` took more than five minutes, so Relay stopped waiting.")))?
+        .map_err(|_| msg(format!("`{program} update` timed out after five minutes.")))?
         .map_err(|e| msg(format!("Couldn't run `{program} update`: {e}")))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
@@ -2621,7 +2621,7 @@ pub fn agent_bypass_allowed() -> bool {
 pub fn agent_set_bypass_allowed(on: bool) -> Result<bool> {
     let changed = claude::set_bypass_allowed(on).map_err(|e| msg(format!("Couldn't change the Claude app's setting: {e}")))?;
     if changed == 0 {
-        return Err(msg("Couldn't find the Claude app's settings. Is the Claude app installed and signed in?"));
+        return Err(msg("Claude app settings not found. Install the app and sign in first."));
     }
     Ok(claude::bypass_allowed())
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { IconArrowRight, IconBrandTelegram, IconLogout } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { PictureCard, PictureCardFrame } from "@/components/picture-card";
 import {
   AlertDialog,
@@ -44,7 +44,7 @@ export function TelegramCard({ onConnect }: { onConnect: () => void }) {
     try {
       setStatus(await step());
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setBusy(false);
     }

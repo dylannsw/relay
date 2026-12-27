@@ -2,8 +2,8 @@ import { AnimatePresence, motion } from "motion/react";
 import { useState, type CSSProperties } from "react";
 import { useTasksState } from "@/tasks/store";
 import { IconArchive, IconArchiveOff, IconAt, IconChecks, IconCopy, IconPin, IconTrash, IconRobot, IconSpeakerphone, IconUsers, IconVolumeOff } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { patchChat } from "@/telegram/store";
@@ -32,7 +32,7 @@ function Row({ chat, selected, onOpen, onArchive, onDelete }: { chat: TgChat; se
     : "group-hover:ring-[color:color-mix(in_srgb,var(--foreground)_7%,var(--background))] dark:group-hover:ring-[color:color-mix(in_srgb,var(--accent)_60%,var(--background))]";
   const markRead = () => {
     patchChat(chat.id, { unread: 0, mentions: 0, markedUnread: false });
-    api.telegram.markRead(chat.id).catch((e) => toast.error(errorText(e)));
+    api.telegram.markRead(chat.id).catch((e) => toastError(e));
   };
   return (
     <ContextMenu>

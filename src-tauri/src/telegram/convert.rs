@@ -256,13 +256,42 @@ fn now_secs() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-pub fn is_muted(settings: &tl::enums::PeerNotifySettings) -> bool {
+/// Whether you've muted private chats, groups or channels as a whole, which a chat with no choice of its own follows.
+#[derive(Clone, Copy, Default)]
+pub struct MutedKinds {
+    pub users: bool,
+    pub groups: bool,
+    pub channels: bool,
+}
+
+impl MutedKinds {
+    pub fn of(self, peer: &Peer) -> bool {
+        match peer {
+            Peer::User(_) => self.users,
+            Peer::Group(_) | Peer::Community(_) => self.groups,
+            Peer::Channel(_) => self.channels,
+        }
+    }
+}
+
+/// `otherwise`: what goes when these settings don't say.
+pub fn is_muted(settings: &tl::enums::PeerNotifySettings, otherwise: bool) -> bool {
     let tl::enums::PeerNotifySettings::Settings(s) = settings;
-    s.mute_until.is_some_and(|until| i64::from(until) > now_secs())
+    s.mute_until.map_or(otherwise, |until| i64::from(until) > now_secs())
+}
+
+/// The id of a chat's profile picture, if it has one.
+pub fn photo_id(peer: &Peer) -> Option<i64> {
+    match peer {
+        Peer::User(u) => u.photo().map(|p| p.photo_id),
+        Peer::Group(g) => g.photo().map(|p| p.photo_id),
+        Peer::Channel(c) => c.photo().map(|p| p.photo_id),
+        Peer::Community(c) => c.photo().map(|p| p.photo_id),
+    }
 }
 
 /// A chat from the dialog list.
-pub fn chat_from_dialog(dialog: &grammers_client::peer::Dialog) -> Option<ChatEntry> {
+pub fn chat_from_dialog(dialog: &grammers_client::peer::Dialog, muted: MutedKinds) -> Option<ChatEntry> {
     let tl::enums::Dialog::Dialog(d) = &dialog.raw else {
         return None; // archive folder or forum entries: not chats
     };
@@ -291,7 +320,7 @@ pub fn chat_from_dialog(dialog: &grammers_client::peer::Dialog) -> Option<ChatEn
             unread: d.unread_count,
             mentions: d.unread_mentions_count,
             marked_unread: d.unread_mark,
-            muted: is_muted(&d.notify_settings),
+            muted: is_muted(&d.notify_settings, muted.of(&peer)),
             pinned: d.pinned,
             archived: d.folder_id == Some(1),
             has_photo: has_photo(&peer),
@@ -633,15 +662,15 @@ pub fn message(m: &Message, replies: &HashMap<i32, Message>) -> TgMessage {
     }
 }
 
-/// A topic for the topics bar. `last` is its latest message, when it came back.
-pub fn topic(t: &tl::types::ForumTopic, last: Option<&Message>) -> TgTopic {
+/// A topic for the topics bar. `last` is its latest message, when it came back; `muted`, whether its group is.
+pub fn topic(t: &tl::types::ForumTopic, last: Option<&Message>, muted: bool) -> TgTopic {
     TgTopic {
         id: t.id,
         title: t.title.clone(),
         color: format!("#{:06x}", t.icon_color & 0xff_ffff),
         unread: t.unread_count,
         mentions: t.unread_mentions_count,
-        muted: is_muted(&t.notify_settings),
+        muted: is_muted(&t.notify_settings, muted),
         pinned: t.pinned,
         closed: t.closed,
         last: last.map(|m| TgPreview { topic_id: Some(t.id), topic: Some(t.title.clone()), ..preview(m, true) }),

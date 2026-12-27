@@ -162,7 +162,8 @@ export class DotRenderer {
   }
 }
 
-function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
+/** Compiles and links a WebGL program. */
+export function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
   const compile = (type: number, src: string) => {
     const s = gl.createShader(type)!;
     gl.shaderSource(s, src);

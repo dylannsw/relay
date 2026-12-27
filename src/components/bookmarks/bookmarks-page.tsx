@@ -5,6 +5,7 @@ import {
   IconPencil, IconPlus, IconTrash,
 } from "@tabler/icons-react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, isTauri } from "@/api";
 import { exportBookmarkMedia, pendingBookmarkKey, removeBookmarks } from "@/bookmarks/actions";
 import { captureFiles, startCapture } from "@/bookmarks/capture";
@@ -92,8 +93,8 @@ export function BookmarksPage({ onOpenSettings }: { onOpenSettings: () => void }
       if (!files.length && isWebUrl(text)) return startCapture({ url: text, files: [], boardId: board });
       void api.telegram.pastedFiles(files).then((paths) => {
         if (paths.length) captureFiles(paths, board);
-        else toast.info("Paste a link, a picture or a video to save it.");
-      }, () => toast.error("Relay couldn’t read what was pasted."));
+        else toast.info("Copy a link, picture or video first");
+      }, () => toastError("Couldn't read what was pasted."));
     };
     window.addEventListener("paste", paste);
     return () => window.removeEventListener("paste", paste);

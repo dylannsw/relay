@@ -5,7 +5,8 @@ import { useState } from "react";
 import { IconArchive, IconCircleCheck, IconCircleDotted, IconFileImport, IconFolder, IconFolderMinus, IconFolderOpen, IconPencil, IconPlus, IconRefresh, IconSquareRoundedPlus, IconTrash } from "@tabler/icons-react";
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { deleteSession, isImported, newSession, openNewSession, removeProject, renameSession, restoreSession, selectSession, stepSession, useAgent } from "@/agent/store";
 import {
   DropdownMenu,
@@ -80,7 +81,7 @@ export function ArchivedMenu({ className }: { className?: string }) {
   const [list, setList] = useState<AgentSession[] | null>(null);
   const load = () => {
     setList(null);
-    api.agent.archivedSessions().then(setList).catch((e) => toast.error(errorText(e)));
+    api.agent.archivedSessions().then(setList).catch((e) => toastError(e));
   };
   const folder = (id: string) => projects.find((p) => p.id === id)?.name ?? "";
   return (
@@ -103,7 +104,7 @@ export function ArchivedMenu({ className }: { className?: string }) {
           list.map((s) => (
             <DropdownMenuItem
               key={s.id}
-              onSelect={() => restoreSession(s.id).catch((e) => toast.error(errorText(e)))}
+              onSelect={() => restoreSession(s.id).catch((e) => toastError(e))}
               className="gap-2.5"
             >
               <ProviderIcon provider={AGENTS[s.provider].maker} className="size-3.5 shrink-0" />
@@ -173,11 +174,9 @@ const CARD = "h-auto w-full flex-col items-stretch gap-0.5 py-1.5";
 async function archive(sessions: AgentSession[]) {
   try {
     for (const s of sessions) await deleteSession(s.id);
-    toast(sessions.length === 1 ? "Session archived" : `${sessions.length} sessions archived`, {
-      description: "Restore it from Archived, at the foot of the sidebar.",
-    });
+    toast(sessions.length === 1 ? "Session archived" : `${sessions.length} sessions archived`);
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
   }
 }
 
@@ -186,7 +185,7 @@ function SessionItem({ s, selected, done, onDelete }: { s: AgentSession; selecte
   const [renaming, setRenaming] = useState(false);
   const finish = (title: string) => {
     setRenaming(false);
-    renameSession(s.id, title).catch((e) => toast.error(errorText(e)));
+    renameSession(s.id, title).catch((e) => toastError(e));
   };
 
   return (
@@ -282,7 +281,7 @@ async function start(projectId: string, sessions: AgentSession[]) {
   try {
     await newSession(projectId, sessions[0]?.mode ?? "supervised", false);
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
   }
 }
 
@@ -444,7 +443,7 @@ export function CodeSidebarItems() {
   const [removing, setRemoving] = useState<{ project: AgentProject; sessions: AgentSession[] } | null>(null);
   const remove = (project: AgentProject) => {
     setRemoving(null);
-    removeProject(project.id).catch((e) => toast.error(errorText(e)));
+    removeProject(project.id).catch((e) => toastError(e));
   };
   const byProject = new Map<string, AgentSession[]>();
   for (const s of agent.sessions) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
@@ -457,7 +456,7 @@ export function CodeSidebarItems() {
       for (const s of deleting.sessions) await deleteSession(s.id, true);
       setDeleting(null);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setBusy(false);
     }

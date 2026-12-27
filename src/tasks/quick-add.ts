@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
 import { addTask } from "@/tasks/store";
 import { STATUSES } from "@/tasks/status";
 import type { TaskStatus } from "@/tasks/tick";
@@ -58,8 +58,8 @@ export async function quickAddTask(text: string) {
   if (!name) return;
   try {
     const section = await addTask(name, prefs.section, undefined, prefs.status);
-    toast.success(`Added to ${section}`, { description: name.length > 80 ? `${name.slice(0, 80)}…` : name });
+    toast.success(`Added to ${section}`);
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
   }
 }

@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { quickAddTask } from "@/tasks/quick-add";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { CHAT_WIDTHS, useChatWidth } from "@/telegram/chat-width";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import {
   IconAlertCircle,
   IconBold,
@@ -91,7 +91,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { onTelegramEvent, patchChat } from "@/telegram/store";
+import { onTelegramEvent, patchChat, setChatOnScreen } from "@/telegram/store";
 import { loadChatMedia } from "@/telegram/media-cache";
 import { openRecentHistory } from "@/telegram/recent-history";
 import { useTyping } from "@/telegram/typing";
@@ -324,6 +324,8 @@ export function Conversation({ chat }: { chat: TgChat }) {
   const topic = chat.forum && picked?.chatId === chat.id ? picked.id : null;
   const topicRef = useRef(topic);
   topicRef.current = topic;
+  // Its new messages need no notification while it's in front of you.
+  useEffect(() => setChatOnScreen(chat.id, topic), [chat.id, topic]);
   const topicsRef = useRef(topics);
   topicsRef.current = topics;
   const latestRef = useRef(0);
@@ -339,12 +341,12 @@ export function Conversation({ chat }: { chat: TgChat }) {
       const upTo = Math.max(latestRef.current, t.last?.id ?? 0);
       setTopics((list) => list?.map((x) => (x.id === tid ? { ...x, unread: 0, mentions: 0 } : x)) ?? list);
       patchChat(c.id, { unread: Math.max(0, c.unread - t.unread), mentions: Math.max(0, c.mentions - t.mentions) });
-      api.telegram.markRead(c.id, tid, upTo).catch((e) => toast.error(errorText(e)));
+      api.telegram.markRead(c.id, tid, upTo).catch((e) => toastError(e));
       return;
     }
     if (!(c.unread > 0 || c.mentions > 0 || c.markedUnread)) return;
     patchChat(c.id, { unread: 0, mentions: 0, markedUnread: false });
-    api.telegram.markRead(c.id).catch((e) => toast.error(errorText(e)));
+    api.telegram.markRead(c.id).catch((e) => toastError(e));
   }, []);
 
   // A group with topics: list them, and open the one with the latest message.
@@ -425,7 +427,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
       (e) => {
         if (!live) return;
         refreshing.current = false;
-        if (initial) toast.error("Couldn't refresh this chat", { description: errorText(e) });
+        if (initial) toastError("Couldn't refresh this chat.", { description: errorText(e) });
         else setError(errorText(e));
       },
     );
@@ -609,7 +611,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
       setOlder(list.length < PAGE ? "done" : "idle");
     } catch (e) {
       if (olderRequest.current !== request) return;
-      toast.error(errorText(e));
+      toastError(e);
       setOlder("idle");
     } finally {
       if (olderRequest.current === request) olderRequest.current = null;
@@ -672,7 +674,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
       .react(chat.id, m.id, after.filter((r) => r.mine).map((r) => r.emoji.replace(/️/g, "")))
       .catch((e) => {
         setFor(before);
-        toast.error(errorText(e));
+        toastError(e);
       });
   };
 
@@ -706,7 +708,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
     put({ ...m, text, entities: formats.map((f) => ({ ...f, url: null })), edited: true });
     api.telegram.edit(chat.id, m.id, text, formats).then(put, (e) => {
       put(m);
-      toast.error(errorText(e));
+      toastError(e);
     });
   };
 
@@ -731,7 +733,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
       setEditing((x) => (x?.id === m.id ? null : x));
       setDeleting(null);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setDeleteBusy(false);
     }
@@ -800,7 +802,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
         },
         (e) => {
           setMessages((list) => list?.map((x) => (x.id === temp.id ? { ...x, pending: "failed" as const } : x)) ?? list);
-          toast.error(errorText(e));
+          toastError(e);
         },
       );
   };
@@ -1531,7 +1533,7 @@ function Bubble(props: {
   const reactors = useReactors(chat, m, menuOpen);
 
   const copy = () => {
-    void navigator.clipboard.writeText(m.text).catch((e) => toast.error(errorText(e)));
+    void navigator.clipboard.writeText(m.text).catch((e) => toastError(e));
   };
   const toComposer = useRef(false);
   const toPicker = useRef(false);
@@ -1917,7 +1919,7 @@ function Composer(props: {
     api.telegram
       .pickFiles()
       .then(addFiles)
-      .catch((e) => toast.error(errorText(e)))
+      .catch((e) => toastError(e))
       .finally(() => area.current?.focus());
   };
 
@@ -1930,7 +1932,7 @@ function Composer(props: {
     api.telegram
       .pastedFiles(Array.from(data.files))
       .then(addFiles)
-      .catch((err) => toast.error(errorText(err)));
+      .catch((err) => toastError(err));
   };
 
   // Right-clicking the box: what was selected when the menu opened.
@@ -1944,16 +1946,16 @@ function Composer(props: {
   const cut = () => {
     navigator.clipboard.writeText(picked).then(
       () => area.current?.insert("", sel.from, sel.to),
-      (e) => toast.error(errorText(e)),
+      (e) => toastError(e),
     );
   };
   const copy = () => {
-    navigator.clipboard.writeText(picked).catch((e) => toast.error(errorText(e)));
+    navigator.clipboard.writeText(picked).catch((e) => toastError(e));
   };
   const pasteHere = () => {
     navigator.clipboard.readText().then(
       (t) => t && area.current?.insert(t, sel.from, sel.to),
-      (e) => toast.error(errorText(e)),
+      (e) => toastError(e),
     );
   };
   const selectAll = () => area.current?.selectAll();

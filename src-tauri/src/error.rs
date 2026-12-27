@@ -6,7 +6,7 @@ pub enum Error {
     Msg(String),
     #[error("Network error: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("That item no longer exists. It may have been moved or deleted on another device; refresh and try again.")]
+    #[error("That item no longer exists. Refresh and try again.")]
     NotFound,
     #[error("Database error: {0}")]
     Db(rusqlite::Error),

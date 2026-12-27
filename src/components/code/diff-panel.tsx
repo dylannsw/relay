@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconChevronDown, IconChevronRight, IconArrowAutofitHeight, IconFolder, IconListDetails, IconRefresh, IconX } from "@tabler/icons-react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, errorText } from "@/api";
 import type { AgentHunk, AgentItem, AgentSession, TurnSnapshots } from "@/agent/types";
 import { IconSwap } from "@/components/icon-swap";
@@ -245,7 +245,7 @@ const GitFileSection = memo(function GitFileSection({
         lines = linesOf(await api.agent.readFile(cwd, file.path, tree));
         setText(lines);
       } catch (e) {
-        toast.error(errorText(e));
+        toastError(e);
         return;
       }
     }

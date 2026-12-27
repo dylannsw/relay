@@ -117,6 +117,7 @@ src-tauri/src/           Rust backend
   tasks.rs bookmarks/    the Obsidian vault's task notes, the bookmark collection in Documents
   telegram/              Telegram client (grammers, pure Rust)
   agent/                 Claude Code and Codex sessions for the Code page
+  notifications.rs       Windows notifications for chats, Code sessions and websites
   watch.rs               change notifications for the vault and the agents' files
   crypt.rs               encryption for saved sign-ins (Windows DPAPI)
   mime.rs                building and parsing messages
@@ -128,7 +129,7 @@ src-tauri/src/           Rust backend
 
 - A Sent folder and conversation threading
 - New mail is checked every couple of minutes rather than pushed instantly
-- No desktop notifications yet
+- Notifications for new mail and calendar events (Telegram, Code sessions and websites have them), and any while Relay is closed
 
 ## Personal use
 

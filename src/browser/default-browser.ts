@@ -1,7 +1,7 @@
 // Relay as Windows' default browser: links opened in other apps, and whether Relay is the default.
 
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, isTauri } from "@/api";
 import { drainQueue } from "@/lib/drain-queue";
 import type { DefaultBrowser } from "@/types";
@@ -18,14 +18,14 @@ export function useWebLinks(onOpen: () => void) {
       api.takeWebLinks,
       api.onWebLinkQueued,
       (batch) => {
-        if (batch.some((link) => link.kind === "invalid")) toast.error("Relay can’t open that web address.");
+        if (batch.some((link) => link.kind === "invalid")) toastError("Can't open that web address.");
         const urls = batch.flatMap((link) => (link.kind === "open" ? [link.url] : []));
         if (!urls.length) return;
         opening.current();
         showBrowser();
         for (const url of urls) void openTab(url);
       },
-      () => toast.error("Relay couldn’t read a link from another app."),
+      () => toastError("Couldn't read the link."),
     );
   }, []);
 }

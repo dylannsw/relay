@@ -156,6 +156,24 @@ export function useTelegram(): TelegramState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
+export const telegramState = () => state;
+
+/** Calls `l` after any change here, until the function it returns is called. */
+export const onTelegramChange = subscribe;
+
+/** The conversation being shown, and its topic in a group with topics; set by the conversation itself. */
+let onScreen: { chat: string; topic: number | null } | null = null;
+export const setChatOnScreen = (chat: string, topic: number | null) => {
+  const mine = { chat, topic };
+  onScreen = mine;
+  return () => {
+    if (onScreen === mine) onScreen = null;
+  };
+};
+/** Whether a chat is being shown, and in a group with topics, that topic of it. */
+export const chatOnScreen = (chat: string, topic: number | null) =>
+  onScreen?.chat === chat && (onScreen.topic === null || onScreen.topic === (topic ?? 1));
+
 /** Every `telegram-updated` event (new and edited messages, deletions), for the open chat. */
 export function onTelegramEvent(l: (e: TgEvent) => void): () => void {
   start();

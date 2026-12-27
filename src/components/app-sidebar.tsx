@@ -74,6 +74,7 @@ import { isTauri, type BrowserTabInfo } from "@/api";
 import { TabHoverCards, tabTitle } from "@/components/browser/tab-hover-card";
 import { BrowserFavicon } from "@/components/browser/favicon";
 import { Tip } from "@/components/tip";
+import { DotLoader } from "@/components/ui/dot-loader";
 
 /**
  * Home, or the Tasks list (optionally filtered to a section). Mail: all inboxes and groups show
@@ -529,7 +530,10 @@ function TabRowContents({ tab: t, active, onOpen }: { tab: BrowserTabInfo; activ
       <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} aria-label={tabTitle(t)}
         onClick={onOpen} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } }}
         className={cn("browser-tab-button text-meta", t.unloaded && "browser-tab-unloaded")}>
-        <BrowserFavicon page={t} />
+        {/* Until the site's icon arrives: the loader. A site without one ends on a blank square, as in Zen. */}
+        <BrowserFavicon page={t} fallback={t.loading
+          ? <DotLoader />
+          : <span aria-hidden className="size-4 shrink-0 rounded-[2px] bg-sidebar-foreground/10" />} />
         <span className="min-w-0 flex-1 truncate">{tabTitle(t)}</span>
       </SidebarMenuButton>
       <SidebarMenuAction aria-label={`Close ${tabTitle(t)}`} className="browser-tab-close rounded-sm" onClick={() => closeTab(t.id)}>

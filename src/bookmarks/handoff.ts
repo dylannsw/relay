@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, isTauri } from "@/api";
 import { drainQueue } from "@/lib/drain-queue";
 
@@ -12,11 +12,11 @@ export function useBookmarkHandoffs() {
       api.takeBookmarkHandoffs,
       api.onBookmarkHandoffQueued,
       (batch) => {
-        if (batch.some((item) => item.kind === "invalid")) toast.error("That bookmark link is invalid.");
+        if (batch.some((item) => item.kind === "invalid")) toastError("Invalid bookmark link.");
         const received = batch.flatMap((item) => item.kind === "open" ? [item.url] : []);
         if (received.length) setUrls((current) => Array.from(new Set([...current, ...received])).slice(0, 16));
       },
-      () => toast.error("Relay couldn’t read the bookmark link."),
+      () => toastError("Couldn't read the bookmark link."),
     );
   }, []);
 

@@ -3,8 +3,8 @@
 // since Claude can only continue a chat there, and keeps writing to the same conversation.
 
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
-import { api, errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
+import { api } from "@/api";
 import { importSession } from "@/agent/store";
 import type { AgentImportable } from "@/agent/types";
 import { ProviderIcon } from "@/agent/provider-icon";
@@ -27,7 +27,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     if (!open) return;
     setList(null);
     setQuery("");
-    api.agent.importable().then(setList).catch((e) => toast.error(errorText(e)));
+    api.agent.importable().then(setList).catch((e) => toastError(e));
   }, [open]);
 
   const pick = async (c: AgentImportable) => {
@@ -37,7 +37,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       await importSession(c.id);
       onOpenChange(false);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setBusy(null);
     }

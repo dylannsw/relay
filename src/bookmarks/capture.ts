@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, errorText } from "@/api";
 import { offerUndoAdd } from "./actions";
 import { bookmarksSnapshot, reloadBookmarks } from "./store";
@@ -79,7 +80,7 @@ function settle(capture: Capture, outcome: CaptureOutcome) {
     offerUndoAdd(
       outcome.id, outcome.revision,
       visible ? "Bookmark saved" : `Bookmark saved to ${boardName(outcome.boardId)}`,
-      outcome.warnings.join(" ") || (visible ? undefined : outcome.title),
+      outcome.warnings.join(" ") || undefined,
     );
     // Focus the new tile once the wall has it.
     void reloadBookmarks().then(() => { if (bookmarkUi().pageVisible) showBookmarks(outcome.boardId, { focus: outcome.id }); });
@@ -88,8 +89,7 @@ function settle(capture: Capture, outcome: CaptureOutcome) {
   if (outcome.status === "duplicate") {
     drop(capture.id);
     if (loading !== undefined) toast.dismiss(loading);
-    toast("Already saved", {
-      description: `${outcome.title} is in ${boardName(outcome.boardId)}.`,
+    toast(`Already in ${boardName(outcome.boardId)}`, {
       action: { label: "Show", onClick: () => showBookmarks(outcome.boardId, { focus: outcome.id, open: true }) },
     });
     return;
@@ -99,7 +99,7 @@ function settle(capture: Capture, outcome: CaptureOutcome) {
     return;
   }
   drop(capture.id);
-  toast.error(outcome.message, {
+  toastError(outcome.message, {
     id: loading,
     description: capture.label,
     action: outcome.retry ? { label: "Retry", onClick: () => startCapture(capture.request) } : undefined,
@@ -146,10 +146,8 @@ export async function captureClipboard(boardId: string | null) {
     if (pictures.length) return captureFiles(await api.telegram.pastedFiles(pictures), boardId);
     const text = (await navigator.clipboard.readText().catch(() => "")).trim();
     if (isWebUrl(text)) return startCapture({ url: text, files: [], boardId });
-    toast.info(text ? "The clipboard text isn’t a link." : "The clipboard is empty.", {
-      description: "Copy a link, a picture or a video file, then try again.",
-    });
+    toast.info("Copy a link, picture or video first");
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
   }
 }

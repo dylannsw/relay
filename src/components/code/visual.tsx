@@ -4,6 +4,7 @@ import { IconChartDots3, IconCopy, IconDots, IconFileCode, IconPhoto } from "@ta
 import { useTheme } from "next-themes";
 import { openLink } from "@/browser/links";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, errorText } from "@/api";
 import type { AgentToolItem } from "@/agent/types";
 import { Button } from "@/components/ui/button";
@@ -219,15 +220,13 @@ export function Visual({ item }: { item: AgentToolItem }) {
     // The blob as a promise, so the clipboard write starts inside the click.
     const blob = png().then((url) => new Blob([dataUrlBytes(url)], { type: "image/png" }));
     navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]).then(
-      () => toast.success("Copied the image"),
-      (e) => toast.error(`Couldn't copy the image: ${errorText(e)}`),
+      () => toast.success("Image copied"),
+      (e) => toastError(`Couldn't copy the image: ${errorText(e)}`),
     );
   };
   const save = (name: string, bytes: Promise<Uint8Array>) =>
-    bytes.then((b) => api.saveToDownloads(name, b)).then(
-      () => toast.success(`Saved ${name} to Downloads`),
-      (e) => toast.error(`Couldn't save ${name}: ${errorText(e)}`),
-    );
+    // File Explorer opens on the saved file, so there's no toast.
+    bytes.then((b) => api.saveToDownloads(name, b)).catch((e) => toastError(`Couldn't save ${name}: ${errorText(e)}`));
 
   if (!code) return null;
   return (

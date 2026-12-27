@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import {
   IconEdit,
   IconFile,
@@ -15,7 +16,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
-import { api, errorText } from "@/api";
+import { api } from "@/api";
 import { fileSize } from "@/format";
 import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
@@ -232,7 +233,7 @@ export function ComposeDialog({ draft, accounts, onChange, onSaved, onSend, onDi
       const added = files.filter((f) => !have.has(f.path));
       if (added.length) onChange({ ...latest.current, attachments: [...latest.current.attachments, ...added] });
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 

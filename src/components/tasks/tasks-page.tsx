@@ -10,6 +10,7 @@ import {
   type Transition,
 } from "motion/react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { queueDelete, usePendingDeletes } from "@/lib/undo-delete";
 import { IconArrowBackUp, IconCheck, IconCircleCheck, IconCopy, IconFolder, IconPencil, IconBrandOpenai, IconSquareRounded, IconSquareRoundedCheckFilled, IconTrash } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
@@ -31,7 +32,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { matchShortcut } from "@/shortcuts";
 import { Shockwave, type ShockwaveHandle } from "@/components/home/shockwave";
-import { errorText } from "@/api";
 import { completeTask, deleteTaskList, editTask, reloadTasks, useTasks, type UndoComplete } from "@/tasks/store";
 import { sectionKey, type ParsedTask, type TaskStatus } from "@/tasks/tick";
 import { sectionChip } from "@/tasks/chips";
@@ -174,7 +174,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
   useEffect(
     () => () => {
       endDrag.current?.();
-      for (const [, task] of pending.current) void completeTask(task).catch((e) => toast.error(errorText(e)));
+      for (const [, task] of pending.current) void completeTask(task).catch((e) => toastError(e));
       pending.current.clear();
     },
     [],
@@ -299,7 +299,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
       try {
         await completeAll([task]);
       } catch (e) {
-        toast.error(errorText(e));
+        toastError(e);
       } finally {
         setTicked((m) => without(m, [key]));
       }
@@ -323,16 +323,16 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
       for (const c of moving) await editTask(c.task, { status: target });
     };
     void write()
-      .catch((e) => toast.error(errorText(e)))
+      .catch((e) => toastError(e))
       .finally(() => settle(ks));
   };
 
   const moveSection = async (task: ParsedTask, section: string) => {
     try {
       const landed = await editTask(task, { section });
-      toast.success(`Moved to ${landed ?? section}`, { description: task.text });
+      toast.success(`Moved to ${landed ?? section}`);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -343,7 +343,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
       cards.length === 1 ? "Task deleted" : `${cards.length} tasks deleted`,
       async () => {
         const missing = await deleteTaskList(cards.map(({ task }) => task));
-        if (missing) toast.error(`${missing} of ${cards.length} tasks couldn't be deleted`);
+        if (missing) toastError(`${missing} of ${cards.length} tasks couldn't be deleted.`);
       },
     );
     if (!queued) return;
@@ -361,7 +361,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
     if (!cards.length) return;
     void navigator.clipboard.writeText(tasksToMarkdown(cards.map((c) => c.task))).then(
       () => setSelected(new Set()),
-      (e) => toast.error(errorText(e)),
+      (e) => toastError(e),
     );
   };
   /** What a card's menu acts on: the whole selection if the card is in it, otherwise just the card. */
@@ -585,7 +585,7 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
                 // nothing shifts when a drag target lights it).
                 "flex min-h-0 flex-col rounded-2xl border bg-column inset-shadow-[0_0_0_1px_oklch(0.985_0_0)] dark:border-transparent dark:inset-shadow-none transition-[background-color,border-color,box-shadow] duration-400 ease-(--ease-out-soft)",
                 // Under the pointer: the column's colour pushed toward the text colour (darker in light mode, lighter in
-                // dark). Dark mode barely lifts it (#151515 to about #181818) with a faint 5% hairline, since the column
+                // dark). Dark mode barely lifts it (#131314 to about #161617) with a faint 5% hairline, since the column
                 // has no outline at rest.
                 target && "border-border-strong dark:border-[oklch(1_0_0/5%)] bg-[color-mix(in_srgb,var(--column)_94%,var(--foreground))] dark:bg-[color-mix(in_srgb,var(--column)_98.5%,var(--foreground))]",
               )}
@@ -689,13 +689,13 @@ export function TasksPage({ onOpenSettings }: { onOpenSettings: () => void }) {
             const card = ordered.find(({ task }) => task === editing)
               ?? ordered.find(({ task }) => task.line === editing.line && task.text === editing.text && task.section === editing.section);
             if (card) remove([card]);
-            else toast.error("That task changed or was removed. Look at the list again.");
+            else toastError("That task changed or was removed.");
             setEditing(null);
           }}
           onComplete={() => {
             const task = editing;
             setEditing(null);
-            if (task) void completeAll([task]).catch((e) => toast.error(errorText(e)));
+            if (task) void completeAll([task]).catch((e) => toastError(e));
           }}
         />
       )}
@@ -854,7 +854,7 @@ function TaskCardMenu({ task, status, done, sections, onToggle, onEdit, onDelete
         </ContextMenuSub>
         <ContextMenuItem
           onSelect={() =>
-            void navigator.clipboard.writeText(task.text).catch((e) => toast.error(errorText(e)))
+            void navigator.clipboard.writeText(task.text).catch((e) => toastError(e))
           }
         >
           <IconCopy />
@@ -1102,6 +1102,6 @@ async function undoAll(undos: UndoComplete[]) {
   try {
     for (const undo of [...undos].reverse()) await undo();
   } catch (e) {
-    toast.error(errorText(e));
+    toastError(e);
   }
 }

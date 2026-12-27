@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { queueDelete, usePendingDeletes } from "@/lib/undo-delete";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -20,6 +21,7 @@ import {
   IconPlus,
   IconAlertCircle,
   IconBan,
+  IconBell,
   IconCircleCheck,
   IconDownload,
   IconRefresh,
@@ -104,6 +106,7 @@ import { Progress } from "@/components/ui/progress";
 import { ValueSlider } from "@/components/ui/value-slider";
 import { Switch } from "@/components/ui/switch";
 import { playShockwave } from "@/lib/sfx";
+import { setNotifications, testNotification, useNotificationPrefs } from "@/notifications";
 import { checkForUpdates, installUpdate, setAutoUpdate, useUpdater } from "@/updater";
 import { ProviderConnections } from "@/components/code/provider-connections";
 import { UpdateLine } from "@/components/update-line";
@@ -143,7 +146,7 @@ import {
 } from "@/shortcuts";
 import { ColorDot } from "@/components/color-dot";
 import { accountColors } from "@/palette";
-import type { Account, CalendarInfo, Config } from "@/types";
+import type { Account, CalendarInfo, Config, TasksConfig } from "@/types";
 import {
   addCalendarFeed,
   removeCalendarFeed,
@@ -187,6 +190,7 @@ interface Props {
  */
 const SECTIONS = [
   { id: "appearance", group: "Relay", label: "Appearance", icon: IconPalette },
+  { id: "notifications", group: "Relay", label: "Notifications", icon: IconBell },
   { id: "shortcuts", group: "Relay", label: "Shortcuts", icon: IconKeyboard },
   { id: "updates", group: "Relay", label: "Updates", icon: IconRefreshDot },
   { id: "browser", group: "Browser", label: "General", icon: IconWorld },
@@ -217,9 +221,8 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
       <MailWindow
         className="h-[min(90svh,54rem)] sm:max-w-5xl"
         // The menus' edge in place of the frame's ring: their rim and, in dark, the dark outline just outside it
-        // (the groove's colour is the same black). In dark, the panel is the sidebar's black: set as the background
-        // colour itself, so what's drawn in it (the gap inside a selected swatch's ring) matches too.
-        frameClassName="dark:[--background:var(--sidebar)] border border-(--menu-rim) shadow-none! dark:shadow-[0_0_0_1px_var(--menu-groove)]!"
+        // (the groove's colour is the same black).
+        frameClassName="border border-(--menu-rim) shadow-none! dark:shadow-[0_0_0_1px_var(--menu-groove)]!"
         // While a shortcut is being recorded, Escape cancels that rather than closing Settings.
         onEscapeKeyDown={(e) => isRecordingShortcut() && e.preventDefault()}
         onInteractOutside={(event) => {
@@ -338,6 +341,10 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
               <SectionTitle>{SECTIONS.find((x) => x.id === "appearance")!.label}</SectionTitle>
               <AppearanceTab />
             </TabsContent>
+            <TabsContent value="notifications">
+              <SectionTitle>{SECTIONS.find((x) => x.id === "notifications")!.label}</SectionTitle>
+              <NotificationsTab />
+            </TabsContent>
             <TabsContent value="shortcuts">
               <SectionTitle>{SECTIONS.find((x) => x.id === "shortcuts")!.label}</SectionTitle>
               <ShortcutsTab />
@@ -362,7 +369,7 @@ function DisplayNameField({ accounts }: { accounts: Account[] }) {
   const fallback = greetingName("", accounts.map((a) => a.displayName));
   const commit = () => {
     if (value.trim() === displayName) return;
-    saveDisplayName(value).catch((e) => toast.error(errorText(e)));
+    saveDisplayName(value).catch((e) => toastError(e));
   };
   return (
     <Input
@@ -381,7 +388,7 @@ function HomeTab({ accounts }: { accounts: Account[] }) {
   const t = useTasksState();
   const cfg = t.config;
   const save = (patch: Parameters<typeof saveTasksConfig>[0]) =>
-    saveTasksConfig(patch).catch((e) => toast.error(errorText(e)));
+    saveTasksConfig(patch).catch((e) => toastError(e));
 
   if (!cfg) {
     return (
@@ -399,38 +406,82 @@ function HomeTab({ accounts }: { accounts: Account[] }) {
       >
         <DisplayNameField accounts={accounts} />
       </SettingRow>
-      <SettingRow
-        title="Banner picture"
-        description={
-          cfg.bannerImage
-            ? "Relay keeps its own copy in its data folder on this PC (not synced). Hover the banner on Home to reposition it."
-            : "Shown across the top of Home. Relay keeps its own copy in its data folder on this PC (not synced)."
-        }
-      >
-        <div className="flex shrink-0 gap-2">
-          <Button variant="outline" onClick={() => void chooseBanner(t.vaultPath)}>
-            <IconPhoto />
-            {cfg.bannerImage ? "Change…" : "Choose…"}
-          </Button>
-          {cfg.bannerImage && (
-            <Button variant="destructive" onClick={() => void removeBanner(cfg.bannerImage)}>
-              Remove
-            </Button>
-          )}
-        </div>
+      <SettingRow title="Background" description="A picture across the top of Home, or a planet drawn in dots behind the whole page.">
+        <Select value={cfg.homeBackground ?? "image"} onValueChange={(v) => void save({ homeBackground: v as TasksConfig["homeBackground"] })}>
+          <SelectTrigger aria-label="Background"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="image">Image</SelectItem>
+            <SelectItem value="planet">Planet</SelectItem>
+          </SelectContent>
+        </Select>
       </SettingRow>
-      <SettingRow title="Banner height" description="How tall the banner is on Home. The greeting and overview move down with it.">
-        <PillTabs
-          id="banner-height"
-          value={cfg.bannerHeight ?? "m"}
-          items={BANNER_SIZES}
-          onChange={(v) => void save({ bannerHeight: v })}
-        />
-      </SettingRow>
-      <SettingRow title="Dotted banner" description="Draw the banner as a matrix of dots in the picture's colours.">
-        <Switch checked={cfg.bannerDots} onCheckedChange={(on) => void save({ bannerDots: on })} aria-label="Dotted banner" />
-      </SettingRow>
+      {/* Each background has its own settings: one set folds away as the other unfolds. */}
+      <AnimatePresence initial={false}>
+        {cfg.homeBackground === "planet" ? (
+          <BackgroundOptions key="planet">
+            <SettingRow title="Turning planet" description="The clouds drift slowly past, and storms flash inside them every few seconds.">
+              <Switch checked={cfg.planetTurns} onCheckedChange={(on) => void save({ planetTurns: on })} aria-label="Turning planet" />
+            </SettingRow>
+            <SettingRow title="Twinkling stars" description="Some of the stars brighten and dim, and shooting stars streak by every few seconds.">
+              <Switch checked={cfg.planetStars} onCheckedChange={(on) => void save({ planetStars: on })} aria-label="Twinkling stars" />
+            </SettingRow>
+            <SettingRow title="Sun follows the clock" description="It crosses Home from 6 AM to 6 PM, then a dimmer moon takes over. When off, the sun stays on the right.">
+              <Switch checked={cfg.planetClock} onCheckedChange={(on) => void save({ planetClock: on })} aria-label="Sun follows the clock" />
+            </SettingRow>
+          </BackgroundOptions>
+        ) : (
+          <BackgroundOptions key="image">
+            <SettingRow
+              title="Banner picture"
+              description={
+                cfg.bannerImage
+                  ? "Relay keeps its own copy in its data folder on this PC (not synced). Hover the banner on Home to reposition it."
+                  : "Shown across the top of Home. Relay keeps its own copy in its data folder on this PC (not synced)."
+              }
+            >
+              <div className="flex shrink-0 gap-2">
+                <Button variant="outline" onClick={() => void chooseBanner(t.vaultPath)}>
+                  <IconPhoto />
+                  {cfg.bannerImage ? "Change…" : "Choose…"}
+                </Button>
+                {cfg.bannerImage && (
+                  <Button variant="destructive" onClick={() => void removeBanner(cfg.bannerImage)}>
+                    Remove
+                  </Button>
+                )}
+              </div>
+            </SettingRow>
+            <SettingRow title="Banner height" description="How tall the banner is on Home. The greeting and overview move down with it.">
+              <PillTabs
+                id="banner-height"
+                value={cfg.bannerHeight ?? "m"}
+                items={BANNER_SIZES}
+                onChange={(v) => void save({ bannerHeight: v })}
+              />
+            </SettingRow>
+            <SettingRow title="Dotted banner" description="Draw the banner as a matrix of dots in the picture's colours.">
+              <Switch checked={cfg.bannerDots} onCheckedChange={(on) => void save({ bannerDots: on })} aria-label="Dotted banner" />
+            </SettingRow>
+          </BackgroundOptions>
+        )}
+      </AnimatePresence>
     </div>
+  );
+}
+
+/** The settings of one of Home's backgrounds. */
+function BackgroundOptions({ children }: { children: React.ReactNode }) {
+  return (
+    <motion.div
+      className="overflow-hidden"
+      initial={{ height: 0, opacity: 0 }}
+      animate={{ height: "auto", opacity: 1 }}
+      exit={{ height: 0, opacity: 0 }}
+      transition={smooth}
+    >
+      {/* The first row isn't the page's first, so it keeps the padding SettingRow drops there. */}
+      <div className="flex flex-col divide-y [&>:first-child]:pt-5">{children}</div>
+    </motion.div>
   );
 }
 
@@ -648,7 +699,7 @@ function BookmarksTab() {
     <div className="flex flex-col divide-y">
       <SettingRow title="Bookmarks folder" description={failure ?? snapshot?.collectionPath ?? "Loading…"}>
         <Button variant="outline" size="sm" disabled={!snapshot || !!failure}
-          onClick={() => void api.openBookmarksFolder().catch((e) => toast.error(errorText(e)))}>
+          onClick={() => void api.openBookmarksFolder().catch((e) => toastError(e))}>
           Open folder
         </Button>
       </SettingRow>
@@ -687,7 +738,7 @@ function SyncCalendars() {
         size="icon-sm"
         aria-label="Sync now"
         disabled={status === "loading" || syncing}
-        onClick={() => void syncCalendars().catch((e) => toast.error(errorText(e)))}
+        onClick={() => void syncCalendars().catch((e) => toastError(e))}
       >
         <IconSwap>{syncing ? <Spinner /> : <IconRefresh />}</IconSwap>
       </Button>
@@ -724,7 +775,7 @@ function CalendarTab({ accounts, onAccountsChanged, onSignIn }: {
         <SettingRow title="Default calendar" description="New events go here. You can pick another calendar on each event.">
           <Select
             value={defaultCal?.id ?? ""}
-            onValueChange={(id) => void setDefaultCalendar(id).catch((e) => toast.error(errorText(e)))}
+            onValueChange={(id) => void setDefaultCalendar(id).catch((e) => toastError(e))}
             disabled={writable.length === 0}
           >
             <SelectTrigger>
@@ -1023,7 +1074,7 @@ function CalendarAccess({ account: a, onAccountsChanged }: { account: Account; o
       await syncCalendars();
     } catch (e) {
       const text = errorText(e);
-      if (text !== "Sign-in cancelled.") toast.error(text);
+      if (text !== "Sign-in cancelled.") toastError(text);
     } finally {
       setGranting(false);
     }
@@ -1070,7 +1121,7 @@ function CalendarRow({ calendar: c, account, signIn, actions }: {
   const [color, setColor] = useState(saved);
   useEffect(() => setColor(saved), [saved]);
   const timer = useRef<number | undefined>(undefined);
-  const fail = useCallback((e: unknown) => toast.error(errorText(e)), []);
+  const fail = useCallback((e: unknown) => toastError(e), []);
 
   // The picker reports every drag step; save once it settles so the preview keeps up without a flood of writes.
   const pick = (next: string) => {
@@ -1156,7 +1207,7 @@ function GoogleTab({ accounts, onChanged, onSignIn, signingIn }: {
       } catch (e) {
         // Still unsaved, so leaving a field tries again.
         if (saved.current === next) saved.current = before;
-        toast.error(errorText(e));
+        toastError(e);
       }
     });
   }, []);
@@ -1165,7 +1216,7 @@ function GoogleTab({ accounts, onChanged, onSignIn, signingIn }: {
     api.getConfig().then((c) => {
       draft.current = saved.current = c;
       setCfg(c);
-    }).catch((e) => toast.error(errorText(e)));
+    }).catch((e) => toastError(e));
     // Closing Settings or changing page with a field still in focus doesn't blur it.
     return save;
   }, [save]);
@@ -1336,8 +1387,8 @@ function BrowserPrivacyTab() {
     try {
       await api.browser.clear(permissionsOnly);
       if (!permissionsOnly) { clearSiteColors(); clearBrowserSession(); forgetClosed(null); await api.history.clear(null); }
-      toast.success(permissionsOnly ? "Browser permissions and settings reset" : "Browser data cleared");
-    } catch (error) { toast.error(errorText(error)); }
+      toast.success(permissionsOnly ? "Browser permissions reset" : "Browser data cleared");
+    } catch (error) { toastError(error); }
     finally { setClearing(false); }
   };
   return (
@@ -1394,14 +1445,14 @@ function HistoryTab() {
   const [clearing, setClearing] = useState(false);
   const refresh = () => api.history.count().then(setCount, () => {});
   useEffect(() => {
-    api.getConfig().then((c) => setCfg(c.history)).catch((e) => toast.error(errorText(e)));
+    api.getConfig().then((c) => setCfg(c.history)).catch((e) => toastError(e));
     void refresh();
   }, []);
   const save = (patch: Partial<HistoryConfig>) => {
     if (!cfg) return;
     const next = { ...cfg, ...patch };
     setCfg(next);
-    api.history.saveConfig(next).then((c) => { setCfg(c.history); void refresh(); }, (e) => { setCfg(cfg); toast.error(errorText(e)); });
+    api.history.saveConfig(next).then((c) => { setCfg(c.history); void refresh(); }, (e) => { setCfg(cfg); toastError(e); });
   };
   const clear = async () => {
     setClearing(true);
@@ -1410,8 +1461,7 @@ function HistoryTab() {
       await api.history.clear(since);
       forgetClosed(since);
       void refresh();
-      toast.success("History cleared");
-    } catch (e) { toast.error(errorText(e)); }
+    } catch (e) { toastError(e); }
     finally { setClearing(false); }
   };
   if (!cfg) return null;
@@ -1495,6 +1545,26 @@ function ChatsTab({ onConnect }: { onConnect: () => void }) {
   );
 }
 
+/** What Windows tells you about while you're elsewhere. Websites ask for themselves, and Relay's own pop-ups are in Appearance. */
+function NotificationsTab() {
+  const prefs = useNotificationPrefs();
+  return (
+    <div className="flex flex-col divide-y">
+      <SettingRow title="Telegram messages" description="New messages in chats you haven't muted or archived.">
+        <Switch checked={prefs.chats} onCheckedChange={(chats) => setNotifications({ chats })} aria-label="Telegram messages" />
+      </SettingRow>
+      <SettingRow title="Code sessions" description="When a session needs an answer, or your OK, to carry on.">
+        <Switch checked={prefs.sessions} onCheckedChange={(sessions) => setNotifications({ sessions })} aria-label="Code sessions" />
+      </SettingRow>
+      <SettingRow title="Test notification" description="Shows one the way Windows will. Websites you allow to send notifications look the same, with the site's name underneath.">
+        <Button variant="outline" onClick={() => void testNotification().catch((e) => toastError(e))}>
+          Test
+        </Button>
+      </SettingRow>
+    </div>
+  );
+}
+
 /** Code > General: the Claude app's "Allow bypass permissions mode", shared with it (agent/bypass.ts), and Code sessions' own width. */
 function CodeTab() {
   const allowed = useBypassAllowed();
@@ -1567,7 +1637,7 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
       await api.updateAccount(a.id, label, nextColor);
       onChanged();
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -1585,7 +1655,7 @@ function AccountRow({ account: a, onChanged, onReconnect }: {
       await api.removeAccount(a.id);
       onChanged();
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -2140,7 +2210,7 @@ function ShortcutsTab() {
           size="sm"
           disabled={Object.keys(overrides).length === 0}
           onClick={() =>
-            void resetAllBindings().catch((e) => toast.error(errorText(e)))
+            void resetAllBindings().catch((e) => toastError(e))
           }
         >
           <IconRestore />
@@ -2190,7 +2260,7 @@ function ShortcutRow({ def }: { def: ShortcutDef }) {
       await setBinding(def.id, k);
       setRecording(false);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
 
@@ -2251,13 +2321,13 @@ function ShortcutRow({ def }: { def: ShortcutDef }) {
 
 // Each click of "Test" shows the next kind of notification, so every icon can be previewed.
 const TEST_TOASTS = [
-  () => toast.success("Test notification", { description: "This is how a success looks." }),
-  () => toast.info("Test notification", { description: "This is how info looks." }),
-  () => toast.warning("Test notification", { description: "This is how a warning looks." }),
-  () => toast.error("Test notification", { description: "This is how an error looks." }),
+  () => toast.success("Test: success"),
+  () => toast.info("Test: info"),
+  () => toast.warning("Test: warning"),
+  () => toast.error("Test: error"),
   () => {
-    const id = toast.loading("Test notification", { description: "This is how loading looks." });
-    setTimeout(() => toast.success("Test notification", { id, description: "Loading finished." }), 2000);
+    const id = toast.loading("Test: loading");
+    setTimeout(() => toast.success("Test: loaded", { id }), 2000);
   },
 ];
 let nextTest = 0;

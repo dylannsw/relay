@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { IconTrash } from "@tabler/icons-react";
-import { toast } from "sonner";
-import { errorText } from "@/api";
+import { toastError } from "@/lib/toast-error";
 import { deleteSession } from "@/agent/store";
 import { AGENTS } from "@/agent/model-pick";
 import type { AgentSession } from "@/agent/types";
@@ -19,7 +18,7 @@ export function MissingChat({ session }: { session: AgentSession }) {
   const remove = () => {
     setBusy(true);
     deleteSession(session.id, true).catch((e) => {
-      toast.error(errorText(e));
+      toastError(e);
       setBusy(false);
     });
   };

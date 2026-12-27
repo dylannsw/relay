@@ -39,7 +39,7 @@ fn bring_over(vault: &str, home: &Path) -> Result<()> {
     }
     // Starting an empty collection while the vault is away would leave its bookmarks behind for good.
     let vault = fs::canonicalize(vault).map_err(|_| {
-        msg("Relay needs your Obsidian vault once, to copy your bookmarks out of it, but couldn't open it. Reconnect it, or choose it again in Obsidian settings.")
+        msg("Couldn't open your Obsidian vault. Choose it again in Obsidian settings to copy your bookmarks.")
     })?;
     if checked_dir(&vault.join("Relay"))?.is_none() {
         return Ok(());
@@ -57,7 +57,7 @@ fn bring_over(vault: &str, home: &Path) -> Result<()> {
     if copied.is_err() {
         let _ = clear(&arriving);
     }
-    copied.map_err(|e| msg(format!("Your bookmarks couldn't be copied to Documents. The originals are untouched. {e}")))
+    copied.map_err(|e| msg(format!("Couldn't copy your bookmarks to Documents. The originals are safe. {e}")))
 }
 
 fn clear(dir: &Path) -> Result<()> {

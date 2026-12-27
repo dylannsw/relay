@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useTasksState } from "@/tasks/store";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import {
   IconArchive,
   IconArrowBackUp,
@@ -652,7 +652,7 @@ function RowMenu({ m, ...p }: Props & { m: MessageSummary }) {
         onSelect={() =>
           void navigator.clipboard
             .writeText(m.from.email)
-            .catch(() => toast.error("Couldn't copy to the clipboard"))
+            .catch(() => toastError("Couldn't copy to the clipboard."))
         }
       >
         <IconCopy />

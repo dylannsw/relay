@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { api, errorText } from "@/api";
 import { DEFAULT_BOOKMARKS_CONFIG, type BookmarksConfig, type BookmarksSnapshot } from "./types";
 
@@ -57,7 +57,7 @@ function start() {
     (config) => set({ config: config.bookmarks }),
     (e) => {
       set({ config: DEFAULT_BOOKMARKS_CONFIG });
-      toast.error(errorText(e));
+      toastError(e);
     },
   );
   void api.onBookmarksChanged(() => void reloadBookmarks()).then(() => void reloadBookmarks(), () => {});
@@ -88,7 +88,7 @@ export function saveBookmarksAppearance(patch: Partial<BookmarksConfig>) {
       const saved = await api.saveBookmarksConfig(patch);
       if (pendingSaves === 1) set({ config: saved.bookmarks });
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
       if (pendingSaves === 1) {
         const config = await api.getConfig().catch(() => null);
         if (pendingSaves === 1) set({ config: config?.bookmarks ?? DEFAULT_BOOKMARKS_CONFIG });

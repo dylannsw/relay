@@ -31,17 +31,18 @@ import {
   IconX,
   type Icon,
 } from "@tabler/icons-react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { clockTime, daysAgo, fullDate } from "@/format";
 import { ShrinkWrap } from "@/components/shrink-wrap";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
-import { api, errorText } from "@/api";
+import { api } from "@/api";
 import { openPicture } from "@/components/chats/glance";
 import { splitFileRefs } from "./attach";
 import { FileTile } from "./file-tile";
 import { setMode } from "@/agent/store";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
+import { DotLoader, type DotPattern } from "@/components/ui/dot-loader";
 import { Spinner } from "@/components/ui/spinner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
@@ -83,7 +84,7 @@ const TOOL_ICONS: Record<string, Icon> = {
 
 function answer(item: AgentToolItem, a: AgentAnswer) {
   if (!item.approval) return;
-  api.agent.answer(item.sessionId, item.approval.requestId, a).catch((e) => toast.error(errorText(e)));
+  api.agent.answer(item.sessionId, item.approval.requestId, a).catch((e) => toastError(e));
 }
 
 /** The session's project folder, so paths inside it show relative to it. */
@@ -524,21 +525,37 @@ function useElapsed(start: number | null) {
 
 const elapsedText = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
 
-/** Three dots pulsing in turn in the accent colour: Claude is at work (styles.css, .working-dots). */
-function WorkingDots() {
-  return (
-    <span className="working-dots flex items-center gap-0.5">
-      <span />
-      <span />
-      <span />
-    </span>
-  );
+/** The loader's pattern for each kind of step; related steps share one, and `stepPattern` covers the rest. */
+const TOOL_PATTERNS: Record<string, DotPattern> = {
+  Read: "drift",
+  Grep: "drift",
+  Glob: "drift",
+  Edit: "drift",
+  MultiEdit: "drift",
+  NotebookEdit: "drift",
+  Write: "token-stream",
+  WebFetch: "embedding",
+  WebSearch: "embedding",
+  Agent: "lattice",
+  Task: "lattice",
+};
+
+/** The loader's pattern for the step Claude is on, or between steps. */
+function stepPattern(step: Step | null): DotPattern {
+  if (!step) return "drift";
+  if (step.kind === "thinking") return "flower-bloom";
+  if (TOOL_PATTERNS[step.name]) return TOOL_PATTERNS[step.name];
+  // Commands, and tools with no pattern of their own.
+  if (!step.name.startsWith("mcp__")) return "tool-calling";
+  // The only MCP tools with words of their own look at or work a page or screen.
+  return appLabel(step) ? "vision-analyze" : "mcp-handshake";
 }
 
 /**
  * What Claude is doing right now, as one line that changes its words: "Thinking", "Running npm
  * test", or between steps the task it's on ("Running tests") or "Working". The time counts up
- * from when that began. While a step runs it opens to show it so far.
+ * from when that began, and the loader beside it has a pattern for each kind of step. While a step runs
+ * it opens to show it so far.
  */
 function LiveLine({ run, tasks, since }: { run: Step[]; tasks: Task[]; since: number | null }) {
   const shorten = useShorten();
@@ -546,6 +563,7 @@ function LiveLine({ run, tasks, since }: { run: Step[]; tasks: Task[]; since: nu
   // The latest step, in its running words even once done: Claude is still on it until it writes or moves on.
   const item = run[run.length - 1] ?? null;
   const task = tasks.find((t) => t.status === "in_progress");
+  const pattern = stepPattern(item);
   const label =
     item?.kind === "thinking" ? "Thinking"
     : item?.kind === "tool" ? <ToolTitle item={item} state="input-available" />
@@ -558,7 +576,7 @@ function LiveLine({ run, tasks, since }: { run: Step[]; tasks: Task[]; since: nu
   const line = (
     <TraceLine status="running">
       <TraceIcon>
-        <WorkingDots />
+        <IconSwap><DotLoader key={pattern} pattern={pattern} className="text-foreground" /></IconSwap>
       </TraceIcon>
       <TraceTitle>{label}</TraceTitle>
       <TraceDescription>{elapsedText(secs)}</TraceDescription>
@@ -1261,7 +1279,7 @@ function UserMessage({ item }: { item: UserItem }) {
     try {
       await actions.rewind(item, how);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     } finally {
       setBusy(false);
     }
@@ -1372,7 +1390,7 @@ function EditBox({ initial, onCancel, onSend }: { initial: string; onCancel: () 
     try {
       await onSend(t);
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
       setSending(false);
     }
   };
@@ -1693,7 +1711,7 @@ function PlanDock({ item, onOpenPlan }: { item: AgentToolItem; onOpenPlan?: () =
   const [revising, setRevising] = useState(false);
   const accept = async (mode?: PlanAccept) => {
     // Still in plan mode until the answer lands, so the switch changes nothing before it.
-    if (mode) await setMode(item.sessionId, mode, true).catch((e) => toast.error(errorText(e)));
+    if (mode) await setMode(item.sessionId, mode, true).catch((e) => toastError(e));
     answer(item, { allow: true });
   };
   const outline = "bg-transparent dark:bg-transparent";

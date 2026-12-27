@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconPlayerPlayFilled, IconVolumeOff } from "@tabler/icons-react";
 import { api, errorText } from "@/api";
 import { Spinner } from "@/components/ui/spinner";
@@ -105,7 +105,7 @@ export function RoundVideo({ chatId, messageId, media, poster, onPlay }: { chatI
     try {
       await load();
     } catch (e) {
-      toast.error(`This video message can't be played here. ${errorText(e)}`);
+      toastError(`Couldn't play this video message. ${errorText(e)}`);
       return;
     }
     // The element renders once there's a URL; wait a frame for it.
@@ -121,7 +121,7 @@ export function RoundVideo({ chatId, messageId, media, poster, onPlay }: { chatI
     setMode("playing");
     v.play().catch((e) => {
       setMode("preview");
-      toast.error(`This video message can't be played here. ${errorText(e)}`);
+      toastError(`Couldn't play this video message. ${errorText(e)}`);
     });
   };
 

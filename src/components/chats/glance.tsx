@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { animate, motion, useMotionValue, useReducedMotion } from "motion/react";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { IconDownload, IconVideoOff } from "@tabler/icons-react";
 import { api, errorText } from "@/api";
 import { IconSwap } from "@/components/icon-swap";
@@ -222,9 +222,8 @@ export function SaveButton({ chatId, messageId, compact = false }: {
   const save = () => {
     setSaving(true);
     api.telegram
-      .saveMedia(chatId, messageId)
-      .then(() => toast.success("Saved to Downloads"))
-      .catch((e) => toast.error(errorText(e)))
+      .saveMedia(chatId, messageId) // opens File Explorer on the file, so no toast
+      .catch((e) => toastError(e))
       .finally(() => setSaving(false));
   };
   return (

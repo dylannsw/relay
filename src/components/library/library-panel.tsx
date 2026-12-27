@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconArrowBackUp, IconFile, IconFolder, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldX, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
-import { api, errorText, type BrowserDownload, type DownloadAction } from "@/api";
+import { api, type BrowserDownload, type DownloadAction } from "@/api";
 import type { HistoryVisit } from "@/types";
 import { siteLabel } from "@/browser/address";
 import { forgetClosed } from "@/browser/closed-tabs";
@@ -28,7 +28,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { toast } from "sonner";
+import { toastError } from "@/lib/toast-error";
 import { Tip } from "@/components/tip";
 
 /** Rows asked for at a time; the list asks for the next page when its end scrolls into view. */
@@ -99,9 +99,8 @@ function Sections() {
       await api.history.clear(since);
       forgetClosed(since);
       refreshLibrary();
-      toast.success("History cleared");
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
   return (
@@ -191,7 +190,7 @@ function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
     void load().catch((e) => {
       if (!disposed) {
         setRows([]);
-        toast.error(errorText(e));
+        toastError(e);
       }
     });
     return () => { disposed = true; stop?.(); };
@@ -207,7 +206,7 @@ function DownloadsSection({ onBrowse }: { onBrowse: () => void }) {
         await openTab(url);
       }
     } catch (e) {
-      toast.error(errorText(e));
+      toastError(e);
     }
   };
   const term = query.trim().toLowerCase();
@@ -329,7 +328,7 @@ function HistorySection({ onBrowse }: { onBrowse: () => void }) {
         (e) => {
           if (request !== asked.current) return;
           setState("done");
-          toast.error(errorText(e));
+          toastError(e);
         },
       );
     }, query ? 120 : 0);
@@ -381,7 +380,7 @@ function HistorySection({ onBrowse }: { onBrowse: () => void }) {
     const same = (a: string) => siteLabel(a) === siteLabel(url);
     setRows((all) => all.filter((r) => !same(r.url)));
     api.history.forget(url).catch((e) => {
-      toast.error(errorText(e));
+      toastError(e);
       refreshLibrary();
     });
   };
