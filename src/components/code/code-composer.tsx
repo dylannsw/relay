@@ -179,6 +179,7 @@ export function CodeComposer({
     {/* Files dragged in: the page (not the sidebar) becomes a drop zone (as the task page's Done and Delete zones, but frosted, in the accent colour). */}
     {pane && createPortal(<AnimatePresence>{dragging > 0 && boxRef.current?.offsetParent && <FileDropZone key="drop" count={dragging} />}</AnimatePresence>, pane)}
     <ComposerTray
+      frosted
       // Outside the app the browser's own drag events carry the files.
       onDragOver={(e) => {
         if (isTauri || !e.dataTransfer.types.includes("Files")) return;

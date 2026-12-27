@@ -499,9 +499,10 @@ function Composer({
 
   return (
     // As in a chat: 8px wider each side than the messages, and no wider than Settings > Code allows.
-    // Behind its lower half the page shows, so nothing peeks out below it.
+    // The messages show through its frosted glass, and stop where its bottom corners curve in (their clip-path),
+    // so none show under it. The page covers them from behind the cards above it to its top edge.
     <div ref={boxRef} className="absolute inset-x-0 bottom-0 px-2 pb-3 @3xl/chat:px-[max(92px,calc((100cqw_-_var(--chat-max))/2_-_8px))]">
-      <div aria-hidden className="absolute inset-x-0 bottom-0 bg-canvas" style={{ top: dockH ? dockH / 2 : "50%" }} />
+      {dockH > 0 && <div aria-hidden className="absolute inset-x-0 bg-canvas" style={{ top: dockH / 2, height: dockH / 2 + 12 }} />}
       {(pending || queued.length > 0) && (
         <div ref={dock} className="relative mb-2 space-y-2">
           {queued.length > 0 && (
@@ -747,7 +748,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
       <div className="@container/chat relative min-h-0 flex-1" style={{ "--chat-max": `${CHAT_WIDTHS[chatWidth].px}px` } as CSSProperties}>
       {/* AI Elements' Conversation: follows new output while you're at the bottom, stays put if
           you've scrolled up to read. Keyed by session so each opens at its end. */}
-      <AiConversation key={session.id} initial="instant" resize={settled ? "smooth" : "instant"} className="absolute inset-0">
+      <AiConversation key={session.id} initial="instant" resize={settled ? "smooth" : "instant"} className="absolute inset-0 [clip-path:inset(0_0_16px)]">
         <ConversationContent
           scrollClassName="no-scrollbar overscroll-contain"
           // Room at the end for the composer floating over it.

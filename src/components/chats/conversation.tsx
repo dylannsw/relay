@@ -853,7 +853,7 @@ export function Conversation({ chat }: { chat: TgChat }) {
           ref={scroller}
           onScroll={onScroll}
           style={{ overflowAnchor: "none", paddingTop: messages ? undefined : topInset }}
-          className="@container absolute inset-0 overflow-y-auto no-scrollbar overscroll-contain px-4 @3xl/chat:px-[max(100px,calc((100cqw_-_var(--chat-max))/2))]"
+          className="@container absolute inset-0 [clip-path:inset(0_0_16px)] overflow-y-auto no-scrollbar overscroll-contain px-4 @3xl/chat:px-[max(100px,calc((100cqw_-_var(--chat-max))/2))]"
         >
           {error ? (
             <p className="mt-10 text-center text-sm text-destructive">{error}</p>
@@ -1969,14 +1969,13 @@ function Composer(props: {
         : "Write a reply…";
 
   return (
-    // Floats over the chat's end, so messages scroll up to the bar's edge. Behind its lower half
-    // and the gap under it the page shows, so nothing peeks out below the bar. It's 8px wider each
+    // Floats over the chat's end, and messages scrolling behind it show through its frosted glass. They
+    // stop where its bottom corners curve in (the list's clip-path), so none show under it. It's 8px wider each
     // side than the messages (px-2 against their px-4; 92px against 100px once the chat is wide),
     // and like them stops growing past the width picked in Settings > Chats, centred in a wider chat.
     <div ref={props.boxRef} className="absolute inset-x-0 bottom-0 px-2 pb-3 @3xl/chat:px-[max(92px,calc((100cqw_-_var(--chat-max))/2_-_8px))]">
-      <div aria-hidden className="absolute inset-x-0 top-1/2 bottom-0 bg-background" />
       <MentionPicker open={picking} members={matches} active={active} onActive={setActive} onPick={pickMember} onClose={() => trigger && setDismissed(trigger.start)}>
-      <ComposerTray>
+      <ComposerTray frosted>
         <AnimatePresence initial={false}>
           {(editing ?? replyTo) && (
             <motion.div
