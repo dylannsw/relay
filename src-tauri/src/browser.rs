@@ -20,6 +20,8 @@ mod policy;
 pub mod site;
 pub mod downloads;
 mod zoom;
+#[cfg(windows)]
+mod youtube;
 pub mod media;
 #[cfg(windows)]
 mod favicon;
@@ -92,6 +94,15 @@ pub async fn browser_set_tracking_prevention(app: AppHandle, level: String) -> R
     }
     #[cfg(not(windows))]
     { let _ = (app, level); Err(crate::error::msg("Browser unavailable")) }
+}
+
+/// Settings > Browser: whether YouTube videos always open in theater mode.
+#[tauri::command]
+pub async fn browser_set_youtube_theater(app: AppHandle, enabled: bool) -> Result<()> {
+    #[cfg(windows)]
+    return imp::run_wait(&app, move |_| imp::set_youtube_theater(enabled)).await;
+    #[cfg(not(windows))]
+    { let _ = (app, enabled); Err(crate::error::msg("Browser unavailable")) }
 }
 
 #[tauri::command]
@@ -1482,6 +1493,9 @@ mod imp {
                 let mut nav = 0;
                 args.NavigationId(&mut nav)?;
                 let uri = read(|s| args.Uri(s));
+                if let Some(Err(e)) = w.as_ref().map(|w| super::youtube::navigating(w, &uri)) {
+                    eprintln!("browser: couldn't set YouTube's theater mode: {e}");
+                }
                 super::policy::cancel(Some(id));
                 cancel_menu(Some(id));
                 with(|b| {
@@ -3286,6 +3300,13 @@ mod imp {
                 .map_err(|e| msg(e.to_string()))?;
         }
         Ok(())
+    }
+
+    /// Settings > Browser: YouTube's theater mode, through any one tab (see youtube.rs).
+    pub fn set_youtube_theater(enabled: bool) -> Result<()> {
+        let webview = with(|b| b.tabs.values().next().map(|t| t.webview.clone()));
+        // SAFETY: main thread.
+        unsafe { super::youtube::set_theater(enabled, webview.as_ref()) }.map_err(|e| msg(e.to_string()))
     }
 
     /// The address a tab shows now (main thread).

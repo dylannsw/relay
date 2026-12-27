@@ -9,6 +9,7 @@ import { bindingOf, keyToEvent } from "@/shortcuts";
 import { toUrl } from "./address";
 import { middleClick } from "./middle-click";
 import { sendTracking } from "./tracking";
+import { sendYoutubeTheater } from "./youtube";
 import { afterTab, besideOnSide, clearOfSplits, joinTabs, OPPOSITE, settleSplits, sideOf, splitOf, splitPartner, type Side, type Split } from "./split";
 import { hasClosed, keepClosed, takeClosed } from "./closed-tabs";
 import { SESSION_KEY, decodeSession, encodeSession, validSessionUrl } from "./session";
@@ -718,6 +719,7 @@ function start() {
   })];
   sendSleepTimes();
   sendTracking();
+  sendYoutubeTheater();
   const restoreRequest = selection;
   void ordered(async () => {
     await Promise.all(registrations);

@@ -153,6 +153,7 @@ fn main() {
             browser::browser_reset_site_permissions,
             browser::browser_clear_site_cookies,
             browser::browser_set_tracking_prevention,
+            browser::browser_set_youtube_theater,
             browser::browser_cover,
             browser::browser_menu_shown,
             menu_layer::browser_layer_ready,

@@ -121,6 +121,7 @@ import { LINK_TARGETS, setLinkTarget, useLinkTarget, type LinkTarget } from "@/b
 import { MIDDLE_CLICKS, setMiddleClick, useMiddleClick, type MiddleClick } from "@/browser/middle-click";
 import { setSleepTimes, SLEEP_OPTIONS, UNLOAD_OPTIONS, useSleepTimes } from "@/browser/store";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
+import { setYoutubeTheater, useYoutubeTheater } from "@/browser/youtube";
 import { CHAT_WIDTHS, setChatWidth, setCodeWidth, useChatWidth, useCodeWidth, type ChatWidth } from "@/telegram/chat-width";
 import { relativeTime } from "@/format";
 import {
@@ -1267,7 +1268,7 @@ function WidthSelect({ value, onChange }: { value: ChatWidth; onChange: (w: Chat
   );
 }
 
-/** Browser > General: the default browser, where links open, the toolbar, and sleeping and unloading tabs. */
+/** Browser > General: the default browser, where links open, the toolbar, YouTube, and sleeping and unloading tabs. */
 function BrowserTab() {
   const defaultBrowser = useDefaultBrowser();
   const target = useLinkTarget();
@@ -1275,6 +1276,7 @@ function BrowserTab() {
   const times = useSleepTimes();
   const tint = useTintMode();
   const titleOnly = useTitleOnly();
+  const theater = useYoutubeTheater();
   return (
     <div className="flex flex-col gap-6">
       <DefaultBrowserCard browser={defaultBrowser} />
@@ -1310,6 +1312,9 @@ function BrowserTab() {
               {Object.entries(TINTS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
             </SelectContent>
           </Select>
+        </SettingRow>
+        <SettingRow title="Always use theater mode on YouTube" description="Videos open in the wide view. Press T on a video to leave it until YouTube next loads.">
+          <Switch checked={theater} onCheckedChange={setYoutubeTheater} aria-label="Always use theater mode on YouTube" />
         </SettingRow>
         <SettingRow title="Put tabs to sleep after" description="Relay asks inactive tabs to pause and release memory.">
           <MinutesSelect label="Put tabs to sleep after" value={times.sleep} options={SLEEP_OPTIONS} onChange={(sleep) => setSleepTimes({ sleep })} />
