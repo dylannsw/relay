@@ -422,6 +422,11 @@ pub struct Adapter {
     /// Settings sent after the session opened and not answered yet: turns wait for them.
     configuring: usize,
     ready: bool,
+    /// Started while you type: the conversation opens with your first message, so typing and then not
+    /// sending leaves nothing behind.
+    held: bool,
+    /// The handshake is answered.
+    greeted: bool,
     queued: Vec<Value>,
     /// Turns sent in this conversation before this process (so turn ends keep history's numbers).
     turns: usize,
@@ -452,6 +457,8 @@ impl Adapter {
             calls: HashMap::new(),
             configuring: 0,
             ready: false,
+            held: false,
+            greeted: false,
             queued: vec![],
             turns,
             turn_started: 0,
@@ -470,6 +477,11 @@ impl Adapter {
         self.next += 1;
         self.calls.insert(self.next, call);
         json!({ "jsonrpc": "2.0", "id": self.next, "method": method, "params": params }).to_string() + "\n"
+    }
+
+    /// Leaves the conversation unopened until the first turn (see `held`).
+    pub fn hold(&mut self) {
+        self.held = true;
     }
 
     /// The first line to send: the handshake. The session opens once Antigravity answers it.
@@ -510,7 +522,8 @@ impl Adapter {
         let params = json!({ "prompt": prompt });
         if !self.ready || self.configuring > 0 {
             self.queued.push(params);
-            return vec![];
+            let open = std::mem::take(&mut self.held) && self.greeted;
+            return if open { vec![self.open_session()] } else { vec![] };
         }
         vec![self.prompt_line(params)]
     }
@@ -674,7 +687,10 @@ impl Adapter {
         }
         let r = &v["result"];
         match call {
-            Call::Initialize => vec![Action::Reply(self.open_session())],
+            Call::Initialize => {
+                self.greeted = true;
+                if self.held { vec![] } else { vec![Action::Reply(self.open_session())] }
+            }
             Call::Session => {
                 if let Some(id) = r["sessionId"].as_str() {
                     self.acp_id = Some(id.into());
@@ -986,6 +1002,26 @@ mod tests {
         let out = actions(&mut a, &[json!({ "jsonrpc": "2.0", "id": prompt[0]["id"], "result": { "stopReason": "cancelled" } })]);
         assert!(out.iter().any(|x| matches!(x, Action::Upsert(Item { id, .. }) if id == "turn:0")));
         assert!(matches!(out.last(), Some(Action::TurnEnded { outcome: Outcome::Stopped })));
+    }
+
+    /// Started while you type, it shakes hands but opens no conversation until there's a message.
+    #[test]
+    fn held_opens_with_the_first_message() {
+        for typed_first in [true, false] {
+            let mut a = Adapter::new("s", None, r"C:\w", Mode::Auto, None, None, 0);
+            a.hold();
+            let init: Value = serde_json::from_str(&a.start()).unwrap();
+            let greeting = json!({ "jsonrpc": "2.0", "id": init["id"], "result": { "protocolVersion": 1 } });
+            if typed_first {
+                assert!(actions(&mut a, &[greeting]).is_empty());
+                let open: Value = serde_json::from_str(&a.turn("hello", &[])[0]).unwrap();
+                assert_eq!(open["method"], "session/new");
+            } else {
+                assert!(a.turn("hello", &[]).is_empty());
+                assert_eq!(replies(&actions(&mut a, &[greeting]))[0]["method"], "session/new");
+            }
+            assert_eq!(a.queued.len(), 1, "the message waits for the conversation");
+        }
     }
 
     /// Resuming: no replay, and turn ends carry on from the turns already had.

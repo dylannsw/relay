@@ -279,6 +279,8 @@ fn main() {
             agent::agent_remove_project,
             agent::agent_sessions,
             agent::agent_new_session,
+            agent::agent_warm,
+            agent::agent_warm_new,
             agent::agent_set_provider,
             agent::agent_claude_models,
             agent::agent_codex_models,

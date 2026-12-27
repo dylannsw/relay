@@ -23,13 +23,21 @@ export type ConversationContentProps = ComponentProps<
 
 export const ConversationContent = ({
   className,
+  scrollClassName,
   ...props
-}: ConversationContentProps) => (
-  <StickToBottom.Content
-    className={cn("flex flex-col gap-8 p-4", className)}
-    {...props}
-  />
-);
+}: ConversationContentProps) => {
+  // While it follows the end, the browser mustn't also hold your place (scroll anchoring) as messages
+  // coming into view are laid out: that reads as you scrolling up, and the following stops. Scrolled
+  // up to read, holding your place is what you want.
+  const { isAtBottom } = useStickToBottomContext();
+  return (
+    <StickToBottom.Content
+      className={cn("flex flex-col gap-8 p-4", className)}
+      scrollClassName={cn(scrollClassName, isAtBottom && "[overflow-anchor:none]")}
+      {...props}
+    />
+  );
+};
 
 export type ConversationEmptyStateProps = ComponentProps<"div"> & {
   title?: string;

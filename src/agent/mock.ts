@@ -567,6 +567,9 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       items[s.id] = [];
       return delay({ ...s }) as Promise<T>;
     }
+    case "agent_warm":
+    case "agent_warm_new":
+      return delay(undefined) as Promise<T>;
     case "agent_set_provider": {
       const s = sessions.find((x) => x.id === sid);
       if (!s) throw new Error("No such session.");

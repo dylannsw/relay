@@ -106,6 +106,11 @@ pub struct Agent {
     started_at: i64,
     db: Mutex<Connection>,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Held while a process starts, so typing and sending together can't start two for one session.
+    starting: Mutex<()>,
+    /// The session you're writing the first message of, its process started and nothing saved yet:
+    /// `agent_new_session` takes it over.
+    prepared: Mutex<Option<Session>>,
     generations: AtomicU64,
     /// Saved conversations already read, by file, with the modified time and size they had then.
     transcripts: FileCache<TranscriptInfo>,
@@ -246,6 +251,22 @@ struct Live {
     turn_start: Mutex<Option<tauri::async_runtime::JoinHandle<Option<Snapshot>>>>,
     /// A turn has ended and `record_changes` is still comparing the two.
     reading_changes: AtomicBool,
+    /// Set while it's only been started because you're typing (`warm`): nothing is sent yet, so the
+    /// session shows as if it weren't running. Your message takes it.
+    warm: Mutex<Option<Warm>>,
+}
+
+impl Live {
+    fn is_warm(&self) -> bool {
+        self.warm.lock().unwrap().is_some()
+    }
+}
+
+/// A process started ahead of your message.
+struct Warm {
+    /// The end of the saved conversation as it started (`Agent::mark`): if another app has added to it
+    /// since, this process doesn't know, and your message starts another.
+    mark: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -309,6 +330,8 @@ impl Agent {
             started_at: now_ms(),
             db: Mutex::new(store::open(&data_dir.join("agent.db"))?),
             live: Mutex::new(HashMap::new()),
+            starting: Mutex::new(()),
+            prepared: Mutex::new(None),
             generations: AtomicU64::new(0),
             transcripts: Mutex::new(HashMap::new()),
             extras: Mutex::new(HashMap::new()),
@@ -403,7 +426,13 @@ impl Agent {
         let stored = self.db(store::sessions).unwrap_or_default();
         let notify = |id: &str| {
             // Relay's own process writes it as it goes, and its live output is already shown.
-            if stored.iter().any(|s| s.id == id) && self.live_for(id).is_none() {
+            let Some(s) = stored.iter().find(|s| s.id == id) else { return };
+            let news = match self.live_for(id) {
+                None => true,
+                // One started while you type writes a line or two of its own, which isn't news.
+                Some(live) => live.warm.lock().unwrap().as_ref().is_some_and(|w| w.mark != self.mark(s)),
+            };
+            if news {
                 self.send_event(TRANSCRIPT_EVENT, &TranscriptEvent { session_id: id });
             }
         };
@@ -657,10 +686,31 @@ impl Agent {
         self.live.lock().unwrap().get(id).cloned()
     }
 
+    /// The session's process once it has a message of yours; one only started while you type doesn't
+    /// count, so the session shows as it did.
+    fn shown_live(&self, id: &str) -> Option<Arc<Live>> {
+        self.live_for(id).filter(|l| !l.is_warm())
+    }
+
+    /// Where a session's saved conversation ends, whichever app wrote it. None before its first message.
+    fn mark(&self, s: &Session) -> Option<String> {
+        let thread = || s.thread_id.clone().or_else(|| s.started.then(|| s.id.clone()));
+        let stamp = |path: &Path| std::fs::metadata(path).ok().map(|m| format!("{}:{:?}", m.len(), m.modified().ok()));
+        match s.provider {
+            Provider::Claude => self.find_transcript(&s.id).and_then(|(_, path)| self.transcript_info(&path)).and_then(|(info, _)| info.last),
+            Provider::Codex => codex::find_rollout(&thread()?).and_then(|p| stamp(&p)),
+            Provider::Gemini => {
+                let (dir, id) = (gemini::conversations_dir()?, thread()?);
+                // SQLite writes to the `-wal` file first.
+                Some(format!("{:?} {:?}", stamp(&dir.join(format!("{id}.db"))), stamp(&dir.join(format!("{id}.db-wal")))))
+            }
+        }
+    }
+
     /// A session with its live state filled in, and its title, last activity and origin from
     /// Claude Code's saved file. Never call it inside `db`: it reads the database itself.
     fn view(&self, mut s: Session) -> Session {
-        if let Some(live) = self.live_for(&s.id) {
+        if let Some(live) = self.shown_live(&s.id) {
             s.live = true;
             s.running = live.running.load(Ordering::SeqCst);
             s.reading_changes = live.reading_changes.load(Ordering::SeqCst);
@@ -683,7 +733,7 @@ impl Agent {
             if !s.renamed && !info.title.is_empty() && (info.named || s.title.is_empty()) {
                 s.title = info.title;
             }
-            s.updated_at = s.updated_at.max(updated);
+            s.updated_at = s.updated_at.max(info.last_at.unwrap_or(updated));
             // The file is what every app writes to, so its latest reply says what the conversation
             // is running on now, even if the last turn was in the Claude app or the CLI.
             if info.model.is_some() {
@@ -796,20 +846,27 @@ impl Agent {
     /// effort picked under the composer. An idle process started with others is replaced: Claude
     /// Code reads both only as it starts, and resuming picks the conversation up again.
     fn ensure_live(self: &Arc<Self>, id: &str, model: Option<String>, effort: Option<String>) -> Result<Arc<Live>> {
+        let session = self.db(|c| store::session(c, id))?;
+        self.ensure_live_for(session, model, effort, false)
+    }
+
+    /// As `ensure_live`, for a session that may not be saved yet. `warm`: only because you're typing.
+    fn ensure_live_for(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>, warm: bool) -> Result<Arc<Live>> {
+        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        let id = session.id.as_str();
         let (model, effort) = (model.filter(|m| !m.is_empty()), effort.filter(|e| !e.is_empty()));
         if let Some(live) = self.live_for(id) {
             let idle = !live.running.load(Ordering::SeqCst) && !live.adapter.lock().unwrap().has_pending();
-            let mode = self.db(|c| store::session(c, id)).map(|s| s.mode).unwrap_or(live.mode);
-            let same_mode = matches!(&*live.adapter.lock().unwrap(), Driver::Claude(_)) || live.mode == mode;
+            let same_mode = matches!(&*live.adapter.lock().unwrap(), Driver::Claude(_)) || live.mode == session.mode;
             if !idle || (live.model == model && live.effort == effort && same_mode) {
                 return Ok(live);
             }
             self.stop_session_process(id);
         }
-        let session = self.db(|c| store::session(c, id))?;
+        let warm = warm.then(|| Warm { mark: self.mark(&session) });
         match session.provider {
-            Provider::Codex => return self.start_codex(session, model, effort),
-            Provider::Gemini => return self.start_gemini(session, model, effort),
+            Provider::Codex => return self.start_codex(session, model, effort, warm),
+            Provider::Gemini => return self.start_gemini(session, model, effort, warm),
             Provider::Claude => {}
         }
         let project = self.db(|c| store::project(c, &session.project_id))?;
@@ -845,7 +902,7 @@ impl Agent {
         #[cfg(test)]
         cmd.args(["--model", "haiku"]);
         let first = claude::initialize(&new_id());
-        self.run_process(&session, cmd, Driver::Claude(Adapter::new(&session.id)), first, model, effort)
+        self.run_process(&session, cmd, Driver::Claude(Adapter::new(&session.id)), first, model, effort, warm)
     }
 
     /// Starts `cmd` (Claude Code or Codex's app-server) for `session`, with the adapter for its
@@ -858,6 +915,7 @@ impl Agent {
         first: String,
         model: Option<String>,
         effort: Option<String>,
+        warm: Option<Warm>,
     ) -> Result<Arc<Live>> {
         let items = self.saved_items(&session.id)?;
         let runtime = tauri::async_runtime::handle();
@@ -880,6 +938,7 @@ impl Agent {
             items: Mutex::new(items),
             turn_start: Mutex::new(None),
             reading_changes: AtomicBool::new(false),
+            warm: Mutex::new(warm),
         });
         self.live.lock().unwrap().insert(session.id.clone(), live.clone());
 
@@ -936,7 +995,7 @@ impl Agent {
 
     /// A Codex session's app-server, started in its project with the session's mode: a new thread,
     /// or the one it has.
-    fn start_codex(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>) -> Result<Arc<Live>> {
+    fn start_codex(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>, warm: Option<Warm>) -> Result<Arc<Live>> {
         let project = self.db(|c| store::project(c, &session.project_id))?;
         if !Path::new(&project.path).is_dir() {
             return Err(msg(format!("The project folder {} doesn't exist any more.", project.path)));
@@ -955,13 +1014,16 @@ impl Agent {
         cmd.creation_flags(CREATE_NO_WINDOW);
         let thread = session.thread_id.clone().or_else(|| session.started.then(|| session.id.clone()));
         let mut adapter = codex::Adapter::new(&session.id, thread, &project.path, session.mode, model.clone(), effort.clone());
+        if warm.is_some() {
+            adapter.hold();
+        }
         let first = adapter.start();
-        self.run_process(&session, cmd, Driver::Codex(adapter), first, model, effort)
+        self.run_process(&session, cmd, Driver::Codex(adapter), first, model, effort, warm)
     }
 
     /// A Gemini session's `agy acp`, started in its project: a new conversation, or the one it has,
     /// resumed. Full access is a flag it takes only as it starts, like Codex's mode.
-    fn start_gemini(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>) -> Result<Arc<Live>> {
+    fn start_gemini(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>, warm: Option<Warm>) -> Result<Arc<Live>> {
         let project = self.db(|c| store::project(c, &session.project_id))?;
         if !Path::new(&project.path).is_dir() {
             return Err(msg(format!("The project folder {} doesn't exist any more.", project.path)));
@@ -982,12 +1044,32 @@ impl Agent {
         cmd.creation_flags(CREATE_NO_WINDOW);
         let acp_id = session.thread_id.clone().or_else(|| session.started.then(|| session.id.clone()));
         let mut adapter = gemini::Adapter::new(&session.id, acp_id, &project.path, session.mode, model.clone(), effort.clone(), turns);
+        if warm.is_some() {
+            adapter.hold();
+        }
         let first = adapter.start();
-        self.run_process(&session, cmd, Driver::Gemini(adapter), first, model, effort)
+        self.run_process(&session, cmd, Driver::Gemini(adapter), first, model, effort, warm)
     }
 
     fn on_line(self: &Arc<Self>, id: &str, live: &Arc<Live>, v: &Value) {
+        // Held until the line is dealt with, so your message can't arrive halfway through one.
+        let warm = live.warm.lock().unwrap();
         let actions = live.adapter.lock().unwrap().handle(v);
+        if warm.is_some() {
+            // Nothing of yours is in it yet, so there's nothing to show. One that can't start goes
+            // quietly: your message starts another, and says what's wrong if that fails too.
+            for action in actions {
+                match action {
+                    Action::Reply(line) => {
+                        let _ = self.write(live, line);
+                    }
+                    Action::TurnEnded { .. } => self.drop_process(id, live),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        drop(warm);
         for action in actions {
             match action {
                 Action::Upsert(item) => self.save_item(&item),
@@ -1052,6 +1134,10 @@ impl Agent {
                 map.remove(id);
             }
         }
+        // It never showed as running, so nothing changes.
+        if live.is_warm() {
+            return;
+        }
         let cancelled = live.adapter.lock().unwrap().cancel_pending();
         for item in &cancelled {
             self.remember(item);
@@ -1090,9 +1176,57 @@ impl Agent {
                 && !live.adapter.lock().unwrap().has_pending()
                 && live.idle_since.lock().unwrap().elapsed() >= IDLE;
             if still_current && idle {
-                close(&live).await;
+                // With nothing said there's nothing to finish, and Claude Code would write to the
+                // conversation's file as it closed.
+                if live.is_warm() {
+                    agent.drop_process(&id, &live);
+                } else {
+                    close(&live).await;
+                }
             }
         });
+    }
+
+    /// Starts a session's process ahead of your message, because you're typing one, so sending
+    /// doesn't wait for it: all three agents take a moment to start. It closes again if you don't
+    /// send. Not while the conversation is in use in another app.
+    pub fn warm(self: &Arc<Self>, session: Session, model: Option<String>, effort: Option<String>) -> Result<()> {
+        let session = self.view(session);
+        if session.running || session.waiting > 0 || session.busy_elsewhere {
+            return Ok(());
+        }
+        let id = session.id.clone();
+        let live = self.ensure_live_for(session, model, effort, true)?;
+        *live.idle_since.lock().unwrap() = Instant::now();
+        self.schedule_idle(&id, &live);
+        Ok(())
+    }
+
+    /// As `warm`, for a session you haven't sent the first message of, so it isn't saved yet.
+    pub fn warm_new(self: &Arc<Self>, new: Session, model: Option<String>, effort: Option<String>) -> Result<()> {
+        let (session, left) = {
+            let mut prepared = self.prepared.lock().unwrap();
+            match prepared.take() {
+                Some(s) if same_start(&s, &new) => (prepared.insert(s).clone(), None),
+                other => (prepared.insert(new).clone(), other),
+            }
+        };
+        if let Some(left) = left {
+            self.stop_session_process(&left.id);
+        }
+        self.warm(session, model, effort)
+    }
+
+    /// A new session, saved: the one its process was started for while you typed, if it's the same.
+    pub fn new_session(&self, mut new: Session) -> Result<Session> {
+        let prepared = self.prepared.lock().unwrap().take();
+        match prepared {
+            Some(s) if same_start(&s, &new) => new.id = s.id,
+            Some(s) => self.stop_session_process(&s.id),
+            None => {}
+        }
+        self.db(|c| store::save_session(c, &new))?;
+        Ok(new)
     }
 
     fn touch(&self, id: &str) {
@@ -1404,7 +1538,7 @@ impl Agent {
     /// (nothing said in it yet, or the CLI missing). `force` reads it again even if it's known.
     pub async fn read_context(self: &Arc<Self>, session_id: &str, force: bool) -> Result<Option<ContextUsage>> {
         let s = self.view(self.db(|c| store::session(c, session_id))?);
-        let live = self.live_for(session_id);
+        let live = self.shown_live(session_id);
         if let Some(known) = s.context.as_ref().filter(|c| !force && (live.is_some() || c.at >= s.updated_at)) {
             return Ok(Some(known.clone()));
         }
@@ -1450,7 +1584,7 @@ impl Agent {
     /// A conversation's items: the live output while Claude runs here, otherwise Claude Code's
     /// saved file, which has anything said in it in the Claude app or the CLI too.
     pub fn items(&self, session_id: &str) -> Result<Vec<Item>> {
-        if let Some(live) = self.live_for(session_id) {
+        if let Some(live) = self.shown_live(session_id) {
             return Ok(live.items.lock().unwrap().clone());
         }
         self.saved_items(session_id)
@@ -1467,7 +1601,7 @@ impl Agent {
 
     /// Whether this is an imported chat its own app has deleted.
     fn deleted_elsewhere(&self, session_id: &str) -> bool {
-        self.live_for(session_id).is_none()
+        self.shown_live(session_id).is_none()
             && self.db(|c| store::session(c, session_id)).is_ok_and(|s| s.is_imported() && !self.still_saved(&s))
     }
 
@@ -1718,7 +1852,16 @@ impl Agent {
 
     /// Sends `text` to Claude, showing `shown` in the conversation.
     fn send_as(self: &Arc<Self>, session_id: &str, text: &str, images: &[String], shown: ItemBody, model: Option<String>, effort: Option<String>) -> Result<()> {
-        let live = self.ensure_live(session_id, model, effort)?;
+        let mut live = self.ensure_live(session_id, model.clone(), effort.clone())?;
+        let warm = live.warm.lock().unwrap().take();
+        if let Some(warm) = warm {
+            // Started as you typed: used if it's still up and has the whole conversation.
+            let session = self.db(|c| store::session(c, session_id))?;
+            if live.exited.load(Ordering::SeqCst) || self.live_for(session_id).is_none_or(|l| l.generation != live.generation) || warm.mark != self.mark(&session) {
+                self.drop_process(session_id, &live);
+                live = self.ensure_live(session_id, model, effort)?;
+            }
+        }
         if live.running.load(Ordering::SeqCst) {
             return Err(msg("Claude is still working. Stop it first, or wait for it to finish."));
         }
@@ -1905,6 +2048,13 @@ impl Agent {
         for live in all {
             live.tx.lock().unwrap().take();
             kill_tree(live.pid);
+        }
+    }
+
+    /// As `stop_session_process`, unless the session has another process by now.
+    fn drop_process(&self, id: &str, live: &Arc<Live>) {
+        if self.live_for(id).is_some_and(|l| l.generation == live.generation) {
+            self.stop_session_process(id);
         }
     }
 
@@ -2204,11 +2354,10 @@ pub async fn agent_sessions(agent: Ag<'_>) -> Result<Vec<Session>> {
         .map_err(|e| msg(e.to_string()))?
 }
 
-#[tauri::command(async)]
-pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bool, provider: Option<Provider>) -> Result<Session> {
-    agent.db(|c| store::project(c, &project_id))?;
+/// A session as it is before its first message.
+fn blank_session(project_id: String, mode: Mode, plan: bool, provider: Provider) -> Session {
     let now = claude::now();
-    let s = Session {
+    Session {
         id: new_id(),
         project_id,
         title: String::new(),
@@ -2225,13 +2374,34 @@ pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bo
         from_claude: false,
         renamed: false,
         hidden: false,
-       
         origin: None,
-        provider: provider.unwrap_or_default(),
+        provider,
         thread_id: None,
-    };
-    agent.db(|c| store::save_session(c, &s))?;
-    Ok(s)
+    }
+}
+
+/// Whether an agent started for one of these new sessions can serve the other.
+fn same_start(a: &Session, b: &Session) -> bool {
+    a.project_id == b.project_id && a.mode == b.mode && a.plan == b.plan && a.provider == b.provider
+}
+
+#[tauri::command(async)]
+pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bool, provider: Option<Provider>) -> Result<Session> {
+    agent.db(|c| store::project(c, &project_id))?;
+    agent.new_session(blank_session(project_id, mode, plan, provider.unwrap_or_default()))
+}
+
+/// You're typing in a session: its agent starts now, so your message doesn't wait for it.
+#[tauri::command(async)]
+pub fn agent_warm(agent: Ag<'_>, session_id: String, model: Option<String>, effort: Option<String>) -> Result<()> {
+    let s = agent.db(|c| store::session(c, &session_id))?;
+    agent.warm(s, model, effort)
+}
+
+/// As `agent_warm`, on the New session page.
+#[tauri::command(async)]
+pub fn agent_warm_new(agent: Ag<'_>, project_id: String, mode: Mode, plan: bool, provider: Provider, model: Option<String>, effort: Option<String>) -> Result<()> {
+    agent.warm_new(blank_session(project_id, mode, plan, provider), model, effort)
 }
 
 /// Picks the agent for a session that hasn't started: after that it keeps the one it has.
@@ -2944,6 +3114,90 @@ mod tests {
         let listed = agent.all_sessions().unwrap();
         assert!(listed.iter().any(|x| x.id == s.id && x.provider == Provider::Gemini), "{listed:?}");
         assert!(!agent.importable().unwrap().iter().any(|x| x.id == thread), "Relay's own conversation isn't offered for import");
+    }
+
+    /// Starting ahead of your message, with all three real CLIs and nothing sent: it shows nowhere, the
+    /// new session takes it over, and it closes by itself. Then with Claude (Haiku), a message goes to
+    /// the process already up, and to a fresh one if another app has added to the conversation.
+    /// `cargo test agent::tests::live_warm -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_warm() {
+        let _turn = super::CLAUDE_DIR.lock().unwrap_or_else(|e| e.into_inner());
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let events = Arc::new(Mutex::new(0));
+        let count = events.clone();
+        let mut agent = Agent::new(Box::new(move |_, _| *count.lock().unwrap() += 1), data.path()).unwrap();
+        agent.desktop_dirs = vec![];
+        let agent = Arc::new(agent);
+        let project = Project { id: new_id(), name: "work".into(), path: work.path().display().to_string(), created_at: 0 };
+        agent.db(|c| store::insert_project(c, &project)).unwrap();
+        let blank = |p| blank_session(project.id.clone(), Mode::Supervised, false, p);
+
+        for provider in [Provider::Claude, Provider::Codex, Provider::Gemini] {
+            agent.warm_new(blank(provider), None, None).unwrap();
+            let id = agent.prepared.lock().unwrap().as_ref().unwrap().id.clone();
+            let first = agent.live_for(&id).unwrap();
+            // Typing on keeps the same one.
+            agent.warm_new(blank(provider), None, None).unwrap();
+            assert_eq!(agent.live_for(&id).unwrap().generation, first.generation);
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(!first.exited.load(Ordering::SeqCst), "{provider:?} stays up");
+            assert_eq!(*events.lock().unwrap(), 0, "{provider:?} shows nothing");
+            assert!(agent.db(store::sessions).unwrap().iter().all(|s| s.id != id), "nor is it saved");
+            let s = agent.new_session(blank(provider)).unwrap();
+            assert_eq!(s.id, id, "the new session takes it over");
+            let shown = agent.view(s);
+            assert!(!shown.live && !shown.started && shown.thread_id.is_none(), "{shown:?}");
+            let start = Instant::now();
+            while agent.live_for(&id).is_some() {
+                assert!(start.elapsed() < Duration::from_secs(10), "{provider:?} closes by itself");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(*events.lock().unwrap(), 0, "{provider:?} goes quietly");
+        }
+
+        // Another folder, mode or agent isn't the same session.
+        agent.warm_new(blank(Provider::Codex), None, None).unwrap();
+        let left = agent.prepared.lock().unwrap().as_ref().unwrap().id.clone();
+        let s = agent.new_session(blank(Provider::Claude)).unwrap();
+        assert!(s.id != left && agent.live_for(&left).is_none());
+
+        agent.warm(s.clone(), None, None).unwrap();
+        let first = agent.live_for(&s.id).unwrap().generation;
+        agent.send(&s.id, "Reply with just the word: pineapple", None, None).unwrap();
+        assert_eq!(agent.live_for(&s.id).unwrap().generation, first, "sent to the one already up");
+        wait_until(&agent, &s.id, "first reply", |x| !x.running);
+        assert!(texts(&agent, &s.id).to_lowercase().contains("pineapple"));
+        let before = wait_until(&agent, &s.id, "idle shutdown", |x| !x.live);
+        let (_, path) = agent.find_transcript(&s.id).unwrap();
+        wait_until(&agent, &s.id, "the file to settle", |_| std::fs::metadata(&path).unwrap().modified().unwrap().elapsed().is_ok_and(|t| t.as_millis() > 500));
+
+        // Resumed while you type: Claude Code writes to the file, but the session stays put in the list.
+        let len = std::fs::metadata(&path).unwrap().len();
+        let row = || agent.db(|c| store::session(c, &s.id)).unwrap();
+        agent.warm(row(), None, None).unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        println!("the file grew by {} bytes", std::fs::metadata(&path).unwrap().len() - len);
+        let after = agent.view(row());
+        assert!(!after.live && after.updated_at == before.updated_at, "{before:?} {after:?}");
+        // Another app adds a message: the one that's up doesn't have it.
+        let old = agent.live_for(&s.id).unwrap().generation;
+        // Replies to whatever the conversation ends with, which may be an attachment of Claude Code's.
+        let last = std::fs::read_to_string(&path).unwrap().lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["uuid"].as_str().map(String::from)).unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let line = serde_json::json!({ "parentUuid": last, "isSidechain": false, "userType": "external", "cwd": project.path, "sessionId": s.id, "version": "2.1.0", "type": "user",
+            "message": { "role": "user", "content": "The other word is mango." }, "uuid": new_id(), "timestamp": chrono::Utc::now().to_rfc3339() });
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+        agent.send(&s.id, "Reply with just the other word.", None, None).unwrap();
+        assert!(agent.live_for(&s.id).unwrap().generation != old, "a fresh one, with all of it");
+        wait_until(&agent, &s.id, "second reply", |x| !x.running);
+        assert!(texts(&agent, &s.id).to_lowercase().contains("mango"), "{}", texts(&agent, &s.id));
+        agent.shutdown();
+        std::thread::sleep(Duration::from_millis(500));
+        agent.delete(&s.id, true).unwrap();
+        let _ = std::fs::remove_dir(path.parent().unwrap()); // only if empty
     }
 
     /// The session manager against the real `claude` CLI (Haiku): a reply is stored, the session

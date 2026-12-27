@@ -2322,18 +2322,19 @@ html.menu-layer #root {
   animation: trace-close 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-/* While a side panel slides beside a Code conversation, messages out of view skip layout, so the
-   conversation's width changing each frame only wraps what you can see. Off again once it stops:
-   the rest then wraps once to the new width. Each skipped message holds the height it last had,
-   which the browser records only while `contain-intrinsic-size: auto` is set, hence always on
-   (it does nothing else): set with the skipping, nothing was recorded yet, every message out of
-   view took the 120px fallback and the conversation jumped. The switch sits on the list itself, so
-   turning it on and off restyles the messages and not the panel beside them. */
+/* In a Code conversation, messages out of view skip layout and painting: a long one then costs little
+   more than what you can see as a reply comes in, or as a side panel or the window changes its width.
+   Each only once it has been laid out (data-laid, skip-offscreen.ts): a skipped message holds the
+   height it last had, which the browser records only while `contain-intrinsic-size: auto` is set,
+   hence always on (it does nothing else). Skipped from the start, nothing was recorded yet, every
+   message out of view took the 120px fallback and the conversation jumped. Skipping also clips each message to its box, so
+   the margin leaves room for a focus ring. */
 .chat-items > * {
   contain-intrinsic-size: auto 120px;
 }
-.chat-items[data-sliding] > * {
+.chat-items > [data-laid] {
   content-visibility: auto;
+  overflow-clip-margin: 8px;
 }
 /* The Code composer's window-wide zone for dragged files: the same frosted pane and dashed line, but
    the line and label stay in the accent colour, and the pane fills the page it covers. */

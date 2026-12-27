@@ -427,6 +427,11 @@ pub struct Adapter {
     calls: HashMap<String, Call>,
     /// The thread is started or resumed, so turns can go.
     ready: bool,
+    /// Started while you type: the thread opens with your first message, so typing and then not
+    /// sending leaves nothing behind.
+    held: bool,
+    /// The handshake is answered.
+    greeted: bool,
     /// Turns sent before the thread was ready.
     queued: Vec<String>,
     turn_id: Option<String>,
@@ -447,6 +452,8 @@ impl Adapter {
             next: 0,
             calls: HashMap::new(),
             ready: false,
+            held: false,
+            greeted: false,
             queued: vec![],
             turn_id: None,
             tools: HashMap::new(),
@@ -460,6 +467,11 @@ impl Adapter {
         let id = format!("relay-{}", self.next);
         self.calls.insert(id.clone(), call);
         json!({ "id": id, "method": method, "params": params }).to_string() + "\n"
+    }
+
+    /// Leaves the conversation unopened until the first turn (see `held`).
+    pub fn hold(&mut self) {
+        self.held = true;
     }
 
     /// The first line to send: the handshake. The thread starts once Codex answers it.
@@ -499,7 +511,8 @@ impl Adapter {
         }
         if !self.ready {
             self.queued.push(params.to_string());
-            return vec![];
+            let open = std::mem::take(&mut self.held) && self.greeted;
+            return if open { vec![self.open_thread()] } else { vec![] };
         }
         params["threadId"] = json!(self.thread_id.clone().unwrap_or_default());
         vec![self.request(Call::Turn, "turn/start", params)]
@@ -629,7 +642,10 @@ impl Adapter {
         match call {
             Call::Initialize => {
                 let mut out = vec![Action::Reply(json!({ "method": "initialized" }).to_string() + "\n")];
-                out.push(Action::Reply(self.open_thread()));
+                self.greeted = true;
+                if !self.held {
+                    out.push(Action::Reply(self.open_thread()));
+                }
                 out
             }
             Call::Thread => {
@@ -1124,6 +1140,30 @@ mod tests {
         assert_eq!(turn["params"]["input"][0]["text"], "hello");
         // Later turns go at once.
         assert_eq!(a.turn("again", &["data:image/png;base64,AA".into()]).len(), 1);
+    }
+
+    /// Started while you type, it shakes hands but opens no thread until there's a message, whichever
+    /// of the two comes first.
+    #[test]
+    fn held_opens_with_the_first_message() {
+        let replies = |out: &[Action]| -> Vec<String> {
+            out.iter().filter_map(|x| match x { Action::Reply(l) => serde_json::from_str::<Value>(l).ok()?["method"].as_str().map(String::from), _ => None }).collect()
+        };
+        for typed_first in [true, false] {
+            let mut a = Adapter::new("s", Some("th1".into()), r"C:\w", Mode::Auto, None, None);
+            a.hold();
+            let init: Value = serde_json::from_str(&a.start()).unwrap();
+            let greeting = json!({ "id": init["id"], "result": {} });
+            if typed_first {
+                assert_eq!(replies(&actions(&mut a, &[greeting])), ["initialized"]);
+                let open: Value = serde_json::from_str(&a.turn("hello", &[])[0]).unwrap();
+                assert_eq!((open["method"].as_str(), open["params"]["threadId"].as_str()), (Some("thread/resume"), Some("th1")));
+            } else {
+                assert!(a.turn("hello", &[]).is_empty());
+                assert_eq!(replies(&actions(&mut a, &[greeting])), ["initialized", "thread/resume"]);
+            }
+            assert_eq!(a.queued.len(), 1, "the message waits for the thread");
+        }
     }
 
     /// A reply streams, a command asks first and is answered, and the turn ends.

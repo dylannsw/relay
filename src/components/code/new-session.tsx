@@ -21,6 +21,7 @@ import {
 import type { AgentProject } from "@/agent/types";
 import { addProject, newSession, useAgent } from "@/agent/store";
 import { lastProvider, pickFor, rememberProvider, usePickVersion } from "@/agent/model-pick";
+import { useWarmAgent } from "@/agent/warm";
 import type { AgentMode, AgentProvider, AgentSession } from "@/agent/types";
 import { ModeMenu, ModelMenu } from "./conversation";
 import { cn } from "@/lib/utils";
@@ -117,6 +118,11 @@ export function NewSessionPage({ onOpenSettings }: { onOpenSettings: () => void 
   const draft = standIn(projectId ?? "", mode, plan && provider === "claude", provider);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => box.current?.focus(), []);
+
+  const { model, effort } = pickFor(draft);
+  useWarmAgent(text, project && !sending ? [project.id, mode, draft.plan, provider, model, effort].join() : null, () =>
+    api.agent.warmNew(draft.projectId, mode, draft.plan, provider, model, effort),
+  );
 
   const addFolder = async () => {
     try {

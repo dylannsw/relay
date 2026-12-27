@@ -533,6 +533,11 @@ export const api = {
     items: (sessionId: string) => call<AgentConversation>("agent_items", { sessionId }),
     /** Which of these are imported chats their own app has deleted. */
     deletedElsewhere: (sessionIds: string[]) => call<string[]>("agent_deleted_elsewhere", { sessionIds }),
+    /** You're typing in this session: starts its agent now, so sending doesn't wait for it. */
+    warm: (sessionId: string, model: string | null, effort: string | null) => call<void>("agent_warm", { sessionId, model: model || null, effort }),
+    /** As `warm`, for a session `newSession` hasn't made yet; it takes over what this started. */
+    warmNew: (projectId: string, mode: AgentMode, plan: boolean, provider: AgentProvider, model: string | null, effort: string | null) =>
+      call<void>("agent_warm_new", { projectId, mode, plan, provider, model: model || null, effort }),
     /** `model` and `effort` are the composer's picks; null leaves them to Claude Code's defaults. */
     /** `images`: pictures attached to the message, as data URLs. */
     send: (sessionId: string, text: string, model: string | null = null, effort: string | null = null, images: string[] = []) =>

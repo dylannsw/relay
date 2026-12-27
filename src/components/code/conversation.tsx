@@ -37,6 +37,7 @@ import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { clearSuggestion, deleteSession, isImported, justStepped, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
 import { EFFORTS, effortsFor, AGENTS, AGENT_ORDER, loadModels, modelFor, pickFor, setSessionPick, shownModels, usePickVersion, type Effort } from "@/agent/model-pick";
+import { useWarmAgent } from "@/agent/warm";
 import type { AgentMode, AgentProject, AgentSession, AgentToolItem, TurnSnapshots } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
@@ -44,6 +45,7 @@ import { ItemList, OpenChange, PendingDock, UserMessageActions, pendingOf, planT
 import { Markdown, OpenFileLink } from "./markdown";
 import { GitDiffPanel, lastTurnOf, useGitDiff, type DiffScope } from "./diff-panel";
 import { RAIL_W, SessionRail } from "./session-rail";
+import { skipOffscreen } from "./skip-offscreen";
 import { SlideAside, openWidth, type PanelSize } from "./slide-aside";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -449,6 +451,11 @@ function Composer({
   const guess = useAgent((s) => s.suggestions[session.id]);
   const suggestion = !pending && !session.running && !text && !pics.length && !files.length ? guess : undefined;
 
+  usePickVersion();
+  const { model, effort } = pickFor(session);
+  const free = !session.running && !session.busyElsewhere && !session.waiting && !sending;
+  useWarmAgent(text, free ? [session.provider, session.mode, model, effort].join() : null, () => api.agent.warm(session.id, model, effort));
+
 
   // Behind the tray's lower half the page shows, so nothing peeks out below it; with a request
   // docked above, from the dock's middle down, so nothing peeks through the gap between them.
@@ -760,7 +767,7 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
           {/* One rhythm: 12px between entries, 8px between lines in a row (tool calls,
               thinking, notices), so a run of them reads as one block. A line with pictures keeps
               the 12px. */}
-          <div className="chat-items flex flex-col gap-3 [&>[data-line='']+[data-line='']]:-mt-1" style={zoom === 1 ? undefined : { zoom }}>
+          <div ref={skipOffscreen} className="chat-items flex flex-col gap-3 [&>[data-line='']+[data-line='']]:-mt-1" style={zoom === 1 ? undefined : { zoom }}>
           {!items ? (
             <div className="flex justify-center py-10">
               <Spinner className="text-muted-foreground" />

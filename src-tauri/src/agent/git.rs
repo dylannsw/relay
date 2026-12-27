@@ -160,18 +160,22 @@ pub async fn agent_git_diff(cwd: String, turn: Option<Snapshots>) -> Result<GitD
     if let Some(turn) = turn {
         return turn_diff(&root, &turn).await;
     }
-    git(&root, &["rev-parse", "--is-inside-work-tree"]).await.map_err(|_| msg("This folder isn't a git repository."))?;
-    let branch = git(&root, &["branch", "--show-current"]).await.ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+    // None of these needs another's answer, so they're all asked at once: starting git is most of the wait.
+    let (inside, branch, head, diff, top, untracked) = tokio::join!(
+        git(&root, &["rev-parse", "--is-inside-work-tree"]),
+        git(&root, &["branch", "--show-current"]),
+        git(&root, &["rev-parse", "--verify", "-q", "HEAD"]),
+        git(&root, &["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-renames", "-U3"]),
+        git(&root, &["rev-parse", "--show-toplevel"]),
+        git(&root, &["ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/"]),
+    );
+    inside.map_err(|_| msg("This folder isn't a git repository."))?;
+    let branch = branch.ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
     // A repository with no commit yet has nothing to compare against: everything is new.
-    let has_head = git(&root, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_ok();
-    let mut diff = if has_head {
-        git(&root, &["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-renames", "-U3"]).await?
-    } else {
-        String::new()
-    };
+    let mut diff = if head.is_ok() { diff? } else { String::new() };
     // Paths from git are relative to the repository's top, which may sit above the project folder.
-    let top = git(&root, &["rev-parse", "--show-toplevel"]).await.map(|t| PathBuf::from(t.trim())).unwrap_or(root.clone());
-    let untracked = git(&root, &["ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/"]).await.unwrap_or_default();
+    let top = top.map(|t| PathBuf::from(t.trim())).unwrap_or(root.clone());
+    let untracked = untracked.unwrap_or_default();
     // Asked for only when there are enough new files for a folder to be too big.
     let collapsed = if untracked.matches('\0').count() > MAX_FOLDER_FILES {
         git(&root, &["ls-files", "--others", "--exclude-standard", "--directory", "--full-name", "-z", ":/"]).await.unwrap_or_default()

@@ -919,6 +919,10 @@ pub struct TranscriptInfo {
     pub effort: Option<String>,
     /// Its last message isn't a finished reply: a turn is still going (or was cut off).
     pub mid_turn: bool,
+    /// That message's id, and when it was sent (ms). Claude Code also writes to the file as it only
+    /// resumes a conversation, so the file's own time isn't when something was last said.
+    pub last: Option<String>,
+    pub last_at: Option<i64>,
 }
 
 /// How the Claude app names a session: a short title for what your first message asks, written
@@ -1083,8 +1087,17 @@ pub fn scan_transcript(path: &Path) -> Option<TranscriptInfo> {
         Some(e) if e.contains("desktop") => "Claude app",
         _ => "Claude Code",
     };
-    let mid_turn = last_msg.and_then(|l| serde_json::from_str::<Value>(&l).ok()).is_some_and(|m| mid_turn(&m));
-    Some(TranscriptInfo { title, named, origin: origin.into(), model, effort, mid_turn })
+    let last_msg = last_msg.and_then(|l| serde_json::from_str::<Value>(&l).ok());
+    Some(TranscriptInfo {
+        title,
+        named,
+        origin: origin.into(),
+        model,
+        effort,
+        mid_turn: last_msg.as_ref().is_some_and(mid_turn),
+        last: last_msg.as_ref().and_then(|m| m["uuid"].as_str()).map(String::from),
+        last_at: last_msg.as_ref().filter(|m| m["timestamp"].is_string()).map(timestamp),
+    })
 }
 
 /// Whether a conversation whose last message is `m` is mid-turn. A turn ends with Claude's reply

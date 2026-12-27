@@ -25,8 +25,8 @@ const STEP = 24;
 
 /**
  * A side panel that widens in beside the conversation and narrows away again, the conversation's
- * edge moving with it. While it moves, messages out of view skip being laid out (`data-sliding`,
- * styles.css): a long conversation wrapping all its text again on every frame couldn't keep up.
+ * edge moving with it. Messages out of view aren't laid out again as it does (`.chat-items`,
+ * styles.css): a long conversation wrapping all its text on every frame couldn't keep up.
  * The panel's own content keeps its width, so it isn't laid out again either.
  *
  * With a `size`, its edge drags: the panel and the conversation both follow the pointer. The width
@@ -58,7 +58,6 @@ export function SlideAside({
   /** The width you picked, which a narrow window can keep it from having. */
   const wanted = useRef(size ? Number(localStorage.getItem(size.key)) || null : null);
   const drag = useRef<{ x: number; width: number } | null>(null);
-  const sliding = (on: boolean) => void document.querySelector(".chat-items")?.toggleAttribute("data-sliding", on);
 
   const room = () => (aside.current?.parentElement?.clientWidth ?? 0) - taken;
   const place = (to: number, slide = false) => {
@@ -66,9 +65,8 @@ export function SlideAside({
     const next = fit(size, to, room());
     edge.current?.setAttribute("aria-valuenow", String(next));
     if (slide && !still) {
-      sliding(true);
       animate(inner, next, smooth);
-      animate(outer, next, { ...smooth, onComplete: () => sliding(false) });
+      animate(outer, next, smooth);
     } else {
       outer.jump(next);
       inner.jump(next);
@@ -112,7 +110,6 @@ export function SlideAside({
     e.preventDefault(); // no text selection
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { x: e.clientX, width: inner.get() };
-    sliding(true);
   };
   const onMove = (e: PointerEvent) => {
     if (drag.current) place(drag.current.width + drag.current.x - e.clientX);
@@ -122,7 +119,6 @@ export function SlideAside({
     const from = drag.current;
     if (!from) return;
     drag.current = null;
-    sliding(false);
     if (inner.get() !== from.width) pick(inner.get());
   };
   const onKey = (e: KeyboardEvent) => {
@@ -142,8 +138,6 @@ export function SlideAside({
       animate={{ width }}
       exit={{ width: 0 }}
       transition={smooth}
-      onAnimationStart={() => sliding(true)}
-      onAnimationComplete={() => sliding(false)}
     >
       <div className="h-full overflow-hidden">
         <motion.div className="h-full" style={{ width: size ? inner : width, contain: "strict" }}>
