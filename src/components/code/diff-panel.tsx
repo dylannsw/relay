@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { IconArrowRight, IconChevronDown, IconChevronRight, IconArrowAutofitHeight, IconFolder, IconListDetails, IconRefresh, IconX } from "@tabler/icons-react";
+import { IconChevronDown, IconChevronRight, IconArrowAutofitHeight, IconFolder, IconListDetails, IconRefresh, IconX } from "@tabler/icons-react";
 import { toast } from "sonner";
 import { api, errorText } from "@/api";
-import type { AgentHunk } from "@/agent/types";
+import type { AgentHunk, AgentItem, AgentSession, TurnSnapshots } from "@/agent/types";
 import { IconSwap } from "@/components/icon-swap";
 import { Button } from "@/components/ui/button";
+import { PillTabs } from "@/components/mail-list";
 import { PageHeader } from "@/components/page-header";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -174,6 +175,7 @@ const ROW_H = 14 * 1.7;
  */
 const GitFileSection = memo(function GitFileSection({
   cwd,
+  tree,
   file,
   open,
   onToggle,
@@ -183,6 +185,8 @@ const GitFileSection = memo(function GitFileSection({
   fresh,
 }: {
   cwd: string;
+  /** The snapshot its unchanged lines are read from; without one, the file on disk. */
+  tree?: string;
   file: GitFile;
   open: boolean;
   onToggle: (path: string) => void;
@@ -222,8 +226,8 @@ const GitFileSection = memo(function GitFileSection({
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     if (!file.viewed || !open || text) return;
-    api.agent.readFile(cwd, file.path).then((t) => setText(linesOf(t)), (e) => setFailed(errorText(e)));
-  }, [file.viewed, file.path, open, text, cwd]);
+    api.agent.readFile(cwd, file.path, tree).then((t) => setText(linesOf(t)), (e) => setFailed(errorText(e)));
+  }, [file.viewed, file.path, open, text, cwd, tree]);
   const rows = useMemo(
     () =>
       !open ? [] : file.viewed ? (text ?? []).map((t, i): DiffRow => ({ type: "ctx", old: i + 1, cur: i + 1, text: t })) : gitRows(file, text, opened),
@@ -238,7 +242,7 @@ const GitFileSection = memo(function GitFileSection({
     let lines = text;
     if (!lines) {
       try {
-        lines = linesOf(await api.agent.readFile(cwd, file.path));
+        lines = linesOf(await api.agent.readFile(cwd, file.path, tree));
         setText(lines);
       } catch (e) {
         toast.error(errorText(e));
@@ -268,6 +272,13 @@ const GitFileSection = memo(function GitFileSection({
   );
 });
 
+type GitDiff = Awaited<ReturnType<typeof api.agent.gitDiff>>;
+
+const filesOfDiff = (d: GitDiff): GitFile[] => [
+  ...parseGitDiff(d.diff),
+  ...d.folders.map((f): GitFile => ({ path: f.path, status: "added", binary: false, hunks: [], added: 0, removed: 0, folder: f.files })),
+];
+
 /** The project's git changes, loaded and kept fresh: again whenever `refreshKey` changes. */
 export function useGitDiff(cwd: string | undefined, refreshKey: unknown) {
   const [state, setState] = useState<{ branch: string | null; files: GitFile[]; error: string | null; raw: string } | null>(null);
@@ -278,13 +289,62 @@ export function useGitDiff(cwd: string | undefined, refreshKey: unknown) {
       // Unchanged, it keeps the files it has, so nothing already drawn is drawn again.
       .then((d) => {
         const raw = JSON.stringify(d.folders) + d.diff;
-        const folders = () => d.folders.map((f): GitFile => ({ path: f.path, status: "added", binary: false, hunks: [], added: 0, removed: 0, folder: f.files }));
-        setState((s) => (s && !s.error && s.raw === raw && s.branch === d.branch ? s : { branch: d.branch, files: [...parseGitDiff(d.diff), ...folders()], error: null, raw }));
+        setState((s) => (s && !s.error && s.raw === raw && s.branch === d.branch ? s : { branch: d.branch, files: filesOfDiff(d), error: null, raw }));
       })
       .catch((e) => setState({ branch: null, files: [], error: errorText(e), raw: "" }));
   }, [cwd]);
   useEffect(load, [load, refreshKey]);
   return { ...state, reload: load };
+}
+
+/** What the panel compares: the last turn, everything since the last commit, or an earlier turn. */
+export type DiffScope = "last" | "uncommitted" | TurnSnapshots;
+
+/** The last turn's snapshots, or why there are none: it's still going, git is reading it, or Relay didn't record it (null). */
+export type LastTurn = TurnSnapshots | "running" | "reading" | null;
+
+export function lastTurnOf(session: AgentSession, items: AgentItem[] | undefined): LastTurn {
+  if (session.running || session.busyElsewhere) return "running";
+  for (let i = (items?.length ?? 0) - 1; i >= 0; i--) {
+    const it = items![i];
+    if (it.kind === "changes") return it.snapshots ?? null;
+    if (it.kind === "user") break;
+  }
+  return session.readingChanges ? "reading" : null;
+}
+
+const turnKey = (cwd: string, t: TurnSnapshots) => `${cwd}|${t.from}..${t.to}`;
+
+/** The last few turns read, by `turnKey`: two snapshots always compare the same. */
+const TURNS = new Map<string, Promise<GitFile[]>>();
+const TURNS_KEPT = 4;
+
+function readTurn(cwd: string, turn: TurnSnapshots): Promise<GitFile[]> {
+  const key = turnKey(cwd, turn);
+  const known = TURNS.get(key);
+  if (known) return known;
+  const read = api.agent.gitDiff(cwd, turn).then(filesOfDiff);
+  TURNS.set(key, read);
+  read.catch(() => TURNS.delete(key));
+  if (TURNS.size > TURNS_KEPT) TURNS.delete(TURNS.keys().next().value!);
+  return read;
+}
+
+/** What one turn changed; null while it's read, or without a turn. */
+function useTurnDiff(cwd: string, turn: TurnSnapshots | null) {
+  const key = turn && turnKey(cwd, turn);
+  const [read, setRead] = useState<{ key: string; files: GitFile[]; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!turn || !key) return;
+    let current = true;
+    readTurn(cwd, turn).then(
+      (files) => current && setRead({ key, files, error: null }),
+      (e) => current && setRead({ key, files: [], error: errorText(e) }),
+    );
+    return () => void (current = false);
+    // `key` says it all: the same turn can come as another object.
+  }, [key]);
+  return read && read.key === key ? read : null;
 }
 
 /**
@@ -293,52 +353,159 @@ export function useGitDiff(cwd: string | undefined, refreshKey: unknown) {
  */
 type Place = { path: string; offset: number; row?: { line: number; offset: number } };
 
-/** The changes panel as you left it, per project folder. */
+/** The changes panel as you left it, per project folder and turn. */
 const KEPT = new Map<string, { closed: ReadonlySet<string>; known: ReadonlySet<string>; top?: Place }>();
 
+/** Folds or unfolds every file; null when there's nothing to fold. */
+type Fold = { allClosed: boolean; run: () => void } | null;
+
 /**
- * The project's changes against its last commit, as the Claude app's diff view: "main → working
- * tree" over every changed file, each a section that folds, and beside them a list of the files
- * that jumps to one.
+ * The project's changes, as the Claude app's diff view: what the last turn changed, or everything
+ * since the last commit. Every changed file is a section that folds, and beside them a list of the
+ * files jumps to one. A turn opened from an earlier card has its own tab until you leave it.
  */
 export function GitDiffPanel({
   cwd,
-  diff,
+  uncommitted,
+  last,
+  scope,
+  onScope,
   focus,
   onClose,
 }: {
   cwd: string;
-  diff: ReturnType<typeof useGitDiff>;
+  uncommitted: ReturnType<typeof useGitDiff>;
+  last: LastTurn;
+  scope: DiffScope;
+  onScope: (scope: DiffScope) => void;
   /** A file to scroll to, by its full path (a changed-files card's row, a link in a reply), and the line in it. */
   focus?: { path: string; line?: number } | null;
   onClose: () => void;
 }) {
+  const lastSnapshots = typeof last === "object" ? last : null;
+  // Read as the panel opens, so switching to it shows it at once.
+  useEffect(() => void (lastSnapshots && readTurn(cwd, lastSnapshots).catch(() => {})), [cwd, lastSnapshots]);
+  const turn = scope === "uncommitted" ? null : scope === "last" ? lastSnapshots : scope;
+  const turnDiff = useTurnDiff(cwd, turn);
+  const diff = scope === "uncommitted" ? uncommitted : turnDiff;
+  const tab = typeof scope === "object" ? "earlier" : scope;
+  // In place of the files: why there are none. Undefined while they're being read.
+  let note: string | undefined;
+  if (scope === "last" && last === "running") note = "Changes show here when the turn ends.";
+  else if (scope === "last" && last === null) note = "No changes recorded for the last turn.";
+  else if (diff?.error) note = diff.error;
+  else if (diff?.files && !diff.files.length && !focus) note = scope === "uncommitted" ? "No changes since the last commit." : "No changes in this turn.";
+  const [fold, setFold] = useState<Fold>(null);
+  // The file list shown or hidden, kept across restarts.
+  const [list, setList] = useState(() => localStorage.getItem("gitPanelList") !== "hidden");
+  useEffect(() => localStorage.setItem("gitPanelList", list ? "shown" : "hidden"), [list]);
+  const view = turn ? turnKey(cwd, turn) : cwd;
+  // A narrow panel has no room for every tab: the picked one is scrolled into view.
+  const tabs = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = tabs.current;
+    if (!box) return;
+    const show = () => void box.querySelector('[role="tab"][data-state="active"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const ro = new ResizeObserver(show);
+    ro.observe(box);
+    show();
+    return () => ro.disconnect();
+  }, [tab]);
+  return (
+    // Its layout follows its own width (`/diff`), as its edge is dragged or the window changes.
+    <div className="@container/diff flex h-full flex-col">
+      {/* Level with the page's header, as the plan panel's. */}
+      <PageHeader etched className="gap-1 px-2.25">
+        <div ref={tabs} className="no-scrollbar min-w-0 flex-1 overflow-x-auto">
+          <PillTabs
+            id="diff-scope"
+            value={tab}
+            items={[
+              { id: "last", label: "Last turn" },
+              { id: "uncommitted", label: "Uncommitted" },
+              ...(tab === "earlier" ? [{ id: "earlier" as const, label: "Earlier turn" }] : []),
+            ]}
+            onChange={(t) => t !== "earlier" && onScope(t)}
+            triggerClass="@max-[440px]/diff:px-2.5"
+          />
+        </div>
+        {/* A turn is over, so what it changed stays the same. */}
+        <Tip label="Refresh" align="end">
+          <Button variant="ghost" size="icon-sm" aria-label="Refresh" disabled={scope !== "uncommitted"} onClick={uncommitted.reload}>
+            <IconRefresh />
+          </Button>
+        </Tip>
+        {/* Every file folded while any is open; otherwise every file open. One icon for both. */}
+        <Tip label={fold?.allClosed ? "Expand all" : "Collapse all"} align="end">
+          <Button variant="ghost" size="icon-sm" aria-label={fold?.allClosed ? "Expand all" : "Collapse all"} disabled={!fold} onClick={() => fold?.run()}>
+            <IconArrowAutofitHeight />
+          </Button>
+        </Tip>
+        <Tip label={list ? "Hide the file list" : "Show the file list"} align="end">
+          <Button variant="ghost" size="icon-sm" aria-label={list ? "Hide the file list" : "Show the file list"} aria-pressed={list} onClick={() => setList((l) => !l)}>
+            <IconListDetails />
+          </Button>
+        </Tip>
+        <Button variant="ghost" size="icon-sm" onClick={onClose}>
+          <IconX />
+          <span className="sr-only">Close</span>
+        </Button>
+      </PageHeader>
+      {note ? (
+        <p className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">{note}</p>
+      ) : !diff?.files ? (
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner className="text-muted-foreground" />
+        </div>
+      ) : (
+        <DiffFiles key={view} view={view} cwd={cwd} tree={turn?.to} changed={diff.files} focus={focus} list={list} onFold={setFold} />
+      )}
+    </div>
+  );
+}
+
+/** The panel's files and the list that jumps to them, one per thing compared (`view`), each kept as you left it. */
+function DiffFiles({
+  view,
+  cwd,
+  tree,
+  changed,
+  focus,
+  list,
+  onFold,
+}: {
+  view: string;
+  cwd: string;
+  tree?: string;
+  changed: GitFile[];
+  focus?: { path: string; line?: number } | null;
+  list: boolean;
+  /** Called as there's something to fold or not, and as the last file folds or the first opens. */
+  onFold: (fold: Fold) => void;
+}) {
   // A card's file: the one git names at the end of its full path (leading "/" so a path already
   // relative to the repository matches too).
   const target = useMemo(() => {
-    if (!focus || !diff.files) return null;
+    if (!focus) return null;
     const full = "/" + focus.path.replace(/\\/g, "/").toLowerCase();
-    return diff.files.filter((f) => !f.folder && full.endsWith("/" + f.path.toLowerCase())).sort((x, y) => y.path.length - x.path.length)[0]?.path ?? null;
-  }, [focus, diff.files]);
+    return changed.filter((f) => !f.folder && full.endsWith("/" + f.path.toLowerCase())).sort((x, y) => y.path.length - x.path.length)[0]?.path ?? null;
+  }, [focus, changed]);
   // A linked file with no changes, or in a new folder too big to list: shown whole above them, by its
   // path in the project.
   const viewed = useMemo((): GitFile | null => {
-    if (!focus || !diff.files || target) return null;
+    if (!focus || target) return null;
     const path = focus.path.replace(/\\/g, "/");
     const root = cwd.replace(/\\/g, "/").replace(/\/$/, "") + "/";
     const rel = path.toLowerCase().startsWith(root.toLowerCase()) ? path.slice(root.length) : path;
-    const isNew = diff.files.some((f) => f.folder && ("/" + path.toLowerCase()).includes("/" + f.path.toLowerCase() + "/"));
+    const isNew = changed.some((f) => f.folder && ("/" + path.toLowerCase()).includes("/" + f.path.toLowerCase() + "/"));
     return { path: rel, status: isNew ? "added" : "modified", binary: false, hunks: [], added: 0, removed: 0, viewed: true };
-  }, [focus, diff.files, target, cwd]);
-  const files = useMemo(() => (viewed ? [viewed, ...(diff.files ?? [])] : (diff.files ?? [])), [viewed, diff.files]);
-  // As you left it: folded files and where you'd scrolled (per project, while Relay runs), and the
-  // file list shown or hidden (kept across restarts).
-  const [kept] = useState(() => KEPT.get(cwd));
+  }, [focus, changed, target, cwd]);
+  const files = useMemo(() => (viewed ? [viewed, ...changed] : changed), [viewed, changed]);
+  // As you left it, while Relay runs: folded files and where you'd scrolled.
+  const [kept] = useState(() => KEPT.get(view));
   const [closed, setClosed] = useState<ReadonlySet<string>>(
     () => new Set([...(kept?.closed ?? []), ...files.filter((f) => f.added + f.removed > BIG && !kept?.known.has(f.path)).map((f) => f.path)]),
   );
-  const [list, setList] = useState(() => localStorage.getItem("gitPanelList") !== "hidden");
-  useEffect(() => localStorage.setItem("gitPanelList", list ? "shown" : "hidden"), [list]);
   const canFold = files.some((f) => !f.folder);
   const allClosed = canFold && files.every((f) => f.folder || closed.has(f.path));
   const [active, setActive] = useState<string | null>(null);
@@ -408,7 +575,7 @@ export function GitDiffPanel({
   // view back to it).
   const focused = useRef<{ path: string; line?: number } | null>(null);
   useLayoutEffect(() => {
-    if (!focus || focused.current === focus || !diff.files) return;
+    if (!focus || focused.current === focus) return;
     focused.current = focus;
     const path = target ?? viewed?.path;
     if (path) jump(path, focus.line);
@@ -455,15 +622,21 @@ export function GitDiffPanel({
       setJumpTo({ path: top.path, offset: 0 });
     }
   };
+  const foldNow = useRef(foldAll);
+  foldNow.current = foldAll;
+  useLayoutEffect(() => {
+    onFold(canFold ? { allClosed, run: () => foldNow.current() } : null);
+    return () => onFold(null);
+  }, [canFold, allClosed, onFold]);
   // Kept as the panel goes (layout cleanup: its boxes are still on the page to measure).
   const latest = useRef({ closed, files, scroller });
   latest.current = { closed, files, scroller };
   useLayoutEffect(
     () => () => {
       const { closed, files, scroller } = latest.current;
-      KEPT.set(cwd, { closed, known: new Set(files.map((f) => f.path)), top: topOf(scroller, files) });
+      KEPT.set(view, { closed, known: new Set(files.map((f) => f.path)), top: topOf(scroller, files) });
     },
-    [cwd],
+    [view],
   );
   // The files a screen holds from the one in view (the file opened, or the top), drawn at once.
   const anchor = from ?? target ?? viewed?.path ?? (focus ? null : kept?.top?.path ?? null);
@@ -478,93 +651,51 @@ export function GitDiffPanel({
     return out;
   }, [files, anchor, closed, scroller]);
   return (
-    <div className="flex h-full flex-col">
-      {/* Level with the page's header, as the plan panel's. */}
-      <PageHeader etched className="gap-1 pr-2.25 pl-5">
-        <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-sm">
-          {diff.branch ?? "HEAD"}
-          <IconArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
-          working tree
-        </span>
-        <Tip label="Refresh" align="end">
-          <Button variant="ghost" size="icon-sm" aria-label="Refresh" onClick={diff.reload}>
-            <IconRefresh />
-          </Button>
-        </Tip>
-        {/* Every file folded while any is open; otherwise every file open. One icon for both. */}
-        <Tip label={allClosed ? "Expand all" : "Collapse all"} align="end">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={allClosed ? "Expand all" : "Collapse all"}
-            disabled={!canFold}
-            onClick={foldAll}
-          >
-            <IconArrowAutofitHeight />
-          </Button>
-        </Tip>
-        <Tip label={list ? "Hide the file list" : "Show the file list"} align="end">
-          <Button variant="ghost" size="icon-sm" aria-label={list ? "Hide the file list" : "Show the file list"} aria-pressed={list} onClick={() => setList((l) => !l)}>
-            <IconListDetails />
-          </Button>
-        </Tip>
-        <Button variant="ghost" size="icon-sm" onClick={onClose}>
-          <IconX />
-          <span className="sr-only">Close</span>
-        </Button>
-      </PageHeader>
-      {!diff.files ? (
-        <div className="flex flex-1 items-center justify-center">
-          <Spinner className="text-muted-foreground" />
+    // The file list beside the files, a share of the width; with no room for both, above them.
+    <div className="flex min-h-0 flex-1 flex-col-reverse @min-[560px]/diff:flex-row">
+      {/* Plain scrolling boxes, not ScrollArea: its content grows to the longest line, and
+          these lines wrap to the column and names truncate to it. */}
+      <div ref={setScroller} className="no-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+        <div ref={filesBox}>
+          {files.map((f) => (
+            <GitFileSection
+              key={f.path}
+              cwd={cwd}
+              tree={tree}
+              file={f}
+              open={!closed.has(f.path)}
+              onToggle={toggle}
+              root={scroller}
+              eager={eager.has(f.path)}
+              fresh={fresh}
+              register={register}
+            />
+          ))}
         </div>
-      ) : diff.error || !files.length ? (
-        <p className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">{diff.error ?? "No changes since the last commit."}</p>
-      ) : (
-        <div className="flex min-h-0 flex-1">
-          {/* Plain scrolling boxes, not ScrollArea: its content grows to the longest line, and
-              these lines wrap to the column and names truncate to it. */}
-          <div ref={setScroller} className="no-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
-            <div ref={filesBox}>
-              {files.map((f) => (
-                <GitFileSection
-                  key={f.path}
-                  cwd={cwd}
-                  file={f}
-                  open={!closed.has(f.path)}
-                  onToggle={toggle}
-                  root={scroller}
-                  eager={eager.has(f.path)}
-                  fresh={fresh}
-                  register={register}
-                />
-              ))}
-            </div>
+      </div>
+      {list && (
+        <div className="no-scrollbar max-h-1/3 shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-b @min-[560px]/diff:max-h-none @min-[560px]/diff:w-[35%] @min-[560px]/diff:max-w-72 @min-[560px]/diff:border-b-0 @min-[560px]/diff:border-l">
+          <div className="flex flex-col gap-1 p-1.5">
+            {files.map((f) => (
+              <Tip key={f.path} label={f.path} align="end">
+                <button
+                  type="button"
+                  onClick={() => jump(f.path)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                    active === f.path && "bg-muted",
+                  )}
+                >
+                  {f.folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={f.path} />}
+                  <span className={cn("min-w-0 truncate", f.status === "added" && "text-success")}>{baseName(f.path)}</span>
+                  {dirName(f.path) && <span className="min-w-0 shrink-[100] truncate text-xs text-muted-foreground">{dirName(f.path)}</span>}
+                  <span className="ml-auto shrink-0 pl-1 text-xs tabular-nums">
+                    {f.folder ? <span className="text-muted-foreground">{f.folder.toLocaleString()} files</span> : f.viewed ? <span className="text-muted-foreground">{viewedNote(f)}</span> : <DiffStat added={f.added} removed={f.removed} />}
+                  </span>
+                </button>
+              </Tip>
+            ))}
           </div>
-          {list && (
-            <div className="no-scrollbar min-h-0 w-60 shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-l">
-              <div className="flex flex-col gap-1 p-1.5">
-                {files.map((f) => (
-                  <Tip key={f.path} label={f.path} align="end">
-                    <button
-                      type="button"
-                      onClick={() => jump(f.path)}
-                      className={cn(
-                        "flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
-                        active === f.path && "bg-muted",
-                      )}
-                    >
-                      {f.folder ? <IconFolder aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <FileIcon path={f.path} />}
-                      <span className={cn("min-w-0 truncate", f.status === "added" && "text-success")}>{baseName(f.path)}</span>
-                      {dirName(f.path) && <span className="min-w-0 shrink-[100] truncate text-xs text-muted-foreground">{dirName(f.path)}</span>}
-                      <span className="ml-auto shrink-0 pl-1 text-xs tabular-nums">
-                        {f.folder ? <span className="text-muted-foreground">{f.folder.toLocaleString()} files</span> : f.viewed ? <span className="text-muted-foreground">{viewedNote(f)}</span> : <DiffStat added={f.added} removed={f.removed} />}
-                      </span>
-                    </button>
-                  </Tip>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>

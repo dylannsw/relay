@@ -3,7 +3,7 @@
 
 import type { AgentEvent } from "@/api";
 import type { AgentAnswer, AgentCli, AgentCliStatus, AgentImportable, AgentItem, AgentMode, AgentProject, AgentSession } from "./types";
-import { MOCK_DIFF, MOCK_FILES } from "./mock-git";
+import { MOCK_DIFF, MOCK_TURN_DIFF, MOCK_FILES } from "./mock-git";
 
 const now = Date.now();
 const min = 60_000;
@@ -369,6 +369,13 @@ const items: Record<string, AgentItem[]> = {
       text: "Done. **All chats** now shows a badge with the unread count:\n\n- It uses `unreadChats(tg.chats, null)`, so muted chats don't count, as in Telegram.\n- Folders already had counts, so nothing changed there.\n\n```tsx\n{allUnread > 0 && <SidebarMenuBadge>{allUnread}</SidebarMenuBadge>}\n```\n\nType check passes.",
     }),
     item("s1", { kind: "turnEnd", outcome: "completed", costUsd: 0.42, durationMs: 48_000, detail: null }),
+    item("s1", {
+      kind: "changes", snapshots: { from: "a".repeat(40), to: "b".repeat(40) },
+      files: [
+        { path: "src/components/app-sidebar.tsx", added: 5, removed: 2 },
+        { path: "src/lib/unread.ts", added: 6, removed: 0, created: true },
+      ],
+    }),
   ],
   s2: [
     item("s2", { kind: "user", text: "Calendar sync skips recurring events that were moved. Can you find out why?" }),
@@ -661,6 +668,7 @@ export async function mockAgent<T>(cmd: string, args: Record<string, unknown>): 
       patch(sid, { title: String(args.title) });
       return delay(undefined) as Promise<T>;
     case "agent_git_diff":
+      if (args.turn) return delay({ branch: null, diff: MOCK_TURN_DIFF, folders: [] }) as Promise<T>;
       return delay({ branch: "main", diff: MOCK_DIFF, folders: [{ path: "src-tauri/debug", files: 4886 }] }) as Promise<T>;
     case "agent_read_file":
       return delay(MOCK_FILES[String(args.path)] ?? "") as Promise<T>;

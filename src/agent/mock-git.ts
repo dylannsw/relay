@@ -128,8 +128,8 @@ function unified(path: string, a: string, b: string): string {
   return out;
 }
 
-export const MOCK_DIFF =
-  unified("package.json", before["package.json"], MOCK_FILES["package.json"]) +
+/** The sample session's turn: everything but package.json, which was changed before it. */
+export const MOCK_TURN_DIFF =
   unified("src/components/app-sidebar.tsx", before["src/components/app-sidebar.tsx"], MOCK_FILES["src/components/app-sidebar.tsx"]) +
   `diff --git a/src/lib/unread.ts b/src/lib/unread.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/lib/unread.ts\n@@ -0,0 +1,6 @@\n` +
   unread
@@ -137,3 +137,5 @@ export const MOCK_DIFF =
     .split("\n")
     .map((l) => "+" + l + "\n")
     .join("");
+
+export const MOCK_DIFF = unified("package.json", before["package.json"], MOCK_FILES["package.json"]) + MOCK_TURN_DIFF;

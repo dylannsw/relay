@@ -99,9 +99,67 @@ fn fold_new_folders<'a>(files: &'a str, collapsed: &'a str) -> (Vec<&'a str>, Ve
     (listed, folded)
 }
 
+/// The project before and after a turn: two trees taken by `snapshot`. Git drops them with its other
+/// loose objects, two weeks or more after they were taken.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct Snapshots {
+    pub from: String,
+    pub to: String,
+}
+
+/// A tree's id, and nothing git could read as an option or another revision.
+fn tree_id(id: &str) -> Result<&str> {
+    let ok = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then_some(id).ok_or_else(|| msg("That isn't a saved turn."))
+}
+
+/// What one turn changed, laid out as the uncommitted changes are: changed files, then new ones, with
+/// large new files left without their lines and big new folders as one entry.
+async fn turn_diff(cwd: &Path, turn: &Snapshots) -> Result<GitDiff> {
+    let (from, to) = (tree_id(&turn.from)?, tree_id(&turn.to)?);
+    let gone = |_| msg("This turn's changes are no longer saved.");
+    let raw = git(cwd, &["diff-tree", "-r", "-t", "--raw", "--no-renames", "-z", from, to]).await.map_err(gone)?;
+    let (files, collapsed) = new_paths(&raw);
+    let (_, folders) = fold_new_folders(&files, &collapsed);
+    let left_out: Vec<String> = folders.iter().map(|f| format!(":(top,exclude,literal){}", f.path)).collect();
+    let limit = format!("core.bigFileThreshold={MAX_FILE}");
+    let shape = ["--no-color", "--no-ext-diff", "--no-renames", "-U3"];
+    let mut changed = vec!["diff", "--diff-filter=a"];
+    let mut added = vec!["-c", &limit, "diff", "--diff-filter=A"];
+    for args in [&mut changed, &mut added] {
+        args.extend(shape);
+        args.extend([from, to, "--", ":/"]);
+        args.extend(left_out.iter().map(String::as_str));
+    }
+    let (changed, added) = tokio::join!(git(cwd, &changed), git(cwd, &added));
+    Ok(GitDiff { branch: None, diff: changed.map_err(gone)? + &added.map_err(gone)?, folders })
+}
+
+/// The new files in `git diff-tree -r -t --raw -z` output, and its new folders as `folder/`: the two
+/// lists `fold_new_folders` takes.
+fn new_paths(raw: &str) -> (String, String) {
+    let (mut files, mut folders) = (String::new(), String::new());
+    let mut parts = raw.split('\0');
+    while let (Some(info), Some(path)) = (parts.next(), parts.next()) {
+        let mut info = info.split(' ');
+        let (mode, status) = (info.nth(1), info.nth(2));
+        if status != Some("A") {
+            continue;
+        }
+        let (list, end) = if mode == Some("040000") { (&mut folders, "/\0") } else { (&mut files, "\0") };
+        list.push_str(path);
+        list.push_str(end);
+    }
+    (files, folders)
+}
+
+/// The project's changes against its last commit or, given a `turn`, what that turn changed.
 #[tauri::command]
-pub async fn agent_git_diff(cwd: String) -> Result<GitDiff> {
+pub async fn agent_git_diff(cwd: String, turn: Option<Snapshots>) -> Result<GitDiff> {
     let root = PathBuf::from(&cwd);
+    if let Some(turn) = turn {
+        return turn_diff(&root, &turn).await;
+    }
     git(&root, &["rev-parse", "--is-inside-work-tree"]).await.map_err(|_| msg("This folder isn't a git repository."))?;
     let branch = git(&root, &["branch", "--show-current"]).await.ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
     // A repository with no commit yet has nothing to compare against: everything is new.
@@ -128,10 +186,19 @@ pub async fn agent_git_diff(cwd: String) -> Result<GitDiff> {
 }
 
 /// A file of the repository as it is on disk, for the lines a diff leaves out. `path` is relative to
-/// the repository's top, as git names it; nothing outside the repository is read.
+/// the repository's top, as git names it; nothing outside the repository is read. Given a `tree`, the
+/// file as that snapshot has it.
 #[tauri::command]
-pub async fn agent_read_file(cwd: String, path: String) -> Result<String> {
+pub async fn agent_read_file(cwd: String, path: String, tree: Option<String>) -> Result<String> {
     let root = PathBuf::from(&cwd);
+    if let Some(tree) = tree {
+        let blob = format!("{}:{path}", tree_id(&tree)?);
+        let size = git(&root, &["cat-file", "-s", &blob]).await.map_err(|_| msg("That file is no longer saved."))?;
+        if size.trim().parse::<u64>().map_or(true, |n| n > 8 * MAX_FILE) {
+            return Err(msg("That file is too large to show."));
+        }
+        return git(&root, &["cat-file", "blob", &blob]).await;
+    }
     let top = git(&root, &["rev-parse", "--show-toplevel"]).await.map(|t| PathBuf::from(t.trim())).unwrap_or(root);
     let top = top.canonicalize().map_err(|e| msg(e.to_string()))?;
     let file = top.join(&path).canonicalize().map_err(|e| msg(e.to_string()))?;
@@ -275,12 +342,68 @@ mod tests {
 
         // From a folder inside the repository too: paths stay relative to its top.
         for cwd in [dir.to_path_buf(), dir.join("app")] {
-            let d = tauri::async_runtime::block_on(agent_git_diff(cwd.to_string_lossy().into_owned())).unwrap();
+            let d = tauri::async_runtime::block_on(agent_git_diff(cwd.to_string_lossy().into_owned(), None)).unwrap();
             assert_eq!(d.folders, [NewFolder { path: "app/debug".into(), files: MAX_FOLDER_FILES + 1 }]);
             let listed: Vec<&str> = d.diff.lines().filter(|l| l.starts_with("diff --git")).collect();
             assert_eq!(listed.len(), 3 + MAX_FOLDER_FILES + 1);
             assert!(!d.diff.contains("app/debug/") && !d.diff.contains("app/target/"));
             assert!(d.diff.contains("b/app/small/f2.txt") && d.diff.contains("b/app/src/new.rs"));
+        }
+    }
+
+    /// A turn's diff is only what that turn changed: not what was uncommitted before it, nor what
+    /// changed after. Files read from it are as the turn left them, and it's laid out as the
+    /// uncommitted changes are.
+    #[test]
+    fn a_turn_shows_only_its_own_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let wait = |f| tauri::async_runtime::block_on(f);
+        run(dir, &["init", "-q"]);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        for f in ["a.txt", "b.txt", "app/gone.txt"] {
+            std::fs::write(dir.join(f), "one\ntwo\n").unwrap();
+        }
+        run(dir, &["add", "-A"]);
+        run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+
+        std::fs::write(dir.join("b.txt"), "one\nbefore the turn\n").unwrap();
+        let (_, from) = wait(snapshot(dir)).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\nin the turn\n").unwrap();
+        std::fs::write(dir.join("app/new [1].txt"), "new\n").unwrap();
+        std::fs::write(dir.join("app/big.txt"), "x\n".repeat(MAX_FILE as usize)).unwrap();
+        std::fs::remove_file(dir.join("app/gone.txt")).unwrap();
+        std::fs::create_dir_all(dir.join("app/out [2]/deps")).unwrap();
+        for i in 0..=MAX_FOLDER_FILES {
+            std::fs::write(dir.join(format!("app/out [2]/deps/f{i}.txt")), "x\n").unwrap();
+        }
+        let (_, to) = wait(snapshot(dir)).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\nafter the turn\n").unwrap();
+
+        let turn = Snapshots { from, to: to.clone() };
+        // From a folder inside the repository too: paths stay relative to its top.
+        for cwd in [dir.to_path_buf(), dir.join("app")] {
+            let cwd = cwd.to_string_lossy().into_owned();
+            let d = tauri::async_runtime::block_on(agent_git_diff(cwd.clone(), Some(turn.clone()))).unwrap();
+            let listed: Vec<&str> = d.diff.lines().filter(|l| l.starts_with("diff --git")).collect();
+            assert_eq!(listed, [
+                "diff --git a/a.txt b/a.txt",
+                "diff --git a/app/gone.txt b/app/gone.txt",
+                "diff --git a/app/big.txt b/app/big.txt",
+                "diff --git a/app/new [1].txt b/app/new [1].txt",
+            ]);
+            assert!(d.diff.contains("+in the turn") && !d.diff.contains("before the turn") && !d.diff.contains("after the turn"));
+            assert!(d.diff.contains("Binary files /dev/null and b/app/big.txt differ"));
+            assert_eq!(d.folders, [NewFolder { path: "app/out [2]".into(), files: MAX_FOLDER_FILES + 1 }]);
+            let read = tauri::async_runtime::block_on(agent_read_file(cwd.clone(), "a.txt".into(), Some(to.clone()))).unwrap();
+            assert_eq!(read, "one\nin the turn\n");
+
+            // Snapshots git has dropped, and anything that isn't one.
+            let old = Snapshots { from: "0".repeat(39) + "1", to: to.clone() };
+            assert!(tauri::async_runtime::block_on(agent_git_diff(cwd.clone(), Some(old))).is_err());
+            let option = Snapshots { from: "--output=x".into(), to: to.clone() };
+            assert!(tauri::async_runtime::block_on(agent_git_diff(cwd.clone(), Some(option))).is_err());
+            assert!(tauri::async_runtime::block_on(agent_read_file(cwd, "a.txt".into(), Some("HEAD".into()))).is_err());
         }
     }
 

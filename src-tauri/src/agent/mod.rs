@@ -244,6 +244,8 @@ struct Live {
     /// The project as it was when you last sent (git::snapshot), being taken: compared with how it
     /// is when the turn ends, for the turn's changed-files card.
     turn_start: Mutex<Option<tauri::async_runtime::JoinHandle<Option<Snapshot>>>>,
+    /// A turn has ended and `record_changes` is still comparing the two.
+    reading_changes: AtomicBool,
 }
 
 #[derive(Clone, Serialize)]
@@ -661,6 +663,7 @@ impl Agent {
         if let Some(live) = self.live_for(&s.id) {
             s.live = true;
             s.running = live.running.load(Ordering::SeqCst);
+            s.reading_changes = live.reading_changes.load(Ordering::SeqCst);
             s.waiting = live.adapter.lock().unwrap().pending_count();
         }
         s.context = self.context.lock().unwrap().get(&s.id).cloned();
@@ -876,6 +879,7 @@ impl Agent {
             exited: AtomicBool::new(false),
             items: Mutex::new(items),
             turn_start: Mutex::new(None),
+            reading_changes: AtomicBool::new(false),
         });
         self.live.lock().unwrap().insert(session.id.clone(), live.clone());
 
@@ -1013,6 +1017,7 @@ impl Agent {
                 }
                 Action::Waiting { .. } | Action::Cancelled { .. } => self.emit_session(id),
                 Action::TurnEnded { .. } => {
+                    live.reading_changes.store(live.turn_start.lock().unwrap().is_some(), Ordering::SeqCst);
                     live.running.store(false, Ordering::SeqCst);
                     *live.idle_since.lock().unwrap() = Instant::now();
                     self.touch(id);
@@ -1629,7 +1634,7 @@ impl Agent {
                 live: false,
                 running: false,
                 waiting: 0,
-                busy_elsewhere: false,
+                busy_elsewhere: false, reading_changes: false,
                 context: None,
                 origin: Some("Antigravity".into()),
                 provider: Provider::Gemini,
@@ -1658,7 +1663,7 @@ impl Agent {
                 live: false,
                 running: false,
                 waiting: 0,
-                busy_elsewhere: false, context: None,
+                busy_elsewhere: false, reading_changes: false, context: None,
                
                 origin: Some("Codex app".into()),
                 provider: Provider::Codex,
@@ -1685,7 +1690,7 @@ impl Agent {
             hidden: false,
             live: false,
             running: false,
-            waiting: 0, busy_elsewhere: false, context: None,
+            waiting: 0, busy_elsewhere: false, reading_changes: false, context: None,
            
             origin: Some(info.origin),
             provider: Provider::Claude,
@@ -1802,20 +1807,29 @@ impl Agent {
             .flatten()
             .unwrap_or_default();
         let agent = self.clone();
+        let live = live.clone();
         let id = id.to_string();
         tauri::async_runtime::spawn(async move {
-            let Ok(Some((root, before))) = start.await else { return };
-            let Some((_, after)) = git::snapshot(&root).await else { return };
-            let files = match git::changes(&root, &before, &after).await {
-                Ok(f) if !f.is_empty() => f,
-                Ok(_) => return,
-                Err(e) => return eprintln!("[agent] couldn't read a turn's changes: {e}"),
+            let read = async {
+                let Ok(Some((root, from))) = start.await else { return None };
+                let (_, to) = git::snapshot(&root).await?;
+                match git::changes(&root, &from, &to).await {
+                    Ok(files) => Some(ItemBody::Changes { files, snapshots: Some(git::Snapshots { from, to }) }),
+                    Err(e) => {
+                        eprintln!("[agent] couldn't read a turn's changes: {e}");
+                        None
+                    }
+                }
             };
-            let item = Item { id: format!("changes:{}{turn}", new_id()), session_id: id, seq: 0, created_at: ended, body: ItemBody::Changes { files } };
-            if let Err(e) = agent.db(|c| store::save_changes(c, &item)) {
-                eprintln!("[agent] couldn't keep a turn's changes: {e}");
+            if let Some(body) = read.await {
+                let item = Item { id: format!("changes:{}{turn}", new_id()), session_id: id.clone(), seq: 0, created_at: ended, body };
+                if let Err(e) = agent.db(|c| store::save_changes(c, &item)) {
+                    eprintln!("[agent] couldn't keep a turn's changes: {e}");
+                }
+                agent.insert_changes(item);
             }
-            agent.insert_changes(item);
+            live.reading_changes.store(false, Ordering::SeqCst);
+            agent.emit_session(&id);
         });
     }
 
@@ -2207,7 +2221,7 @@ pub fn agent_new_session(agent: Ag<'_>, project_id: String, mode: Mode, plan: bo
         updated_at: now,
         live: false,
         running: false,
-        waiting: 0, busy_elsewhere: false, context: None,
+        waiting: 0, busy_elsewhere: false, reading_changes: false, context: None,
         from_claude: false,
         renamed: false,
         hidden: false,
@@ -2558,7 +2572,7 @@ mod tests {
             agent.db(|c| store::insert_project(c, &p).and_then(|_| store::list_project(c, &p.id))).unwrap();
             let s = Session {
                 id: new_id(), project_id: p.id.clone(), title: "t".into(), mode: Mode::Supervised, plan: false,
-                started: true, model: None, effort: None, created_at: used, updated_at: used, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
+                started: true, model: None, effort: None, created_at: used, updated_at: used, live: false, running: false, waiting: 0, busy_elsewhere: false, reading_changes: false, context: None,
                 from_claude: false, renamed: false, hidden: false, origin: None, provider: Provider::Claude, thread_id: None,
             };
             agent.db(|c| store::save_session(c, &s)).unwrap();
@@ -2702,7 +2716,7 @@ mod tests {
         events.lock().unwrap().clear();
         agent.check_files();
         assert!(events.lock().unwrap().iter().any(|(e, v)| e == TRANSCRIPT_EVENT && v["sessionId"] == id));
-        let changes = Item { id: "ch1".into(), session_id: id.into(), seq: 0, created_at: 1, body: ItemBody::Changes { files: vec![] } };
+        let changes = Item { id: "ch1".into(), session_id: id.into(), seq: 0, created_at: 1, body: ItemBody::Changes { files: vec![], snapshots: None } };
         agent.db(|c| store::save_changes(c, &changes)).unwrap();
         assert!(agent.conversation(id).unwrap().missing);
         assert!(agent.deleted_elsewhere(id));
@@ -2799,7 +2813,7 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project)).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, reading_changes: false, context: None,
             from_claude: false, renamed: false, hidden: false, origin: None, provider: Provider::Codex, thread_id: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();
@@ -2873,7 +2887,7 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project).and_then(|_| store::list_project(c, &project.id))).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, reading_changes: false, context: None,
             from_claude: false, renamed: false, hidden: false, origin: None, provider: Provider::Gemini, thread_id: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();
@@ -2949,7 +2963,7 @@ mod tests {
         agent.db(|c| store::insert_project(c, &project)).unwrap();
         let s = Session {
             id: new_id(), project_id: project.id.clone(), title: String::new(), mode: Mode::Supervised, plan: false,
-            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, context: None,
+            started: false, model: None, effort: None, created_at: 0, updated_at: 0, live: false, running: false, waiting: 0, busy_elsewhere: false, reading_changes: false, context: None,
             from_claude: false, renamed: false, hidden: false, origin: None, provider: Provider::Claude, thread_id: None,
         };
         agent.db(|c| store::save_session(c, &s)).unwrap();

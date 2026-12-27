@@ -7,7 +7,7 @@ import type {
   BookmarkBoard, BookmarkMedia, BookmarkNoteChange, BookmarksConfig, BookmarksSnapshot, BookmarkWriteOutcome,
   BookmarkTarget, NewBookmark, BookmarkHandoff, CaptureOutcome, CaptureRequest, CaptureStage,
 } from "./bookmarks/types";
-import type { AgentAnswer, AgentCli, AgentCliStatus, AgentConnection, AgentConversation, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel, ContextUsage } from "./agent/types";
+import type { AgentAnswer, AgentCli, AgentCliStatus, AgentConnection, AgentConversation, AgentImportable, AgentItem, AgentMode, AgentProject, AgentProvider, AgentSession, CodexModel, ContextUsage, TurnSnapshots } from "./agent/types";
 import type { TgChatList, TgEvent, TgFormat, TgMembers, TgMention, TgMessage, TgProgress, TgReactor, TgStatus, TgStickerSet, TgTopic } from "./telegram/types";
 import type {
   Account,
@@ -565,10 +565,12 @@ export const api = {
     /**
      * The project's git changes against its last commit, new files included, as unified diff text.
      * New folders with too many files to list (build output, usually) come apart, as a count.
+     * Given a `turn`, what that turn changed instead.
      */
-    gitDiff: (cwd: string) => call<{ branch: string | null; diff: string; folders: { path: string; files: number }[] }>("agent_git_diff", { cwd }),
-    /** A file of the project's repository as it is on disk; `path` as git names it. */
-    readFile: (cwd: string, path: string) => call<string>("agent_read_file", { cwd, path }),
+    gitDiff: (cwd: string, turn?: TurnSnapshots) =>
+      call<{ branch: string | null; diff: string; folders: { path: string; files: number }[] }>("agent_git_diff", { cwd, turn }),
+    /** A file of the project's repository as it is on disk, or as a turn's snapshot (`tree`) has it; `path` as git names it. */
+    readFile: (cwd: string, path: string, tree?: string) => call<string>("agent_read_file", { cwd, path, tree }),
     /** Opens `path` in File Explorer if it's a folder (true); false for a file, which the changes panel shows. */
     openFolder: (cwd: string, path: string) => call<boolean>("agent_open_folder", { cwd, path }),
     /** Session changes, new or changed items, streamed text, and saved conversations changing. */

@@ -68,6 +68,13 @@ pub fn open(path: &Path) -> Result<Connection> {
             conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {column} {kind};"))?;
         }
     }
+    // The project before and after each turn, as git trees (git::Snapshots).
+    for column in ["from_tree", "to_tree"] {
+        let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('turn_changes') WHERE name = ?1")?.exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE turn_changes ADD COLUMN {column} TEXT;"))?;
+        }
+    }
     // Relay's own copy of each conversation, from before history was read from Claude Code's files.
     conn.execute_batch("DROP TABLE IF EXISTS items;")?;
     Ok(conn)
@@ -163,7 +170,7 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         thread_id: r.get(13)?,
         live: false,
         running: false,
-        waiting: 0, busy_elsewhere: false, context: None,
+        waiting: 0, busy_elsewhere: false, reading_changes: false, context: None,
        
         origin: None,
     })
@@ -204,10 +211,11 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
 /// A turn's changed files (an `ItemBody::Changes` item), kept because Claude Code's file doesn't
 /// have them.
 pub fn save_changes(conn: &Connection, item: &Item) -> Result<()> {
-    let ItemBody::Changes { files } = &item.body else { return Ok(()) };
+    let ItemBody::Changes { files, snapshots } = &item.body else { return Ok(()) };
+    let (from, to) = snapshots.as_ref().map(|s| (&s.from, &s.to)).unzip();
     conn.execute(
-        "INSERT OR REPLACE INTO turn_changes (id, session_id, created_at, files) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![item.id, item.session_id, item.created_at, serde_json::to_string(files).unwrap_or_default()],
+        "INSERT OR REPLACE INTO turn_changes (id, session_id, created_at, files, from_tree, to_tree) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![item.id, item.session_id, item.created_at, serde_json::to_string(files).unwrap_or_default(), from, to],
     )?;
     Ok(())
 }
@@ -219,13 +227,53 @@ pub fn delete_changes_since(conn: &Connection, session_id: &str, since: i64) -> 
 }
 
 pub fn changes(conn: &Connection, session_id: &str) -> Result<Vec<Item>> {
-    let mut st = conn.prepare("SELECT id, created_at, files FROM turn_changes WHERE session_id = ?1 ORDER BY created_at")?;
-    let rows = st.query_map([session_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+    let mut st = conn.prepare("SELECT id, created_at, files, from_tree, to_tree FROM turn_changes WHERE session_id = ?1 ORDER BY created_at")?;
+    let rows = st.query_map([session_id], |r| {
+        let trees = r.get::<_, Option<String>>(3)?.zip(r.get::<_, Option<String>>(4)?);
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, trees))
+    })?;
     Ok(rows
         .filter_map(|r| r.ok())
-        .filter_map(|(id, created_at, files)| {
+        .filter_map(|(id, created_at, files, trees)| {
             let files = serde_json::from_str(&files).ok()?;
-            Some(Item { id, session_id: session_id.into(), seq: 0, created_at, body: ItemBody::Changes { files } })
+            let snapshots = trees.map(|(from, to)| super::git::Snapshots { from, to });
+            Some(Item { id, session_id: session_id.into(), seq: 0, created_at, body: ItemBody::Changes { files, snapshots } })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::git::Snapshots;
+    use super::*;
+
+    /// A turn's snapshots are kept with its files. Turns saved before Relay kept them still open.
+    #[test]
+    fn turns_keep_their_snapshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("agent.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE turn_changes (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, created_at INTEGER NOT NULL, files TEXT NOT NULL);
+             INSERT INTO turn_changes VALUES ('old', 's', 1, '[]');",
+        )
+        .unwrap();
+        drop(old);
+
+        let conn = open(&path).unwrap();
+        let turn = Snapshots { from: "a".repeat(40), to: "b".repeat(40) };
+        let body = ItemBody::Changes { files: vec![], snapshots: Some(turn.clone()) };
+        save_changes(&conn, &Item { id: "new".into(), session_id: "s".into(), seq: 0, created_at: 2, body }).unwrap();
+        drop(conn);
+
+        let kept: Vec<_> = changes(&open(&path).unwrap(), "s")
+            .unwrap()
+            .into_iter()
+            .map(|i| match i.body {
+                ItemBody::Changes { snapshots, .. } => (i.id, snapshots),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(kept, [("old".to_string(), None), ("new".to_string(), Some(turn))]);
+    }
 }

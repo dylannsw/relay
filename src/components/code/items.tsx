@@ -56,7 +56,7 @@ import {
   TraceTitle,
 } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import type { AgentAnswer, AgentItem, AgentQuestion, AgentThinkingItem, AgentToolItem, ChangedFile } from "@/agent/types";
+import type { AgentAnswer, AgentItem, AgentQuestion, AgentThinkingItem, AgentToolItem, ChangedFile, TurnSnapshots } from "@/agent/types";
 import { FileIcon } from "./file-icon";
 import { CodeSection, DiffStat, FileDiff, diffStat, langOf, rowsFromPatch, rowsFromStrings, type DiffRow } from "./code-view";
 import { Markdown } from "./markdown";
@@ -135,7 +135,7 @@ type Entry =
   | { kind: "item"; item: AgentItem }
   | { kind: "group"; id: string; steps: Step[] }
   /** The files a finished turn changed, under its last reply. */
-  | { kind: "changes"; id: string; files: TurnFile[] }
+  | { kind: "changes"; id: string; files: TurnFile[]; snapshots?: TurnSnapshots }
   /** The Claude app's wrap-up from the conversation's last turn: its recap, question and answers. */
   | { kind: "followUp"; item: AgentToolItem }
   /** A finished turn's work before its reply, folded into one line (foldWork). */
@@ -149,7 +149,7 @@ type TurnFile = { path: string; stat: { added: number; removed: number } | null;
  * every change and ignoring line-ending flips; other turns add up what their tool calls changed.
  */
 function turnFiles(fromGit: ChangedFile[] | null, edits: AgentToolItem[]): TurnFile[] {
-  if (fromGit) return fromGit.map((f) => ({ path: f.path, stat: f.added === null || f.removed === null ? null : { added: f.added, removed: f.removed }, created: f.created }));
+  if (fromGit?.length) return fromGit.map((f) => ({ path: f.path, stat: f.added === null || f.removed === null ? null : { added: f.added, removed: f.removed }, created: f.created }));
   const by = new Map<string, TurnFile>();
   for (const f of edits.flatMap(filesOf)) {
     const was = by.get(f.path);
@@ -180,6 +180,7 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
   let run: Step[] = [];
   let edits: AgentToolItem[] = [];
   let fromGit: ChangedFile[] | null = null;
+  let snapshots: TurnSnapshots | undefined;
   let wrapUp: AgentToolItem | null = null;
   const flush = () => {
     const end = run.map(isTool).lastIndexOf(true) + 1;
@@ -193,9 +194,10 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
   const endTurn = () => {
     flush();
     const files = turnFiles(fromGit, edits);
-    if (files.length) out.push({ kind: "changes", id: `changes-${out.length}`, files });
+    if (files.length) out.push({ kind: "changes", id: `changes-${out.length}`, files, snapshots });
     edits = [];
     fromGit = null;
+    snapshots = undefined;
   };
   for (const it of items) {
     if (it.kind === "user") {
@@ -204,6 +206,8 @@ function entries(items: AgentItem[], running: boolean): Entry[] {
     }
     if (it.kind === "changes") {
       fromGit = it.files;
+      // Without files from git, the card lists what the tools changed, which isn't in the snapshots.
+      snapshots = it.files.length ? it.snapshots : undefined;
       continue;
     }
     if (it.kind === "tool") edits.push(it);
@@ -439,7 +443,7 @@ export const ItemList = memo(function ItemList({
       // Only the last group can still be working.
       <ToolGroup key={e.id} steps={e.steps} running={running && last} />
     ) : e.kind === "changes" ? (
-      <ChangedFiles key={e.id} files={e.files} />
+      <ChangedFiles key={e.id} files={e.files} snapshots={e.snapshots} />
     ) : e.kind === "followUp" ? (
       <FollowUp key={e.item.id} item={e.item} onReply={onReply} />
     ) : e.kind === "work" ? (
@@ -602,16 +606,17 @@ const FILES_SHOWN = 3;
 
 /**
  * Opens a changed file (its full path, as Claude edited it) in the conversation's changes panel,
- * at that file. Without it, a changed file's row does nothing.
+ * at that file: as that turn changed it when Relay has the turn's snapshots, else among the
+ * uncommitted changes. Without it, a changed file's row does nothing.
  */
-export const OpenChange = createContext<((path: string) => void) | null>(null);
+export const OpenChange = createContext<((path: string, line?: number, turn?: TurnSnapshots) => void) | null>(null);
 
 /**
  * The files a turn changed, as the Claude app lists them under its last reply: "Edited N files",
  * a row per file (its type's icon, its name, the lines added and removed), the first three and
  * "Show N more". A row opens the file in the changes panel.
  */
-function ChangedFiles({ files }: { files: TurnFile[] }) {
+function ChangedFiles({ files, snapshots }: { files: TurnFile[]; snapshots?: TurnSnapshots }) {
   const shorten = useShorten();
   const openChange = useContext(OpenChange);
   const [more, setMore] = useState(false);
@@ -624,7 +629,7 @@ function ChangedFiles({ files }: { files: TurnFile[] }) {
       <div className="flex flex-col gap-1 p-1.5">
         {shown.map((f) => (
           <Tip key={f.path} label={f.created ? `${shorten(f.path)} · New file` : shorten(f.path)} align="start">
-            <button type="button" className={row} onClick={() => openChange?.(f.path)}>
+            <button type="button" className={row} onClick={() => openChange?.(f.path, undefined, snapshots)}>
               <FileIcon path={f.path} />
               <span className={cn("min-w-0 truncate", f.created && "text-success")}>{f.path.split(/[\\/]/).pop()}</span>
               {(f.stat || f.created) && (

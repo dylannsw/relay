@@ -1,4 +1,4 @@
-﻿import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+﻿import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   IconCheck,
   IconChevronDown,
@@ -37,15 +37,15 @@ import { CHAT_WIDTHS, useCodeWidth } from "@/telegram/chat-width";
 import { useChatZoom, useChatZoomKeys } from "@/telegram/zoom";
 import { clearSuggestion, deleteSession, isImported, justStepped, loadItems, setMode, setProvider, useAgent } from "@/agent/store";
 import { EFFORTS, effortsFor, AGENTS, AGENT_ORDER, loadModels, modelFor, pickFor, setSessionPick, shownModels, usePickVersion, type Effort } from "@/agent/model-pick";
-import type { AgentMode, AgentProject, AgentSession, AgentToolItem } from "@/agent/types";
+import type { AgentMode, AgentProject, AgentSession, AgentToolItem, TurnSnapshots } from "@/agent/types";
 import { loadBypass, useBypassAllowed } from "@/agent/bypass";
 import { queueMessage, sendNow, unqueue, useQueue, type Queued } from "@/agent/queue";
 import { ItemList, OpenChange, PendingDock, UserMessageActions, pendingOf, planText, replyInstead, type RewindHow } from "./items";
 import { Markdown, OpenFileLink } from "./markdown";
-import { GitDiffPanel, useGitDiff } from "./diff-panel";
+import { GitDiffPanel, lastTurnOf, useGitDiff, type DiffScope } from "./diff-panel";
 import { RAIL_W, SessionRail } from "./session-rail";
+import { SlideAside, openWidth, type PanelSize } from "./slide-aside";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { smooth } from "@/lib/motion";
 import {
   Conversation as AiConversation,
   ConversationContent,
@@ -160,6 +160,8 @@ export function ModeMenu({ session, onOpenSettings, onChange }: {
 
 /** The plan side panel's width. */
 const PLAN_W = 420;
+/** The changes panel: 60% of the page at first, so the conversation keeps the rest. */
+const GIT_SIZE: PanelSize = { key: "gitPanelWidth", min: 400, rest: 360, initial: (page) => Math.min(860, page * 0.6) };
 
 /**
  * A mode's number key, boxed like a keycap. Corners step down from the menu's: 14px glass, 8px
@@ -271,10 +273,11 @@ export function ModelMenu({ session, onProvider }: {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm" className="ml-auto text-muted-foreground" aria-label="Model and effort">
+        <Button type="button" variant="outline" size="sm" className="ml-auto min-w-0 shrink text-muted-foreground" aria-label="Model and effort">
           <IconSwap><ProviderIcon key={current.provider} provider={current.provider} /></IconSwap>
-          {current.label}
-          <span className="text-muted-foreground/60">{EFFORTS[level].label}</span>
+          {/* In a narrow conversation the effort goes first, then a long name shortens. */}
+          <span className="truncate">{current.label}</span>
+          <span className="text-muted-foreground/60 @max-[480px]/chat:hidden">{EFFORTS[level].label}</span>
           <IconChevronDown />
         </Button>
       </PopoverTrigger>
@@ -602,19 +605,23 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
     setGitW(null);
   };
   // The project's git changes, as the Claude app's diff view: read again as each turn ends. Its
-  // panel is as wide as the window allows (null: closed), fixed while it's open; one side panel at
-  // a time.
+  // panel opens this wide (null: closed), as you last dragged it.
   const git = useGitDiff(project?.path, `${session.running}${session.busyElsewhere}`);
   const [gitW, setGitW] = useState<number | null>(null);
   const page = useRef<HTMLDivElement>(null);
   // The file it scrolls to (full path), opened from a changed-files card or a link, and the line.
   const [gitFocus, setGitFocus] = useState<{ path: string; line?: number } | null>(null);
-  const openGit = (path?: string, line?: number) => {
-    // 60% of the page, so the conversation keeps the rest; 360 to 860px.
-    if (!gitW) setGitW(Math.round(Math.min(860, Math.max(360, (page.current?.clientWidth ?? 1200) * 0.6))));
+  // What the panel compares: the last turn, everything uncommitted, or an earlier turn opened from its card.
+  const [scope, setScope] = useState<DiffScope>("uncommitted");
+  const lastTurn = useMemo(() => lastTurnOf(session, items), [session, items]);
+  const openGit = (path?: string, line?: number, turn?: TurnSnapshots) => {
+    if (!gitW) setGitW(openWidth(GIT_SIZE, (page.current?.clientWidth ?? 1200) - (rail ? RAIL_W : 0)));
     git.reload();
     setPlanFor(null);
     setGitFocus(path ? { path, line } : null);
+    // A link to a file is to it as it is now. Opened with no file, the panel shows what it did last.
+    const isLast = turn && typeof lastTurn === "object" && lastTurn?.to === turn.to && lastTurn.from === turn.from;
+    if (path) setScope(isLast ? "last" : (turn ?? "uncommitted"));
   };
   const toggleGit = () => (gitW ? setGitW(null) : openGit());
   // Stable, as is onReply, so opening and closing a panel doesn't draw the whole conversation again.
@@ -624,9 +631,9 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
   projectPathNow.current = project?.path;
   // A link to a folder opens it in File Explorer; the panel only shows files. Unreadable as a folder
   // (or no project folder): it goes to the panel as before.
-  const openChange = useCallback((path: string, line?: number) => {
+  const openChange = useCallback((path: string, line?: number, turn?: TurnSnapshots) => {
     const cwd = projectPathNow.current;
-    if (!cwd) return openGitNow.current(path, line);
+    if (!cwd || turn) return openGitNow.current(path, line, turn);
     api.agent.openFolder(cwd, path).then((isFolder) => isFolder || openGitNow.current(path, line), () => openGitNow.current(path, line));
   }, []);
   const reply = useCallback((text: string) => queueMessage(session.id, text), [session.id]);
@@ -698,8 +705,8 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
           <PageTitle>{session.title || "New session"}</PageTitle>
         )}
         {project && !git.error && (
-          <Tip label="Changes since the last commit" align="end">
-            <Button variant="ghost" size="icon" aria-label="Changes since the last commit" aria-pressed={!!gitW} className={cn("size-8", gitW && "bg-muted")} onClick={toggleGit}>
+          <Tip label="Changes" align="end">
+            <Button variant="ghost" size="icon" aria-label="Changes" aria-pressed={!!gitW} className={cn("size-8", gitW && "bg-muted")} onClick={toggleGit}>
               <IconFileDiff />
             </Button>
           </Tip>
@@ -813,43 +820,28 @@ export function Conversation({ session, project, onOpenSettings }: { session: Ag
       )}
       {/* A changed file, as the Claude app opens one: beside the conversation, with its changes. */}
       {gitW && project && (
-        <SlideAside key="git" label="Changes since the last commit" width={gitW}>
-          <GitDiffPanel cwd={project.path} diff={git} focus={gitFocus} onClose={() => setGitW(null)} />
+        <SlideAside key="git" label="Changes" width={gitW} size={GIT_SIZE} taken={rail ? RAIL_W : 0}>
+          <GitDiffPanel
+            cwd={project.path}
+            uncommitted={git}
+            last={lastTurn}
+            scope={scope}
+            onScope={(s) => {
+              setGitFocus(null);
+              setScope(s);
+            }}
+            focus={gitFocus}
+            onClose={() => setGitW(null)}
+          />
         </SlideAside>
       )}
       {rail && (
         <SlideAside key="rail" label="Session info" width={RAIL_W}>
-          <SessionRail session={session} project={project} git={git} onOpenChanges={() => { setRail(false); openGit(); }} />
+          <SessionRail session={session} project={project} git={git} onOpenChanges={() => { setRail(false); setScope("uncommitted"); openGit(); }} />
         </SlideAside>
       )}
     </AnimatePresence>
     </div>
-  );
-}
-
-/**
- * A side panel that widens in beside the conversation and narrows away again, the conversation's
- * edge moving with it. While it moves, messages out of view skip being laid out (`data-sliding`,
- * styles.css): a long conversation wrapping all its text again on every frame couldn't keep up.
- * The panel's own content keeps its width, so it isn't laid out again either.
- */
-function SlideAside({ label, width, children }: { label: string; width: number; children: ReactNode }) {
-  const sliding = (on: boolean) => void document.querySelector(".chat-items")?.toggleAttribute("data-sliding", on);
-  return (
-    <motion.aside
-      aria-label={label}
-      className="h-full shrink-0 overflow-hidden border-l"
-      initial={{ width: 0 }}
-      animate={{ width }}
-      exit={{ width: 0 }}
-      transition={smooth}
-      onAnimationStart={() => sliding(true)}
-      onAnimationComplete={() => sliding(false)}
-    >
-      <div className="h-full" style={{ width, contain: "strict" }}>
-        {children}
-      </div>
-    </motion.aside>
   );
 }
 

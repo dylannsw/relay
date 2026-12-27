@@ -116,6 +116,8 @@ pub struct Session {
     /// CLI), as read from the file it saves: its last message isn't a finished reply, and the file
     /// changed in the last few minutes. Relay can only watch that turn, not stop or answer it.
     pub busy_elsewhere: bool,
+    /// Not stored: the last turn has ended and git is still reading what it changed.
+    pub reading_changes: bool,
     /// Started outside Relay (the Claude app or the CLI). Its history is read from the file Claude
     /// Code saved, which also has anything said in it since, in either app.
     pub from_claude: bool,
@@ -212,8 +214,14 @@ pub enum ItemBody {
         detail: Option<String>,
     },
     /// The files a turn changed, read from git when it ended (see git::snapshot): what the
-    /// changed-files card shows. Only for turns run in Relay inside a git repository.
-    Changes { files: Vec<super::git::FileChange> },
+    /// changed-files card shows. Only for turns run in Relay inside a git repository. A turn that
+    /// changed nothing has one too, with no files. `snapshots` is absent in turns saved before it was
+    /// kept.
+    Changes {
+        files: Vec<super::git::FileChange>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshots: Option<super::git::Snapshots>,
+    },
     /// Something Relay itself has to say (Claude stopped unexpectedly, a session resumed).
     #[serde(rename_all = "camelCase")]
     Notice { text: String, error: bool },

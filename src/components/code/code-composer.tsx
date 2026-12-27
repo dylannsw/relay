@@ -288,7 +288,8 @@ export function CodeComposer({
             boxRef.current?.focus();
           }}
         />
-        <ComposerAttach onClick={() => (isTauri ? void api.pickAttachments().then(addPaths) : picker.current?.click())} />
+        {/* Beside a wide side panel there's no room for its label. */}
+        <ComposerAttach className="@max-[440px]/chat:[&>span]:sr-only" onClick={() => (isTauri ? void api.pickAttachments().then(addPaths) : picker.current?.click())} />
         {options}
       </ComposerOptions>
     </ComposerTray>

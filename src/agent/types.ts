@@ -48,6 +48,8 @@ export interface AgentSession {
   waiting: number;
   /** Mid-turn in the Claude app or the CLI, read from its saved file: Relay can watch it, not stop or answer it. */
   busyElsewhere: boolean;
+  /** The last turn has ended and git is still reading what it changed. */
+  readingChanges?: boolean;
   /** Started outside Relay (the Claude app or the CLI); its history is read from Claude Code's saved file. */
   fromClaude: boolean;
   /** "Claude app", "Claude Code", "Codex app" or "Antigravity", for one started outside Relay. */
@@ -139,9 +141,15 @@ export type AgentItem = ItemBase &
       }
     | { kind: "turnEnd"; outcome: TurnOutcome; costUsd: number; durationMs: number; detail: string | null }
     | { kind: "notice"; text: string; error: boolean }
-    /** The files a turn run in Relay changed, read from git when it ended. */
-    | { kind: "changes"; files: ChangedFile[] }
+    /**
+     * The files a turn run in Relay changed, read from git when it ended; none if it changed nothing.
+     * `snapshots` is missing on turns from before Relay kept them.
+     */
+    | { kind: "changes"; files: ChangedFile[]; snapshots?: TurnSnapshots }
   );
+
+/** The project before and after a turn, as git trees: what the changes panel compares to show that turn. */
+export type TurnSnapshots = { from: string; to: string };
 
 /** A conversation as it opens. */
 export interface AgentConversation {

@@ -74,7 +74,7 @@ export function ComposerAttach({ className, ...props }: Omit<ComponentProps<type
   return (
     <Button type="button" variant="outline" size="sm" className={cn("text-muted-foreground", className)} {...props}>
       <IconPaperclip />
-      Attach
+      <span>Attach</span>
     </Button>
   );
 }
