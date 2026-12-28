@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { IconWorld } from "@tabler/icons-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { api, isTauri } from "@/api";
 import { cn } from "@/lib/utils";
@@ -10,6 +9,8 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { CycleArt } from "@/components/iso/cycle-art";
+import { GLOBE } from "@/components/iso/globe";
 import { PanePicture } from "@/components/browser/pane-grip";
 import { CARD_WIDTH, cardAnchor, cardLeft } from "@/browser/card-anchor";
 import { onScreen } from "@/browser/on-screen";
@@ -369,11 +370,11 @@ function PageMessage({ tab }: { tab?: number }) {
   return (
     <Empty className="h-full">
       <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <IconWorld />
+        <EmptyMedia variant="illustration">
+          <CycleArt cycle={GLOBE} />
         </EmptyMedia>
-        <EmptyTitle>New tab</EmptyTitle>
-        <EmptyDescription>Search or type an address in the bar at the top.</EmptyDescription>
+        <EmptyTitle>New Tab</EmptyTitle>
+        <EmptyDescription>Go anywhere. Search or type an address at the top.</EmptyDescription>
       </EmptyHeader>
     </Empty>
   );

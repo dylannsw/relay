@@ -4,36 +4,14 @@
  * empty states. Units are the drawing's own; y runs down. Only the handset, its cord and the sound lines
  * move (telephone-art.tsx).
  */
+import { DEG, box, dots, line, n, ring, solid, text, type Point } from "./flat";
 import { standingView } from "./frame";
-
-type Point = [number, number];
-type Tone = "hi" | "mid" | "lo" | "faint" | "lit";
 
 const CX = 150;
 /** The top of the handset and the bottom of the feet. */
 const TOP = 42;
 const BOTTOM = 207;
 export const VIEW = standingView(TOP, BOTTOM, CX);
-
-const DEG = Math.PI / 180;
-const n = (v: number) => +v.toFixed(2);
-
-const line = (d: string, tone: Tone = "faint") => `<path class="iso-line" data-tone="${tone}" d="${d}"/>`;
-const dots = (points: Point[], r: number, tone: Tone = "mid") =>
-  `<g class="iso-dots" data-tone="${tone}">${points.map(([x, y]) => `<circle cx="${n(x)}" cy="${n(y)}" r="${r}"/>`).join("")}</g>`;
-const text = (x: number, y: number, s: string | number, size: number, tone: Tone) =>
-  `<text x="${n(x)}" y="${n(y)}" font-size="${size}" font-weight="600" text-anchor="middle" fill="var(--anatomy-${tone})">${s}</text>`;
-
-/** A part with a face, an outline and whatever is drawn on it. `shade` 0 is the darkest, "top" the lightest. */
-function solid(d: string, { shade = 3, tone = "mid", lit = false, inner = "" }: { shade?: 0 | 1 | 2 | 3 | "top"; tone?: Tone; lit?: boolean; inner?: string } = {}) {
-  const face = shade === "top" ? `<path class="iso-top" d="${d}"/>` : `<path class="iso-shade" data-shade="${shade}" d="${d}"/>`;
-  return `<g class="iso-solid"${lit ? " data-lit" : ""}><path class="iso-fill" d="${d}"/>${face}${inner}<path class="iso-line iso-edge" data-tone="${tone}" d="${d}"/></g>`;
-}
-
-function box(x: number, y: number, w: number, h: number, r: number) {
-  return `M${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h - r}Q${x + w} ${y + h} ${x + w - r} ${y + h}H${x + r}Q${x} ${y + h} ${x} ${y + h - r}V${y + r}Q${x} ${y} ${x + r} ${y}Z`;
-}
-const ring = (x: number, y: number, r: number) => `M${n(x - r)} ${n(y)}A${n(r)} ${n(r)} 0 1 1 ${n(x + r)} ${n(y)}A${n(r)} ${n(r)} 0 1 1 ${n(x - r)} ${n(y)}Z`;
 
 /** Bands of lighter tone narrowing towards the middle, for a face that curves away at both sides. */
 const curved = (d: string) =>

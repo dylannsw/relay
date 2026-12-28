@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
+import { ease } from "./flat";
 import { PHONE, VIEW, cordAt, handsetAt } from "./telephone";
 
 /** First ring, shortly after the empty state appears, then the quiet between rings (ms). */
@@ -12,10 +13,6 @@ const BURSTS = [
 ] as const;
 const RING = BURSTS[1][1];
 
-const ease = (t: number) => {
-  const c = Math.min(1, Math.max(0, t));
-  return c * c * (3 - 2 * c);
-};
 /** How hard it's ringing at `t`, 0 to 1: quick to start, a little slower to stop. */
 const strength = (t: number) => BURSTS.reduce((sum, [from, to]) => sum + ease((t - from) / 90) * (1 - ease((t - to + 160) / 160)), 0);
 
