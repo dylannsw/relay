@@ -150,6 +150,17 @@ pub async fn browser_layer_show(app: tauri::AppHandle, surface: String, data: se
     }
 }
 
+/// Something in the layer that isn't modal wants the keyboard (the find bar, to be typed in). It keeps it until
+/// a click elsewhere, or until the layer has nothing left to show.
+#[tauri::command]
+pub async fn browser_layer_focus(app: tauri::AppHandle) -> Result<()> {
+    #[cfg(windows)]
+    app.run_on_main_thread(imp::focus).map_err(|e| crate::error::msg(e.to_string()))?;
+    #[cfg(not(windows))]
+    let _ = app;
+    Ok(())
+}
+
 /// Everything the layer shows now, from its own page, and whether any of it is modal. Sent as it changes.
 #[tauri::command]
 pub async fn browser_layer_frames(app: tauri::AppHandle, frames: Vec<Frame>, modal: bool) -> Result<()> {
@@ -200,7 +211,7 @@ pub async fn browser_toast_event(app: tauri::AppHandle, id: String, action: Stri
 }
 
 #[cfg(windows)]
-pub use imp::{cancel_menu, clear, ensure, is_ready, sync};
+pub use imp::{cancel_menu, clear, ensure, is_modal, is_ready, release, sync};
 
 #[cfg(windows)]
 mod imp {
@@ -314,6 +325,7 @@ mod imp {
                 });
             }
         });
+        crate::browser::layer_keys(app, &window);
         let layer = window.hwnd().map_err(|e| msg(e.to_string()))?.0 as usize;
         let owner = main.hwnd().map_err(|e| msg(e.to_string()))?.0 as usize;
         app.run_on_main_thread(move || {
@@ -384,6 +396,33 @@ mod imp {
     /// Whether the layer can show things (main thread).
     pub fn is_ready() -> bool {
         READY.load(Ordering::SeqCst) && !LAYER.get().is_null()
+    }
+
+    /// Whether something modal has the keyboard (main thread).
+    pub fn is_modal() -> bool {
+        MODAL.get()
+    }
+
+    /// Gives the layer the keyboard, if Relay has it.
+    pub fn focus() {
+        let (layer, owner) = (LAYER.get(), OWNER.get());
+        // SAFETY: main thread; Relay's own windows.
+        unsafe {
+            if !layer.is_null() && GetForegroundWindow() == owner {
+                SetForegroundWindow(layer);
+            }
+        }
+    }
+
+    /// Gives the keyboard back to Relay's window, if the layer has it.
+    pub fn release() {
+        let (layer, owner) = (LAYER.get(), OWNER.get());
+        // SAFETY: main thread; Relay's own windows.
+        unsafe {
+            if !layer.is_null() && GetForegroundWindow() == layer {
+                SetForegroundWindow(owner);
+            }
+        }
     }
 
     /// Relay's window moved or changed size: the layer follows, unless something modal holds it where it is.

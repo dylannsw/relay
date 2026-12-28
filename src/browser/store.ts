@@ -593,6 +593,7 @@ function onKey(action: BrowserKey) {
     case "splitTabs": return splitWithNeighbour();
     case "unsplitTabs": return unsplitInFront();
     case "copyLink": return copyLinkInFront();
+    case "find": return void import("./find").then((m) => m.openFind());
     case "reopenTab": return reopenTab();
     case "reload": return command("reload");
   }

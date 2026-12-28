@@ -7,6 +7,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { NativeTabHoverCard } from "@/components/browser/tab-card";
 import { PageMenu } from "@/components/browser/browser-menu";
+import { FindBar } from "@/components/browser/find-bar";
 import { PermissionCard } from "@/components/browser/permission-card";
 import { SiteSettings } from "@/components/browser/site-settings";
 import { LayerToasts } from "@/components/browser/layer-toasts";
@@ -26,6 +27,7 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <NativeTabHoverCard />
     <PageMenu />
+    <FindBar />
     <PermissionCard />
     <SiteSettings />
     <LayerToasts />

@@ -102,7 +102,7 @@ export interface BrowserMedia {
 export type MediaAction = "play" | "pause" | "seek" | "mute" | "unmute" | "pip" | "next" | "previous";
 
 /** A Relay shortcut pressed while a page had focus. */
-export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "unloadOtherTabs" | "splitTabs" | "unsplitTabs" | "copyLink" | "reopenTab" | "history" | "downloads" | "reload";
+export type BrowserKey = "newTab" | "address" | "close" | "nextTab" | "prevTab" | "commandBar" | "addTask" | "unloadOtherTabs" | "splitTabs" | "unsplitTabs" | "copyLink" | "reopenTab" | "history" | "downloads" | "reload" | "find";
 export type DownloadAction = "pause" | "resume" | "cancel" | "open" | "openAnyway" | "reveal" | "retry" | "remove";
 export interface BrowserDownload {
   id: string;

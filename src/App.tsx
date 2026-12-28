@@ -32,6 +32,7 @@ import { CLI_NAMES, startAutoCheck } from "@/updater";
 import { cn } from "@/lib/utils";
 import { useHandlers } from "@/lib/handlers";
 import { lazyPage, preloadPages } from "@/lib/lazy-page";
+import { openFind } from "@/browser/find";
 import { browserState, closeTab, copyLinkInFront, focusAddress, newTab, onReloadKey, reopenTab, splitWithNeighbour, unloadOtherTabs, unsplitInFront, activate as activateBrowserTab, useBrowserSelect, useSplitInFront } from "@/browser/store";
 import { BrowserNav } from "@/components/browser/browser-nav";
 import { PaneGrip } from "@/components/browser/pane-grip";
@@ -776,10 +777,10 @@ export default function App() {
       return;
     }
     const action = matchShortcut(e, readerOpen ? "reader" : "list", view.kind);
-    if (action === "unloadOtherTabs" || action === "splitTabs" || action === "unsplitTabs" || action === "copyLink") {
+    if (action === "unloadOtherTabs" || action === "splitTabs" || action === "unsplitTabs" || action === "copyLink" || action === "find") {
       if (view.kind === "browser" && !browserState().drafting && browserState().activeId !== null && !e.repeat && !e.isComposing && !isRecordingShortcut()) {
         e.preventDefault();
-        ({ unloadOtherTabs, splitTabs: splitWithNeighbour, unsplitTabs: unsplitInFront, copyLink: copyLinkInFront })[action]();
+        ({ unloadOtherTabs, splitTabs: splitWithNeighbour, unsplitTabs: unsplitInFront, copyLink: copyLinkInFront, find: openFind })[action]();
       }
       return;
     }
@@ -853,6 +854,7 @@ export default function App() {
       splitTabs: () => {},
       unsplitTabs: () => {},
       copyLink: () => {},
+      find: () => {},
       reopenTab: () => { if (!e.repeat) reopenTab(); },
       history: () => { if (!e.repeat) toggleLibrary("history"); },
       downloads: () => { if (!e.repeat) toggleLibrary("downloads"); },

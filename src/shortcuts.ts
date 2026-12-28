@@ -31,6 +31,7 @@ export type ShortcutId =
   | "splitTabs"
   | "unsplitTabs"
   | "copyLink"
+  | "find"
   | "reopenTab"
   | "history"
   | "downloads";
@@ -55,6 +56,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "splitTabs", label: "Open in split view", group: "Browser", key: "alt+shift+x", only: "browser" },
   { id: "unsplitTabs", label: "Split tabs", group: "Browser", key: "alt+shift+z", only: "browser" },
   { id: "reopenTab", label: "Reopen closed tab", group: "Browser", key: "ctrl+shift+t" },
+  { id: "find", label: "Find in page", group: "Browser", key: "ctrl+f", only: "browser" },
   { id: "copyLink", label: "Copy page link", group: "Browser", key: "ctrl+shift+c", only: "browser" },
   { id: "history", label: "Open history", group: "Browser", key: "ctrl+h" },
   { id: "downloads", label: "Open downloads", group: "Browser", key: "ctrl+j" },
@@ -97,7 +99,7 @@ export const FIXED_SHORTCUTS: { label: string; key: string }[] = [
 ];
 
 /** The shortcuts that also work while a web page has focus, where Rust sees the keys (browser.rs's REBINDABLE). */
-const PAGE_SHORTCUTS: ShortcutId[] = ["unloadOtherTabs", "splitTabs", "unsplitTabs", "commandBar", "addTask", "history", "downloads", "copyLink", "reopenTab"];
+const PAGE_SHORTCUTS: ShortcutId[] = ["find", "unloadOtherTabs", "splitTabs", "unsplitTabs", "commandBar", "addTask", "history", "downloads", "copyLink", "reopenTab"];
 
 const DEFS = new Map(SHORTCUTS.map((d) => [d.id, d]));
 /** Keys a shortcut can't use: they already mean something everywhere. */

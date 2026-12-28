@@ -16,6 +16,8 @@
 //! (a tab out of sight long enough was unloaded; showing it again reloads its page).
 
 #[cfg(windows)]
+mod find;
+#[cfg(windows)]
 mod notices;
 #[cfg(windows)]
 mod policy;
@@ -354,6 +356,58 @@ pub async fn browser_command(app: AppHandle, id: u32, action: String) -> Result<
 #[tauri::command]
 pub async fn browser_zoom(app: AppHandle, id: u32, action: String) -> Result<()> {
     imp::run_wait(&app, move |app| imp::zoom(app, id, &action)).await
+}
+
+/// Searches the page of `tab`, on screen, for `text` (browser/find.rs). Sent by the find bar as it opens, with
+/// no text, and as it's typed in.
+#[tauri::command]
+pub async fn browser_find(app: AppHandle, tab: u32, text: String) -> Result<()> {
+    #[cfg(windows)]
+    return imp::run_wait(&app, move |app| find::search(app, tab, &text)).await;
+    #[cfg(not(windows))]
+    {
+        let _ = (app, tab, text);
+        Ok(())
+    }
+}
+
+/// The next match in `tab`'s page, or the one before (`back`).
+#[tauri::command]
+pub async fn browser_find_step(app: AppHandle, tab: u32, back: bool) -> Result<()> {
+    #[cfg(windows)]
+    return imp::run_wait(&app, move |_| {
+        find::step(Some(tab), back);
+        Ok(())
+    })
+    .await;
+    #[cfg(not(windows))]
+    {
+        let _ = (app, tab, back);
+        Ok(())
+    }
+}
+
+/// The find bar was closed: the keyboard goes back to the page.
+#[tauri::command]
+pub async fn browser_find_close(app: AppHandle, tab: u32) -> Result<()> {
+    #[cfg(windows)]
+    return imp::run_wait(&app, move |_| {
+        find::close(tab);
+        Ok(())
+    })
+    .await;
+    #[cfg(not(windows))]
+    {
+        let _ = (app, tab);
+        Ok(())
+    }
+}
+
+/// Relay's shortcuts work in the menu layer too, while something in it has the keyboard (the find bar).
+#[cfg(windows)]
+pub fn layer_keys(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let app = app.clone();
+    let _ = window.with_webview(move |w| imp::layer_keys(&app, &w.controller()));
 }
 
 /// Makes `id` the tab in front; `focus` moves keyboard focus into the page. `alone`: it isn't half of a
@@ -884,6 +938,24 @@ mod imp {
 
     pub(super) fn tab_parts(id: u32) -> Option<(ICoreWebView2Controller, ICoreWebView2)> {
         with(|b| b.tabs.get(&id).map(|t| (t.controller.clone(), t.webview.clone())))
+    }
+
+    pub(super) fn environment() -> Option<ICoreWebView2Environment> {
+        with(|b| b.env.clone())
+    }
+
+    /// The generation of tab `id`'s page, if it's on screen with nothing over it.
+    pub(super) fn on_screen_generation(id: u32) -> Option<u32> {
+        let generation = with(|b| b.instances.get(&id).map(|i| i.generation))?;
+        foreground(id, generation, false).then_some(generation)
+    }
+
+    /// Gives the keyboard to tab `id`'s page.
+    pub(super) fn focus_page(id: u32) {
+        if let Some((controller, _)) = tab_parts(id) {
+            // SAFETY: main thread.
+            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+        }
     }
 
     /// Calls `then` with the tabs' environment, making it first if need be.
@@ -1515,6 +1587,7 @@ mod imp {
                     eprintln!("browser: couldn't set YouTube's theater mode: {e}");
                 }
                 super::policy::cancel(Some(id));
+                super::find::cancel(Some(id));
                 cancel_menu(Some(id));
                 with(|b| {
                     if let Some(i) = b.instances.get_mut(&id) {
@@ -1744,7 +1817,7 @@ mod imp {
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
                 let Some(action) = shortcut(key) else { return Ok(()) };
-                if matches!(action, "unloadOtherTabs" | "splitTabs" | "unsplitTabs" | "copyLink" | "reopenTab" | "history" | "downloads" | "reload") {
+                if matches!(action, "unloadOtherTabs" | "splitTabs" | "unsplitTabs" | "copyLink" | "reopenTab" | "history" | "downloads" | "reload" | "find") {
                     let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                     if args.PhysicalKeyStatus(&mut status).is_err() { return Ok(()); }
                     if status.WasKeyDown.as_bool() { args.SetHandled(true)?; return Ok(()); }
@@ -1753,6 +1826,12 @@ mod imp {
                     return Ok(());
                 }
                 args.SetHandled(true)?;
+                let action = match action {
+                    "findNext" | "findPrevious" if super::find::step(Some(id), action == "findPrevious") => return Ok(()),
+                    // With nothing searched for yet, they open the bar.
+                    "findNext" | "findPrevious" => "find",
+                    _ => action,
+                };
                 // Shortcuts that type into Relay take the keyboard back from the page.
                 if matches!(action, "newTab" | "address" | "commandBar" | "addTask" | "history" | "downloads") {
                     focus_relay(&handle);
@@ -1763,6 +1842,46 @@ mod imp {
             &mut token,
         )?;
         Ok(())
+    }
+
+    /// The keys pressed in the menu layer that are Relay's. Something modal there (a menu) has every key to itself.
+    pub fn layer_keys(app: &AppHandle, controller: &ICoreWebView2Controller) {
+        let handle = app.clone();
+        let mut token = 0i64;
+        let pressed = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: main thread, within the event.
+            unsafe {
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if crate::menu_layer::is_modal() || (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) {
+                    return Ok(());
+                }
+                let mut key = 0u32;
+                args.VirtualKey(&mut key)?;
+                let Some(action) = shortcut(key) else { return Ok(()) };
+                args.SetHandled(true)?;
+                if matches!(action, "findNext" | "findPrevious") {
+                    super::find::step(None, action == "findPrevious");
+                    return Ok(());
+                }
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                args.PhysicalKeyStatus(&mut status)?;
+                if status.WasKeyDown.as_bool() {
+                    return Ok(());
+                }
+                if matches!(action, "newTab" | "address" | "commandBar" | "addTask" | "history" | "downloads") {
+                    crate::menu_layer::release();
+                    focus_relay(&handle);
+                }
+                let _ = handle.emit_to("main", "browser-key", action);
+            }
+            Ok(())
+        }));
+        // SAFETY: main thread; the layer's own webview.
+        if let Err(e) = unsafe { controller.add_AcceleratorKeyPressed(&pressed, &mut token) } {
+            eprintln!("layer: no shortcuts: {e}");
+        }
     }
 
     pub fn set_loading_background([r, g, b]: [u8; 3]) {
@@ -2081,11 +2200,11 @@ mod imp {
 
     /// Relay's shortcuts that work with a page in focus and can be rebound in Settings (shortcuts.ts's
     /// `PAGE_SHORTCUTS`). The browser's own keys in `shortcut` are fixed.
-    const REBINDABLE: [&str; 9] = ["unloadOtherTabs", "splitTabs", "unsplitTabs", "commandBar", "addTask", "history", "downloads", "copyLink", "reopenTab"];
+    const REBINDABLE: [&str; 10] = ["find", "unloadOtherTabs", "splitTabs", "unsplitTabs", "commandBar", "addTask", "history", "downloads", "copyLink", "reopenTab"];
 
     /// The Relay action for a key pressed in a page, if it's one of Relay's.
     fn shortcut(key: u32) -> Option<&'static str> {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F5, VK_F6, VK_MENU, VK_SHIFT, VK_TAB};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F3, VK_F5, VK_F6, VK_MENU, VK_SHIFT, VK_TAB};
         // SAFETY: reads the keyboard state of this thread's current message.
         let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
         let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
@@ -2103,6 +2222,10 @@ mod imp {
         // reload the interface itself), so the tab's loading state follows.
         if key == VK_F5 as u32 || (ctrl && key == b'R' as u32) {
             return Some("reload");
+        }
+        // The browser's own keys for these would bring up its own find box.
+        if (key == VK_F3 as u32 && !ctrl) || (ctrl && key == b'G' as u32) {
+            return Some(if shift { "findPrevious" } else { "findNext" });
         }
         if !ctrl {
             return None;
@@ -2996,6 +3119,7 @@ mod imp {
                 }
             }
         }
+        super::find::settle();
         let focus = with(|b| {
             if b.covered {
                 return None;
@@ -4128,6 +4252,93 @@ mod imp {
             close(40).unwrap();
             close(12).unwrap();
             assert!(with(|b| b.tabs.is_empty() && b.instances.is_empty() && b.blank.is_none() && !b.making_blank));
+            with(|b| b.env = None);
+            window.destroy().unwrap();
+        }
+
+        /// Searches a real page: the count, going round the matches, and everything that ends it.
+        #[test]
+        #[ignore = "requires a Windows desktop and WebView2"]
+        #[allow(deprecated)]
+        fn native_find() {
+            use super::super::find;
+            use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = tauri::generate_context!();
+            ctx.config_mut().app.windows.clear();
+            ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
+            let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config"), dir.path().join("documents")).unwrap();
+            app.manage(std::sync::Arc::new(state));
+            let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
+                .visible(false)
+                .focused(false)
+                .data_directory(dir.path().join("shell"))
+                .additional_browser_args(super::super::WEBVIEW_ARGS)
+                .build()
+                .unwrap();
+            let handle = app.handle().clone();
+            let told = Arc::new(std::sync::Mutex::new((0u32, 0i32, 0i32)));
+            let closed = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+            let (t, c) = (told.clone(), closed.clone());
+            app.listen_any("browser-find-count", move |e| *t.lock().unwrap() = serde_json::from_str(e.payload()).unwrap());
+            app.listen_any("browser-find-closed", move |e| c.lock().unwrap().push(serde_json::from_str(e.payload()).unwrap()));
+            let pump = |app: &mut tauri::App, what: &str, ready: &dyn Fn() -> bool| {
+                let start = Instant::now();
+                while !ready() {
+                    assert!(start.elapsed() < Duration::from_secs(10), "timed out: {what}, last told {:?}", told.lock().unwrap());
+                    app.run_iteration(|_, _| {});
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            create_env(&handle).unwrap();
+            pump(&mut app, "environment", &|| with(|b| b.env.is_some()));
+            let whole = Bounds { x: 0, y: 0, width: 800, height: 600, radius: 10 };
+            for id in [1, 2] {
+                create_tab(&handle, id, "about:blank".into(), None).unwrap();
+                pump(&mut app, "tab", &|| with(|b| b.tabs.contains_key(&id) && b.instances[&id].navigation.is_none()));
+            }
+            layout(vec![Pane { tab: 1, bounds: whole }], None).unwrap();
+            activate(&handle, 1, false, true).unwrap();
+            let filled = std::rc::Rc::new(std::cell::Cell::new(false));
+            let done = filled.clone();
+            devtools(1, "Runtime.evaluate", serde_json::json!({ "expression": "document.body.innerHTML = '<p>Apple pear</p><p>apple</p><p>plum APPLE</p>'; 1" }), move |_| done.set(true));
+            pump(&mut app, "page", &|| filled.get());
+            let at = |app: &mut tauri::App, what: &str, wanted: (u32, i32, i32)| pump(app, &format!("{what} {wanted:?}"), &|| *told.lock().unwrap() == wanted);
+
+            assert!(find::search(&handle, 2, "").is_err(), "a page out of sight");
+            find::search(&handle, 1, "").unwrap();
+            assert!(!find::step(Some(1), false), "nothing searched for yet");
+            find::search(&handle, 1, "apple").unwrap();
+            at(&mut app, "found", (1, 1, 3));
+            for (back, to) in [(false, 2), (false, 3), (false, 1), (true, 3)] {
+                assert!(find::step(Some(1), back));
+                at(&mut app, "stepped", (1, to, 3));
+            }
+            find::search(&handle, 1, "applex").unwrap();
+            at(&mut app, "none", (1, 0, 0));
+            find::search(&handle, 1, "pear").unwrap();
+            at(&mut app, "another", (1, 1, 1));
+
+            // Covered by the command bar, another tab shown, another page loaded: each ends it, and says so once.
+            cover(&handle, true).unwrap();
+            pump(&mut app, "covered", &|| closed.lock().unwrap().len() == 1);
+            cover(&handle, false).unwrap();
+            find::search(&handle, 1, "pear").unwrap();
+            activate(&handle, 2, false, true).unwrap();
+            pump(&mut app, "switched", &|| closed.lock().unwrap().len() == 2);
+            activate(&handle, 1, false, true).unwrap();
+            find::search(&handle, 1, "pear").unwrap();
+            command(&handle, 1, "reload").unwrap();
+            pump(&mut app, "reloaded", &|| closed.lock().unwrap().len() == 3);
+            // Closed by its own bar, it isn't told again.
+            pump(&mut app, "settled", &|| with(|b| b.instances[&1].navigation.is_none()));
+            find::search(&handle, 1, "").unwrap();
+            find::close(1);
+            assert!(!find::step(None, false));
+            assert_eq!(*closed.lock().unwrap(), [1, 1, 1]);
+            close(1).unwrap();
+            close(2).unwrap();
             with(|b| b.env = None);
             window.destroy().unwrap();
         }
