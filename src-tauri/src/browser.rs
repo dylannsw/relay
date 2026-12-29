@@ -16,6 +16,7 @@
 //! (a tab out of sight long enough was unloaded; showing it again reloads its page).
 
 #[cfg(windows)]
+mod alt_keys;
 mod find;
 #[cfg(windows)]
 mod notices;
@@ -1075,13 +1076,16 @@ mod imp {
     /// A tab's window. WebView2 doesn't say which button opened a link, but Windows tells a window of each
     /// button pressed in the windows inside it, and so in the page.
     unsafe extern "system" fn host_proc(hwnd: windows_sys::Win32::Foundation::HWND, message: u32, w: usize, l: isize) -> isize {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_CREATE, WM_DESTROY, WM_MBUTTONDOWN, WM_PARENTNOTIFY};
-        if message == WM_PARENTNOTIFY {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_CREATE, WM_DESTROY, WM_HOTKEY, WM_MBUTTONDOWN, WM_PARENTNOTIFY};
+        match message {
             // (It's told of windows made and destroyed in it too.)
-            match w as u32 & 0xffff {
+            WM_PARENTNOTIFY => match w as u32 & 0xffff {
                 WM_CREATE | WM_DESTROY => {}
                 pressed => MIDDLE_PRESS.set((pressed == WM_MBUTTONDOWN).then(Instant::now)),
-            }
+            },
+            WM_HOTKEY => super::alt_keys::pressed(hwnd, w),
+            WM_DESTROY => super::alt_keys::window_gone(hwnd),
+            _ => {}
         }
         DefWindowProcW(hwnd, message, w, l)
     }
@@ -1795,9 +1799,19 @@ mod imp {
         let handle = app.clone();
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                if let Some(host) = with(|b| b.current(id, generation).then(|| b.tabs.get(&id).map(|t| t.host)).flatten()) {
+                    super::alt_keys::hold(&handle, id, generation, host.0 as _);
+                }
                 if foreground(id, generation, false) && with(|b| b.active != Some(id)) {
                     let _ = handle.emit_to("main", "browser-focused", id);
                 }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        controller.add_LostFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                super::alt_keys::release(id);
                 Ok(())
             })),
             &mut token,
@@ -1826,22 +1840,27 @@ mod imp {
                     return Ok(());
                 }
                 args.SetHandled(true)?;
-                let action = match action {
-                    "findNext" | "findPrevious" if super::find::step(Some(id), action == "findPrevious") => return Ok(()),
-                    // With nothing searched for yet, they open the bar.
-                    "findNext" | "findPrevious" => "find",
-                    _ => action,
-                };
-                // Shortcuts that type into Relay take the keyboard back from the page.
-                if matches!(action, "newTab" | "address" | "commandBar" | "addTask" | "history" | "downloads") {
-                    focus_relay(&handle);
-                }
-                let _ = handle.emit("browser-key", action);
+                run_shortcut(&handle, id, action);
                 Ok(())
             })),
             &mut token,
         )?;
         Ok(())
+    }
+
+    /// Does what one of Relay's shortcuts, pressed in tab `id`'s page, is for.
+    pub(super) fn run_shortcut(app: &AppHandle, id: u32, action: &'static str) {
+        let action = match action {
+            "findNext" | "findPrevious" if super::find::step(Some(id), action == "findPrevious") => return,
+            // With nothing searched for yet, they open the bar.
+            "findNext" | "findPrevious" => "find",
+            _ => action,
+        };
+        // Shortcuts that type into Relay take the keyboard back from the page.
+        if matches!(action, "newTab" | "address" | "commandBar" | "addTask" | "history" | "downloads") {
+            focus_relay(app);
+        }
+        let _ = app.emit("browser-key", action);
     }
 
     /// The keys pressed in the menu layer that are Relay's. Something modal there (a menu) has every key to itself.
@@ -2240,8 +2259,27 @@ mod imp {
         })
     }
 
-    /// Whether a key press is `binding`, written as the interface writes it (shortcuts.ts's `eventToKey`).
+    /// Relay's shortcuts held with Alt and not Ctrl: the action, whether Shift is held too, and the key.
+    pub(super) fn alt_shortcuts() -> Vec<(&'static str, bool, u32)> {
+        with(|b| {
+            b.shortcuts.iter().filter_map(|(id, binding)| match chord(binding)? {
+                Chord { ctrl: false, alt: true, shift, key } => Some((*id, shift, key)),
+                _ => None,
+            }).collect()
+        })
+    }
+
+    /// A shortcut's keys.
+    #[derive(PartialEq)]
+    struct Chord { ctrl: bool, shift: bool, alt: bool, key: u32 }
+
+    /// Whether a key press is `binding`.
     fn shortcut_matches(binding: &str, key: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
+        chord(binding) == Some(Chord { ctrl, shift, alt, key })
+    }
+
+    /// The keys of `binding`, written as the interface writes it (shortcuts.ts's `eventToKey`).
+    fn chord(binding: &str) -> Option<Chord> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
         // The key after the last "+", which may itself be "+".
         let (mods, name) = match binding.strip_suffix("++") {
@@ -2249,32 +2287,32 @@ mod imp {
             None => binding.rsplit_once('+').unwrap_or(("", binding)),
         };
         let function_key = name.len() > 1 && name.starts_with('F');
-        // A key on its own belongs to the page: it types, moves or deletes there.
-        if !ctrl && !alt && !function_key { return false; }
         let held = |name: &str| mods.split('+').any(|m| m == name);
-        if held("ctrl") != ctrl || held("alt") != alt { return false; }
+        let (ctrl, alt) = (held("ctrl"), held("alt"));
+        // A key on its own belongs to the page: it types, moves or deletes there.
+        if !ctrl && !alt && !function_key { return None; }
         // A symbol's binding is the character typed, so Shift is part of the character and not written.
         let mut units = name.encode_utf16();
         if let (Some(unit), None, false) = (units.next(), units.next(), name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)) {
             // SAFETY: reads the current keyboard layout.
             let scan = unsafe { VkKeyScanW(unit) };
-            return scan != -1 && (scan & 0xff) as u32 == key && (scan & 0x100 != 0) == shift;
+            return (scan != -1).then_some(Chord { ctrl, shift: scan & 0x100 != 0, alt, key: (scan & 0xff) as u32 });
         }
-        if held("shift") != shift { return false; }
-        let vk = match name {
+        let key = match name {
             "Space" => 0x20, "Enter" => 0x0d, "Backspace" => 0x08, "Delete" => 0x2e,
             "ArrowLeft" => 0x25, "ArrowUp" => 0x26, "ArrowRight" => 0x27, "ArrowDown" => 0x28,
             "Home" => 0x24, "End" => 0x23, "PageUp" => 0x21, "PageDown" => 0x22,
             s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() => s.as_bytes()[0].to_ascii_uppercase() as u32,
-            s if s.starts_with('F') => match s[1..].parse::<u32>() { Ok(n @ 1..=24) => 0x6f + n, _ => return false },
-            _ => return false,
+            s if s.starts_with('F') => match s[1..].parse::<u32>() { Ok(n @ 1..=24) => 0x6f + n, _ => return None },
+            _ => return None,
         };
-        vk == key
+        Some(Chord { ctrl, shift: held("shift"), alt, key })
     }
 
     pub fn set_shortcuts(mut bindings: HashMap<String, String>) -> Result<()> {
         let shortcuts = REBINDABLE.iter().filter_map(|id| Some((*id, bindings.remove(*id)?))).collect();
         with(|b| b.shortcuts = shortcuts);
+        super::alt_keys::rebind();
         Ok(())
     }
 
@@ -4635,6 +4673,15 @@ mod imp {
             assert!(shortcut_matches("F8", 0x77, false, false, false));
             assert!(!shortcut_matches("Delete", 0x2e, false, false, false), "a key on its own is the page's");
             assert!(!shortcut_matches("k", 'K' as u32, false, false, false), "a key on its own is the page's");
+        }
+
+        #[test]
+        fn only_alt_shortcuts_are_taken_from_the_page() {
+            let bindings = [("splitTabs", "alt+shift+x"), ("find", "ctrl+f"), ("commandBar", "ctrl+alt+d"), ("history", "alt+h"), ("downloads", "")];
+            set_shortcuts(bindings.map(|(id, key)| (id.to_string(), key.to_string())).into()).unwrap();
+            let taken = alt_shortcuts();
+            with(|b| b.shortcuts.clear());
+            assert_eq!(taken, [("splitTabs", true, 'X' as u32), ("history", false, 'H' as u32)]);
         }
 
         #[test]
