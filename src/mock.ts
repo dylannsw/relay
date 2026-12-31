@@ -2,6 +2,7 @@
 // normal browser (`npm run dev`) so the interface can be worked on without
 // signing in to real accounts. The Tauri app never loads this data.
 
+import { siteHost } from "./browser/address";
 import type { BrowserDownload } from "./api";
 import type {
   Account, Attendee, SenderGroup, CalendarConfig, CalendarEvent, CalendarInfo, Config, EditScope, EventChanges, EventColors, HistorySuggestion, HistoryVisit, NewEvent, Folder, ListQuery, MessageDetail,
@@ -649,19 +650,33 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return delay(mockAutofill(String(args.typed)), 10) as Promise<T>;
     case "history_list": {
       const words = String(args.query).toLowerCase().split(/\s+/).filter(Boolean);
-      const before = args.beforeMs == null ? Infinity : Number(args.beforeMs);
+      const { sinceMs, sort } = args.filter as import("./types").HistoryFilter;
+      const byTime = sort === "date" || sort === "lastVisited";
+      const after = args.after == null ? (byTime ? Infinity : 0) : Number(args.after);
       const tz = Number(args.tzOffsetMs);
       const day = (at: number) => Math.floor((at + tz) / 86_400_000);
       const rows = new Map<string, HistoryVisit>();
-      for (const { visits: _, ...v } of mockVisits().sort((a, b) => b.at - a.at)) {
+      for (const v of mockVisits().sort((a, b) => b.at - a.at)) {
+        if (v.at < (sinceMs ?? 0)) continue;
         if (!words.every((w) => bareUrl(v.url).includes(w) || v.title.toLowerCase().includes(w))) continue;
-        const key = `${v.url} ${day(v.at)}`;
-        if (!rows.has(key)) rows.set(key, v);
+        const key = sort === "date" ? `${v.url} ${day(v.at)}` : v.url;
+        const seen = rows.get(key);
+        if (seen) seen.visits++;
+        else rows.set(key, { ...v, visits: 1 });
       }
-      return delay([...rows.values()].filter((v) => v.at < before).slice(0, Number(args.limit)), 40) as Promise<T>;
+      const list = [...rows.values()];
+      if (sort === "visits") list.sort((a, b) => b.visits - a.visits);
+      if (sort === "site") list.sort((a, b) => siteHost(a.url).localeCompare(siteHost(b.url)));
+      const page = byTime ? list.filter((v) => v.at < after) : list.slice(after);
+      return delay(page.slice(0, Number(args.limit)), 40) as Promise<T>;
     }
     case "history_forget":
       mockHistory.splice(0, mockHistory.length, ...mockHistory.filter((h) => bareUrl(h.url).replace(/\/$/, "") !== bareUrl(String(args.url)).replace(/\/$/, "")));
+      return delay(undefined) as Promise<T>;
+    case "history_forget_site":
+      mockHistory.splice(0, mockHistory.length, ...mockHistory.filter((h) => siteHost(h.url) !== siteHost(String(args.url))));
+      return delay(undefined) as Promise<T>;
+    case "browser_forget_site":
       return delay(undefined) as Promise<T>;
     case "history_clear":
       if (args.sinceMs == null) mockHistory.length = 0;

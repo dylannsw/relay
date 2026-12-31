@@ -229,16 +229,33 @@ pub struct MenuItem {
     pub children: Vec<MenuItem>,
 }
 
-/// A row of a sidebar tab's menu (Reload, Unload...), as the interface lists it.
+/// A row of one of Relay's own row menus (a sidebar tab's, a Library row's), as the interface lists it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SidebarMenuRow {
+pub struct MenuRow {
     pub id: i32,
     pub name: String,
     pub label: String,
     pub enabled: bool,
     #[serde(default)]
     pub separator: bool,
+    /// Not empty: the row opens a submenu of these.
+    #[serde(default)]
+    pub children: Vec<MenuRow>,
+}
+
+impl From<MenuRow> for MenuItem {
+    fn from(r: MenuRow) -> Self {
+        let kind = if r.separator {
+            "separator"
+        } else if r.children.is_empty() {
+            "command"
+        } else {
+            "submenu"
+        };
+        let children = r.children.into_iter().map(MenuItem::from).collect();
+        Self { id: r.id, name: r.name, label: r.label, kind, enabled: r.enabled, checked: false, shortcut: String::new(), children }
+    }
 }
 
 /// A page's right-click menu, for the menu layer to draw in Relay's own style, in a window above the
@@ -247,7 +264,6 @@ pub struct SidebarMenuRow {
 #[serde(rename_all = "camelCase")]
 pub struct TabMenu {
     pub request: u32,
-    pub tab: u32,
     /// Where it was asked for, in physical pixels of the window's client area: the pointer's tip for a
     /// right-click, so the menu opens to its bottom right.
     pub x: i32,
@@ -255,7 +271,7 @@ pub struct TabMenu {
     pub items: Vec<MenuItem>,
     /// Set on a picture with a web address: Save Image to Bookmarks.
     pub save_image: Option<SaveImage>,
-    /// A sidebar tab's own menu (Relay's rows), not the page's: chosen rows go back to the interface.
+    /// A row's menu in the sidebar (Relay's rows), not the page's: chosen rows go back to the interface.
     pub sidebar: bool,
 }
 
@@ -265,12 +281,35 @@ pub fn page_shown() -> bool {
     TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A sidebar tab's right-click menu, drawn in the same layer as a page's, so the page beneath stays live
-/// and uncovered. False when the layer isn't ready: the interface draws the menu itself. A chosen row
-/// comes back to the main window as `browser-tab-menu` (tab, row id).
+/// The right-click menu of a row in the sidebar (a tab's, or with no `tab` a Library row's), drawn in the same
+/// layer as a page's, so the page beneath stays live and uncovered. False when the layer isn't ready: the
+/// interface draws the menu itself. A chosen row comes back to the main window as `browser-row-menu`
+/// (`key`, row id). A tab's menu goes when its tab does.
 #[tauri::command]
-pub async fn browser_sidebar_menu(app: AppHandle, tab: u32, x: i32, y: i32, rows: Vec<SidebarMenuRow>) -> Result<bool> {
-    imp::run_wait(&app, move |app| imp::sidebar_menu(app, tab, x, y, rows)).await
+pub async fn browser_row_menu(app: AppHandle, key: u32, tab: Option<u32>, x: i32, y: i32, rows: Vec<MenuRow>) -> Result<bool> {
+    imp::run_wait(&app, move |app| imp::row_menu(app, key, tab, x, y, rows)).await
+}
+
+/// Deletes what the site `url` is on has stored: its cookies, and its local storage, databases and workers.
+#[tauri::command]
+pub async fn browser_forget_site(app: AppHandle, url: String) -> Result<()> {
+    #[cfg(windows)]
+    return imp::forget_site(&app, &url).await;
+    #[cfg(not(windows))]
+    { let _ = (app, url); Err(crate::error::msg("Browser unavailable")) }
+}
+
+/// The origins a page's site can have stored things under: http and https, with and without `www.`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn site_origins(url: &str) -> Result<Vec<String>> {
+    let url = web_url(url)?;
+    let host = url.host_str().ok_or_else(|| crate::error::msg("Not a web address."))?;
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let mut hosts = vec![host.strip_prefix("www.").unwrap_or(host).to_string()];
+    if url.domain().is_some_and(|d| d.contains('.')) {
+        hosts.push(format!("www.{}", hosts[0]));
+    }
+    Ok(hosts.iter().flat_map(|h| ["https", "http"].map(|scheme| format!("{scheme}://{h}{port}"))).collect())
 }
 
 /// The interface's answer to `browser-menu`: the row chosen, or `None` when the menu closed. The layer's page
@@ -1130,25 +1169,38 @@ mod imp {
         }
     }
 
-    // Open a blank, hidden controller on the browser environment. This works even
-    // immediately after startup, without ever clearing Tauri's own profile.
-    pub async fn clear(app: &AppHandle, permissions_only: bool) -> Result<()> {
-        struct Hidden(HWND, Option<ICoreWebView2Controller>);
-        impl Drop for Hidden {
-            fn drop(&mut self) {
-                unsafe {
-                    if let Some(c) = self.1.take() {
-                        let _ = c.Close();
-                    }
-                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0 .0 as _);
+    /// A blank controller nobody sees, for work on the tabs' profile that belongs to no tab. Closed when dropped,
+    /// which mustn't happen inside one of its own callbacks: that crashes WebView2.
+    struct Hidden(HWND, Option<ICoreWebView2Controller>);
+
+    thread_local! {
+        /// The hidden controllers at work, by the number `with_hidden` gave each.
+        static HIDDEN: RefCell<HashMap<u32, Hidden>> = RefCell::new(HashMap::new());
+    }
+    static NEXT_HIDDEN: AtomicU32 = AtomicU32::new(1);
+
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            unsafe {
+                if let Some(c) = self.1.take() {
+                    let _ = c.Close();
                 }
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0 .0 as _);
             }
         }
+    }
+
+    /// Runs `work` with a hidden controller on the browser environment, and waits for what it sends; the controller
+    /// goes after that, or when it took too long. This works even immediately after startup, without ever touching
+    /// Tauri's own profile.
+    async fn with_hidden(
+        app: &AppHandle,
+        what: &'static str,
+        work: impl FnOnce(ICoreWebView2, tokio::sync::oneshot::Sender<Result<()>>) -> windows::core::Result<()> + Send + 'static,
+    ) -> Result<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let serial = NEXT_HIDDEN.fetch_add(1, Ordering::Relaxed);
         run_wait(app, move |app| {
-            if with(|b| !b.instances.is_empty() || !b.unloaded.is_empty()) {
-                return Err(msg("Close your browser tabs first."));
-            }
             with_env(
                 app,
                 Box::new(move |app, env| {
@@ -1159,24 +1211,12 @@ mod imp {
                         result?;
                         let Some(controller) = controller else { return Err(E_POINTER.into()) };
                         guard.1 = Some(controller.clone());
-                        let kinds = if permissions_only {
-                            COREWEBVIEW2_BROWSING_DATA_KINDS_SETTINGS
-                        } else {
-                            COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE
-                        };
-                        unsafe {
+                        let webview = unsafe {
                             controller.SetIsVisible(false)?;
-                            let profile = tab_profile(&controller.CoreWebView2()?)?.cast::<ICoreWebView2Profile2>()?;
-                            profile.ClearBrowsingData(
-                                kinds,
-                                &ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
-                                    if result.is_ok() && !permissions_only { favicon::clear_cache(); }
-                                    let _ = tx.send(result.map_err(|e| msg(e.to_string())));
-                                    drop(guard);
-                                    Ok(())
-                                })),
-                            )
-                        }
+                            controller.CoreWebView2()?
+                        };
+                        HIDDEN.with(|h| h.borrow_mut().insert(serial, guard));
+                        work(webview, tx)
                     }));
                     if let Err(e) = unsafe { create_controller(env, hwnd, None, &handler) } {
                         eprintln!("browser: couldn't open the browser profile: {e}");
@@ -1185,10 +1225,91 @@ mod imp {
             )
         })
         .await?;
-        tokio::time::timeout(Duration::from_secs(60), rx)
-            .await
-            .map_err(|_| msg("Clearing the browser profile timed out."))?
-            .map_err(|_| msg("Could not clear the browser profile."))?
+        let done = tokio::time::timeout(Duration::from_secs(60), rx).await;
+        run_wait(app, move |_| {
+            let hidden = HIDDEN.with(|h| h.borrow_mut().remove(&serial));
+            drop(hidden);
+            Ok(())
+        })
+        .await?;
+        done.map_err(|_| msg(format!("{what} timed out.")))?.map_err(|_| msg(format!("{what} failed.")))?
+    }
+
+    pub async fn clear(app: &AppHandle, permissions_only: bool) -> Result<()> {
+        run_wait(app, |_| {
+            if with(|b| !b.instances.is_empty() || !b.unloaded.is_empty()) {
+                return Err(msg("Close your browser tabs first."));
+            }
+            Ok(())
+        })
+        .await?;
+        with_hidden(app, "Clearing the browser profile", move |webview, tx| unsafe {
+            let kinds = if permissions_only { COREWEBVIEW2_BROWSING_DATA_KINDS_SETTINGS } else { COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE };
+            tab_profile(&webview)?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingData(
+                kinds,
+                &ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                    if result.is_ok() && !permissions_only { favicon::clear_cache(); }
+                    let _ = tx.send(result.map_err(|e| msg(e.to_string())));
+                    Ok(())
+                })),
+            )
+        })
+        .await
+    }
+
+    /// Deletes a site's cookies and stored data, whether or not a tab is open on it: over http and https, with
+    /// and without `www.`. Its answers to permission prompts stay, as they're the user's own.
+    pub async fn forget_site(app: &AppHandle, url: &str) -> Result<()> {
+        let origins = super::site_origins(url)?;
+        with_hidden(app, "Forgetting the site", move |webview, tx| unsafe {
+            let cookies = tab_profile(&webview)?.cast::<ICoreWebView2Profile5>()?.CookieManager()?;
+            // Every answer holds a share of this: the last one to go tells how it went.
+            struct Job {
+                sender: Option<tokio::sync::oneshot::Sender<Result<()>>>,
+                failed: RefCell<Option<String>>,
+            }
+            impl Drop for Job {
+                fn drop(&mut self) {
+                    if let Some(tx) = self.sender.take() {
+                        let _ = tx.send(self.failed.take().map_or(Ok(()), |e| Err(msg(e))));
+                    }
+                }
+            }
+            let job = std::rc::Rc::new(Job { sender: Some(tx), failed: RefCell::new(None) });
+            for origin in origins {
+                // The cookies the site would be sent, a parent domain's among them, which DevTools leaves.
+                let (share, cleaner) = (job.clone(), cookies.clone());
+                let started = cookies.GetCookies(&HSTRING::from(origin.as_str()), &GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+                    let deleted = result.and_then(|_| {
+                        let Some(list) = list else { return Ok(()) };
+                        let mut count = 0;
+                        list.Count(&mut count)?;
+                        (0..count).try_for_each(|i| cleaner.DeleteCookie(&list.GetValueAtIndex(i)?))
+                    });
+                    if let Err(e) = deleted {
+                        share.failed.replace(Some(e.to_string()));
+                    }
+                    Ok(())
+                })));
+                let share = job.clone();
+                let params = serde_json::json!({ "origin": origin, "storageTypes": "all" }).to_string();
+                let started = started.and_then(|_| webview.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Storage.clearDataForOrigin"),
+                    &HSTRING::from(params),
+                    &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _| {
+                        if let Err(e) = result {
+                            share.failed.replace(Some(e.to_string()));
+                        }
+                        Ok(())
+                    })),
+                ));
+                if let Err(e) = started {
+                    job.failed.replace(Some(e.to_string()));
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn open(app: &AppHandle, url: &str) -> Result<u32> {
@@ -1990,8 +2111,11 @@ mod imp {
 
     struct PageMenu {
         request: u32,
-        tab: u32,
-        /// The page's own request, held open until answered; `None` for a sidebar tab's menu.
+        /// The page or tab it's for, which it goes with; `None` for a Library row's.
+        tab: Option<u32>,
+        /// What the interface knows a sidebar row's menu by.
+        key: u32,
+        /// The page's own request, held open until answered; `None` for a sidebar row's menu.
         native: Option<(ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2Deferral)>,
         image: Option<SaveImage>,
         revealed: bool,
@@ -2021,7 +2145,7 @@ mod imp {
 
     /// The menu goes at once, unanswered (its tab closed, navigated or went out of sight): the layer's page drops it.
     pub(super) fn cancel_menu(tab: Option<u32>) {
-        let old = MENU.with(|m| m.borrow_mut().take_if(|p| tab.is_none_or(|id| p.tab == id)));
+        let old = MENU.with(|m| m.borrow_mut().take_if(|p| tab.is_none_or(|id| p.tab == Some(id))));
         if let Some(p) = &old {
             crate::menu_layer::cancel_menu(p.request);
         }
@@ -2044,14 +2168,15 @@ mod imp {
         let pending = PageMenu {
             lifetime: Some(lifetime),
             request,
-            tab,
+            tab: Some(tab),
+            key: 0,
             native: Some((args.clone(), args.GetDeferral()?)),
             image: save_image.clone(),
             revealed: false,
         };
         args.SetHandled(true)?;
         MENU.with(|m| m.replace(Some(pending)));
-        let menu = TabMenu { request, tab, x, y, items, save_image, sidebar: false };
+        let menu = TabMenu { request, x, y, items, save_image, sidebar: false };
         if app.emit_to(crate::menu_layer::LABEL, "browser-menu", &menu).is_err() {
             let _ = args.SetHandled(false);
             cancel_menu(Some(tab));
@@ -2152,12 +2277,13 @@ mod imp {
             match &p.native {
                 Some((args, _)) => unsafe { args.SetSelectedCommandId(command) }.map_err(|e| msg(e.to_string()))?,
                 None => {
-                    let _ = app.emit_to("main", "browser-tab-menu", (tab, command));
+                    let _ = app.emit_to("main", "browser-row-menu", (p.key, command));
                 }
             }
         }
         drop(p);
-        if restore && with(|b| !b.covered && b.placed(tab).is_some()) {
+        let Some(tab) = tab.filter(|_| restore) else { return Ok(()) };
+        if with(|b| !b.covered && b.placed(tab).is_some()) {
             if let Some((controller, _)) = tab_parts(tab) {
                 let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
             }
@@ -2165,31 +2291,20 @@ mod imp {
         Ok(())
     }
 
-    /// Opens a sidebar tab's menu in the layer, at a point in physical pixels of the window's client area.
-    pub fn sidebar_menu(app: &AppHandle, tab: u32, x: i32, y: i32, rows: Vec<super::SidebarMenuRow>) -> Result<bool> {
-        if !crate::menu_layer::is_ready() || with(|b| b.covered || (!b.instances.contains_key(&tab) && !b.unloaded.contains_key(&tab))) {
+    /// Opens a sidebar row's menu in the layer, at a point in physical pixels of the window's client area.
+    pub fn row_menu(app: &AppHandle, key: u32, tab: Option<u32>, x: i32, y: i32, rows: Vec<super::MenuRow>) -> Result<bool> {
+        let gone = |b: &Browser| tab.is_some_and(|id| !b.instances.contains_key(&id) && !b.unloaded.contains_key(&id));
+        if !crate::menu_layer::is_ready() || with(|b| b.covered || gone(b)) {
             return Ok(false);
         }
-        let items = rows
-            .into_iter()
-            .map(|r| MenuItem {
-                id: r.id,
-                name: r.name,
-                label: r.label,
-                kind: if r.separator { "separator" } else { "command" },
-                enabled: r.enabled,
-                checked: false,
-                shortcut: String::new(),
-                children: Vec::new(),
-            })
-            .collect();
+        let items = rows.into_iter().map(MenuItem::from).collect();
         cancel_menu(None);
         let request = NEXT_MENU.fetch_add(1, Ordering::Relaxed);
         let (lifetime, mut closed) = tokio::sync::oneshot::channel();
-        MENU.with(|m| m.replace(Some(PageMenu { request, tab, native: None, image: None, revealed: false, lifetime: Some(lifetime) })));
-        let menu = TabMenu { request, tab, x, y, items, save_image: None, sidebar: true };
+        MENU.with(|m| m.replace(Some(PageMenu { request, tab, key, native: None, image: None, revealed: false, lifetime: Some(lifetime) })));
+        let menu = TabMenu { request, x, y, items, save_image: None, sidebar: true };
         if app.emit_to(crate::menu_layer::LABEL, "browser-menu", &menu).is_err() {
-            cancel_menu(Some(tab));
+            cancel_menu(None);
             return Ok(false);
         }
         // A layer that never draws it must not leave a menu pending.
@@ -2200,7 +2315,7 @@ mod imp {
             }
             let _ = run(&handle, move |_| {
                 if MENU.with(|m| m.borrow().as_ref().is_some_and(|p| p.request == request && !p.revealed)) {
-                    cancel_menu(Some(tab));
+                    cancel_menu(None);
                 }
                 Ok(())
             });
@@ -4381,6 +4496,96 @@ mod imp {
             window.destroy().unwrap();
         }
 
+        /// Forgets one site's cookies and stored data, with a page of it open, and leaves another's alone.
+        #[test]
+        #[ignore = "requires a Windows desktop and WebView2"]
+        #[allow(deprecated)]
+        fn native_forget_site() {
+            use std::io::{Read, Write};
+            use tauri::{WebviewUrl, WebviewWindowBuilder};
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = server.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for stream in server.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    std::thread::spawn(move || {
+                        let _ = stream.read(&mut [0u8; 4096]);
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+                    });
+                }
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = tauri::generate_context!();
+            ctx.config_mut().app.windows.clear();
+            ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
+            let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config"), dir.path().join("documents")).unwrap();
+            app.manage(std::sync::Arc::new(state));
+            let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
+                .visible(false)
+                .focused(false)
+                .data_directory(dir.path().join("shell"))
+                .additional_browser_args(super::super::WEBVIEW_ARGS)
+                .build()
+                .unwrap();
+            let handle = app.handle().clone();
+            let pump = |app: &mut tauri::App, what: &str, ready: &dyn Fn() -> bool| {
+                let start = Instant::now();
+                while !ready() {
+                    assert!(start.elapsed() < Duration::from_secs(15), "timed out: {what}");
+                    app.run_iteration(|_, _| {});
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            create_env(&handle).unwrap();
+            pump(&mut app, "environment", &|| with(|b| b.env.is_some()));
+            // The two names are two sites, both served from here.
+            let sites = [(1, format!("http://localhost:{port}/")), (2, format!("http://127.0.0.1:{port}/"))];
+            let ask = |app: &mut tauri::App, id: u32, script: &str| -> String {
+                let answer = std::rc::Rc::new(RefCell::new(None));
+                let told = answer.clone();
+                devtools(id, "Runtime.evaluate", serde_json::json!({ "expression": script, "returnByValue": true }), move |v| {
+                    told.replace(Some(v.and_then(|v| v.pointer("/result/value").and_then(|v| v.as_str()).map(str::to_owned)).unwrap_or_default()));
+                });
+                pump(app, script, &|| answer.borrow().is_some());
+                let text = answer.take().unwrap();
+                text
+            };
+            // The page is there, and isn't the one marked before a reload.
+            let loaded = |app: &mut tauri::App, id: u32, url: &str| {
+                let start = Instant::now();
+                while ask(app, id, "document.readyState === 'complete' && !window.old ? location.href : ''") != url {
+                    assert!(start.elapsed() < Duration::from_secs(15), "timed out: {url}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            let kept = "document.cookie + '|' + (localStorage.getItem('kept') || '')";
+            for (id, url) in &sites {
+                create_tab(&handle, *id, url.clone(), None).unwrap();
+                pump(&mut app, "tab", &|| with(|b| b.tabs.contains_key(id)));
+                loaded(&mut app, *id, url);
+                ask(&mut app, *id, "document.cookie = 'a=1; max-age=1000'; localStorage.setItem('kept', 'yes'); ''");
+                assert_eq!(ask(&mut app, *id, kept), "a=1|yes");
+            }
+            let done = Arc::new(std::sync::Mutex::new(None));
+            let (told, asked, url) = (done.clone(), handle.clone(), sites[0].1.clone());
+            tauri::async_runtime::spawn(async move {
+                let result = forget_site(&asked, &url).await.map_err(|e| e.to_string());
+                told.lock().unwrap().replace(result);
+            });
+            pump(&mut app, "forgotten", &|| done.lock().unwrap().is_some());
+            assert_eq!(done.lock().unwrap().take().unwrap(), Ok(()));
+            ask(&mut app, 1, "window.old = true; ''");
+            command(&handle, 1, "reload").unwrap();
+            loaded(&mut app, 1, &sites[0].1);
+            assert_eq!(ask(&mut app, 1, kept), "|");
+            assert_eq!(ask(&mut app, 2, kept), "a=1|yes");
+            close(1).unwrap();
+            close(2).unwrap();
+            with(|b| b.env = None);
+            window.destroy().unwrap();
+        }
+
         /// Shows two of Relay's notifications for a moment, and takes them down again.
         #[test]
         #[ignore = "requires a Windows desktop and WebView2"]
@@ -4776,7 +4981,7 @@ mod imp {
     pub fn menu_choose(_: &AppHandle, _: u32, _: Option<i32>, _: bool, _: bool) -> Result<()> {
         Ok(())
     }
-    pub fn sidebar_menu(_: &AppHandle, _: u32, _: i32, _: i32, _: Vec<super::SidebarMenuRow>) -> Result<bool> {
+    pub fn row_menu(_: &AppHandle, _: u32, _: Option<u32>, _: i32, _: i32, _: Vec<super::MenuRow>) -> Result<bool> {
         Ok(false)
     }
     pub fn menu_shown(_: u32) -> Result<()> {

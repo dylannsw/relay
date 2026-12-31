@@ -3,7 +3,6 @@ import { SidebarBrand } from "@/components/title-bar";
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import {
   IconAlertCircle,
-  IconArrowLeft,
   IconBriefcase,
   IconBrandTelegram,
   IconBookmark,
@@ -39,14 +38,12 @@ import {
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
-  useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/shortcut-kbd";
 import { Sprite, type SpriteCue } from "@/components/library/sprite";
-import { setLibrary, toggleLibrary, useLibrary } from "@/library/store";
-import { LibraryPanel } from "@/components/library/library-panel";
+import { setLibrary } from "@/library/store";
 import { useDownloads } from "@/downloads/store";
 import { DownloadCard } from "@/components/downloads/download-card";
 import { MediaCard } from "@/components/browser/media-card";
@@ -65,12 +62,12 @@ import { ArchivedMenu, CodeSidebarItems } from "@/components/code/code-sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnimatePresence, LayoutGroup, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { glide, tabClose, tabSlide } from "@/lib/motion";
-import { activate as activateTab, closeTab, newTab, openTabMenu, reorderTabs, runTabMenu, tabMenuRows, useBrowserSelect } from "@/browser/store";
+import { activate as activateTab, closeTab, newTab, reorderTabs, runTabMenu, tabMenuRows, useBrowserSelect } from "@/browser/store";
 import { TabDragCard, useTabDrag } from "@/components/browser/tab-drag";
 import { SplitCards } from "@/components/browser/split-drop";
 import { settleSplits, splitOf } from "@/browser/split";
-import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
-import { isTauri, type BrowserTabInfo } from "@/api";
+import { RowMenu } from "@/components/browser/row-menu";
+import type { BrowserTabInfo } from "@/api";
 import { TabHoverCards, tabTitle } from "@/components/browser/tab-hover-card";
 import { BrowserFavicon } from "@/components/browser/favicon";
 import { Tip } from "@/components/tip";
@@ -504,25 +501,6 @@ const TAB_EXIT = { opacity: 0, scale: 0.95, marginBottom: "-2.5rem", transition:
 const TAB_EXIT_REDUCED = { opacity: 0, transition: tabClose };
 const TAB_TRANSITION = { duration: 0.18, ease: [0.22, 1, 0.36, 1] as const, layout: tabSlide };
 
-/** Set while Relay draws a tab's menu itself, because the menu layer couldn't (see onTabMenu). */
-let drawTabMenu = false;
-
-/**
- * A tab's menu opens in the menu layer, above the live page, as a page's own menu does: a menu in Relay's
- * HTML would put the page beneath Relay while it's open. Relay draws it only where there's no layer.
- */
-function onTabMenu(e: React.MouseEvent<HTMLElement>, id: number) {
-  if (!isTauri || drawTabMenu) { drawTabMenu = false; return; }
-  e.preventDefault();
-  const target = e.currentTarget;
-  const { clientX, clientY } = e;
-  void openTabMenu(id, clientX, clientY).then((shown) => {
-    if (shown || !target.isConnected) return;
-    drawTabMenu = true;
-    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY }));
-  });
-}
-
 /** What a tab's row holds, and the card it lifts off as while it's dragged. */
 function TabRowContents({ tab: t, active, onOpen }: { tab: BrowserTabInfo; active: boolean; onOpen?: () => void }) {
   return (
@@ -543,11 +521,6 @@ function TabRowContents({ tab: t, active, onOpen }: { tab: BrowserTabInfo; activ
   );
 }
 
-/** The rows of a tab's menu, drawn as it opens, so they're for the tab as it is then. */
-const TabMenuItems = ({ id }: { id: number }) =>
-  tabMenuRows(id).map((r, i) => r.separator ? <ContextMenuSeparator key={`s${i}`} />
-    : <ContextMenuItem key={r.id} disabled={!r.enabled} onSelect={() => runTabMenu(id, r.id)}>{r.label}</ContextMenuItem>);
-
 /**
  * `held`: it's being dragged as a card, so its row is an empty gap. `order`: every tab in turn. The rows
  * slide when it changes; a row redraws for that or for its own tab, not for what another page is doing.
@@ -557,15 +530,12 @@ const BrowserTabRow = memo(function BrowserTabRow({ tab: t, active, held, order,
   const present = useIsPresent();
   const reduce = useReducedMotion();
   return (
-    <ContextMenu onOpenChange={onMenu}><ContextMenuTrigger asChild onContextMenu={(e) => onTabMenu(e, t.id)}><MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
+    <RowMenu tab={t.id} rows={() => tabMenuRows(t.id)} run={(row) => runTabMenu(t.id, row)} onOpenChange={onMenu}><MotionTabRow data-browser-tab={t.id} data-tab-exiting={!present || undefined} inert={!present}
       data-split={split}
       layout="position" layoutDependency={order} initial={{ opacity: 0, scale: 0.85, marginBottom: "0rem" }} animate={{ opacity: 1, scale: 1, marginBottom: "0rem" }}
       exit={reduce ? TAB_EXIT_REDUCED : TAB_EXIT} transition={TAB_TRANSITION} data-tab-held={held || undefined}>
       <TabRowContents tab={t} active={active} onOpen={() => onOpen(t.id)} />
-    </MotionTabRow></ContextMenuTrigger>
-    <ContextMenuContent>
-      <TabMenuItems id={t.id} />
-    </ContextMenuContent></ContextMenu>
+    </MotionTabRow></RowMenu>
   );
 });
 
@@ -682,14 +652,10 @@ function ModeSwitch({ view, onView }: { view: View; onView: (v: View) => void })
 /** The sidebar items' own colour (SidebarMenuButton): softened at rest, full while pointed at. */
 const FOOTER_ICON = "text-sidebar-foreground/70 hover:text-sidebar-foreground";
 
-/** Shows the Library in the sidebar, and is the way back while it's `open`. Zen's icon, which plays as the pointer reaches it. */
-function LibraryButton({ open }: { open: boolean }) {
+/** Opens the Library. Zen's icon, which plays as the pointer reaches it. */
+function LibraryButton() {
   const [cue, setCue] = useState<SpriteCue>(null);
   const next = (kind: "in" | "out" | "play") => setCue((c) => ({ kind, n: (c?.n ?? 0) + 1 }));
-  // The icon comes back at rest: what it played before the Library opened is over.
-  useEffect(() => {
-    if (open) setCue(null);
-  }, [open]);
   // A download's icon has just landed on this button: the icon plays once, as it does for the pointer.
   const { landed } = useDownloads();
   const lastLanded = useRef(landed);
@@ -703,34 +669,31 @@ function LibraryButton({ open }: { open: boolean }) {
         <Button
           variant="ghost"
           size="icon"
-          aria-label={open ? "Close Library" : "Library"}
-          data-library-button={open ? undefined : ""}
-          onClick={() => (open ? setLibrary(false) : toggleLibrary("history"))}
-          onPointerEnter={() => !open && next("in")}
-          onPointerLeave={() => !open && cue?.kind === "in" && next("out")}
+          aria-label="Library"
+          data-library-button=""
+          onClick={() => setLibrary(true, "history")}
+          onPointerEnter={() => next("in")}
+          onPointerLeave={() => cue?.kind === "in" && next("out")}
           className={cn(FOOTER_ICON, "[--sprite-glow:white]")}
         >
-          <IconSwap>{open ? <IconArrowLeft className="size-5" /> : <Sprite svg={librarySprite} size={20} cue={cue} />}</IconSwap>
+          <Sprite svg={librarySprite} size={20} cue={cue} />
         </Button>
       </TooltipTrigger>
       <TooltipContent side="top" align="start">
-        {open ? "Close Library" : "Library"} <ShortcutKbd id="history" />
+        Library <ShortcutKbd id="history" />
       </TooltipContent>
     </Tooltip>
   );
 }
 
 /**
- * The row at the foot of the sidebar: the Library, or in Code the archived sessions, then Settings. While the
- * Library is up (its shortcut opens it in Code too), the way back is in the same place, so the footer itself
- * never moves.
+ * The row at the foot of the sidebar: the Library, or in Code the archived sessions, then Settings.
  */
 function FooterButtons({ coding, onOpenSettings }: { coding: boolean; onOpenSettings: () => void }) {
-  const { open: library } = useLibrary();
   return (
     <div className="flex items-center justify-between">
       {/* The whole button changes between Hub and Code, as Archived opens a menu. */}
-      <IconSwap>{coding && !library ? <ArchivedMenu className={FOOTER_ICON} /> : <LibraryButton open={library} />}</IconSwap>
+      <IconSwap>{coding ? <ArchivedMenu className={FOOTER_ICON} /> : <LibraryButton />}</IconSwap>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button variant="ghost" size="icon" aria-label="Settings" className={FOOTER_ICON} onClick={onOpenSettings}>
@@ -750,27 +713,10 @@ const CodeItems = memo(CodeSidebarItems);
 const Downloads = memo(DownloadCard);
 
 export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings, draftCounts, className }: Props) {
-  const { open: library } = useLibrary();
-  // The Library lives in the sidebar, so asking for it (its shortcut, the command bar, a download card) with the
-  // sidebar folded away brings the sidebar back.
-  const { open: sidebarOpen, setOpen: setSidebarOpen } = useSidebar();
-  useEffect(() => {
-    if (library && !sidebarOpen) setSidebarOpen(true);
-  }, [library]);
   const { openTab } = useHandlers({ openTab: (id: number) => { activateTab(id, true); onView({ kind: "browser" }); } });
   return (
     <Sidebar variant="inset" className={className}>
       <SidebarBrand />
-      {/* The Library takes the sidebar's place between the brand and the footer, which stay put. What it covers
-          stays mounted (so what you folded or unfolded is kept) and fades back in when it closes. */}
-      {library && (
-        <div className="flex min-h-0 flex-1 flex-col animate-in fade-in slide-in-from-right-6 duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
-          <LibraryPanel onBrowse={() => onView({ kind: "browser" })} />
-        </div>
-      )}
-      {/* Only fades: the items inside slide in again by themselves as they show (Hub from the left, Code from
-          the right), and a slide here would add to theirs. */}
-      <div hidden={library} className="flex min-h-0 flex-1 flex-col animate-in fade-in duration-300 ease-(--ease-out-soft) motion-reduce:animate-none">
       {/* Pinned: the items below scroll under it, fading out at the edge like the model list. */}
       <SidebarGroup className={cn(GUTTER, "pb-0 shrink-0")}>
         <ModeSwitch view={view} onView={onView} />
@@ -804,11 +750,10 @@ export function AppSidebar({ accounts, view, onView, onReconnect, onOpenSettings
 
         </div>
       </SidebarContent>
-      </div>
 
       <SidebarFooter className="shrink-0 p-0">
         <Downloads />
-        <MediaCard browsing={view.kind === "browser"} covered={view.kind === "code" || library} onOpen={openTab} />
+        <MediaCard browsing={view.kind === "browser"} covered={view.kind === "code"} onOpen={openTab} />
         {/* Extend the divider through the sidebar's 8px outer padding. */}
         <div aria-hidden className="menu-divider menu-divider-strong -mx-2 shrink-0" />
         <FooterButtons coding={view.kind === "code"} onOpenSettings={onOpenSettings} />

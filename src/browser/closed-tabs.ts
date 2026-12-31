@@ -1,6 +1,7 @@
 // The tabs closed last, for opening them again (store.ts's reopenTab). Kept on this device, so they outlive a restart;
 // clearing history or browser data forgets them.
 
+import { siteHost } from "./address";
 import { validSessionUrl } from "./session";
 
 const KEY = "relay.browser.closed.v1";
@@ -39,6 +40,9 @@ export function takeClosed(): ClosedTab | undefined {
 }
 
 export const hasClosed = () => read().length > 0;
+
+/** Forgets those on a site (siteHost). */
+export const forgetClosedSite = (site: string) => write(read().filter((r) => siteHost(r.url) !== site));
 
 /** Forgets those closed from `since` (milliseconds since 1970) on; null forgets them all. */
 export const forgetClosed = (since: number | null) => write(since === null ? [] : read().filter((r) => r.at < since));

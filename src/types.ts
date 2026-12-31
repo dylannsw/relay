@@ -102,6 +102,14 @@ export interface HistoryConfig {
 export interface HistoryVisit extends HistorySuggestion {
   /** Milliseconds since 1970. */
   at: number;
+  /** How often, in the time listed (on that day, when the list goes by day). */
+  visits: number;
+}
+
+/** What the History panel lists: visits from `sinceMs` on, and in what order. Only `date` repeats a page for each day. */
+export interface HistoryFilter {
+  sinceMs: number | null;
+  sort: "date" | "site" | "visits" | "lastVisited";
 }
 
 /** A visited page offered while typing in the command bar. */

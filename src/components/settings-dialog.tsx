@@ -1,5 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Tabs as TabsPrimitive } from "radix-ui";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toastError } from "@/lib/toast-error";
 import { queueDelete, usePendingDeletes } from "@/lib/undo-delete";
@@ -50,7 +49,6 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { GradientButton } from "@/components/ui/gradient-button";
 import {
   Dialog,
   DialogClose,
@@ -74,11 +72,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { PillTabs } from "@/components/mail-list";
 import { FOLD, RowChevron } from "@/components/sidebar-row";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs";
+import { TabsContent } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { MailWindow } from "@/components/mail-window";
+import { SideWindow, type SidePage } from "@/components/side-window";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { quick, smooth } from "@/lib/motion";
@@ -204,85 +200,27 @@ const SECTIONS = [
   { id: "bookmarks", group: "Features", label: "Bookmarks", icon: IconBookmark },
   { id: "obsidian", group: "Features", label: "Obsidian", icon: IconVault },
 ] as const;
-const GROUPS = [...new Set(SECTIONS.map((x) => x.group))];
 export type SettingsSection = (typeof SECTIONS)[number]["id"];
 type Section = SettingsSection;
-
-/** Brings the selected section into view in the list: a link or a notification can open one that's scrolled away. */
-const showInList = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest" });
+/** (Browser and Code each have a General page.) */
+const PAGES: SidePage[] = SECTIONS.map((x) => ({ ...x, name: x.label === "General" ? `${x.group}: General` : undefined }));
 
 export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn, onOpenChats, signingIn, initialSection }: Props) {
   const [section, setSection] = useState<Section>(initialSection ?? (accounts.length ? SECTIONS[0].id : "google"));
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <MailWindow
-        className="h-[min(90svh,54rem)] sm:max-w-5xl"
-        // The menus' edge in place of the frame's ring: their rim and the dark outline just outside it
-        // (the groove's colour is the same black).
-        frameClassName="border border-(--menu-rim) shadow-[0_0_0_1px_var(--menu-groove)]!"
-        // While a shortcut is being recorded, Escape cancels that rather than closing Settings.
-        onEscapeKeyDown={(e) => isRecordingShortcut() && e.preventDefault()}
-        onInteractOutside={(event) => {
-          if (event.target instanceof Element && event.target.closest("[data-sonner-toaster]")) event.preventDefault();
-        }}
-        onClose={onClose}
-        icon={<IconSettings />}
-        title={<DialogTitle data-label className="truncate text-base font-semibold">Settings</DialogTitle>}
-        footer={
-          <>
-            <span className="truncate px-1.5 text-xs text-muted-foreground">
-              Settings save automatically
-            </span>
-            <GradientButton className="ml-auto" onClick={onClose}>
-              Done
-            </GradientButton>
-          </>
-        }
-      >
-        <DialogDescription className="sr-only">Manage accounts, the Obsidian vault, features, appearance, keyboard shortcuts and updates.</DialogDescription>
-        <Tabs
-          value={section}
-          onValueChange={(v) => setSection(v as Section)}
-          orientation="vertical"
-          className="min-h-0 flex-1 gap-0"
-        >
-          {/* No scroll bar, as in the app sidebar: the rows fade out at an edge with more past it. The
-              outer half of the top and bottom padding stays put rather than scrolling, so they're gone just
-              before the frame's border. */}
-          <ScrollArea hideScrollbar className="h-full w-48 shrink-0 py-1" viewportClassName="fade-scroll px-2 py-1 [--fade-size:--spacing(4)]">
-          <TabsList className="hover-pill-host relative isolate min-h-full w-full items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0">
-            {/* The app sidebar's own rows and hover fill, so the two always look and behave alike. */}
-            <SidebarHoverPill active='[aria-selected="true"]' />
-            {GROUPS.map((group, i) => (
-              <Fragment key={group}>
-                {/* A small heading over each group, dimmer than the rows. */}
-                <span className={cn("px-3 pb-1 text-xs font-medium text-muted-foreground/70 dark:text-muted-foreground/60", i > 0 ? "pt-4" : "pt-1")}>
-                  {group}
-                </span>
-                <SidebarMenu role="presentation">
-                  {SECTIONS.filter((x) => x.group === group).map((x) => (
-                    <SidebarMenuItem key={x.id} role="presentation">
-                      <TabsPrimitive.Trigger
-                        asChild
-                        ref={x.id === section ? showInList : undefined}
-                        value={x.id}
-                        // Browser and Code each have a General page.
-                        aria-label={x.label === "General" ? `${x.group}: General` : undefined}
-                      >
-                        <SidebarMenuButton isActive={x.id === section} className="scroll-my-8 px-3">
-                          <x.icon />
-                          {x.label}
-                        </SidebarMenuButton>
-                      </TabsPrimitive.Trigger>
-                    </SidebarMenuItem>
-                  ))}
-                </SidebarMenu>
-              </Fragment>
-            ))}
-          </TabsList>
-          </ScrollArea>
-          <div aria-hidden className="menu-divider-upright menu-divider-strong shrink-0 self-stretch" />
+    <SideWindow
+      icon={<IconSettings />}
+      title="Settings"
+      description="Manage accounts, the Obsidian vault, features, appearance, keyboard shortcuts and updates."
+      pages={PAGES}
+      page={section}
+      onPage={(id) => setSection(id as Section)}
+      footer={<span className="truncate px-1.5 text-xs text-muted-foreground">Settings save automatically</span>}
+      // While a shortcut is being recorded, Escape cancels that rather than closing Settings.
+      onEscapeKeyDown={(e) => isRecordingShortcut() && e.preventDefault()}
+      onClose={onClose}
+    >
           {/* Radix wraps the content in a `display: table` box that grows to fit unbroken text
               (a long path) instead of truncating it; a block keeps it to the pane's width.
               Fades at its top and bottom like the section list, with the same padding that stays put. */}
@@ -352,9 +290,7 @@ export function SettingsDialog({ accounts, onClose, onAccountsChanged, onSignIn,
             </TabsContent>
           </div>
           </ScrollArea>
-        </Tabs>
-      </MailWindow>
-    </Dialog>
+    </SideWindow>
   );
 }
 

@@ -95,6 +95,17 @@ test("private addresses, ports and fragments never fall through to search", () =
     assert.equal(toUrl(input), null, input);
 });
 
+test("the Library's filter counts whole days, and knows files by their extension", async () => {
+  const { sinceOf, fileKind } = await import("../src/library/filter.ts");
+  const now = new Date(2026, 11, 30, 15, 20).getTime();
+  assert.equal(sinceOf(null, now), null);
+  assert.equal(sinceOf("today", now), new Date(2026, 11, 30).getTime());
+  assert.equal(sinceOf("week", now), new Date(2026, 11, 24).getTime());
+  assert.equal(sinceOf("month", now), new Date(2026, 11, 1).getTime());
+  assert.deepEqual(["Scan.PDF", "a.tar.gz", "setup.exe", "clip.mp4", "README", "x.unknown", ".zip"].map(fileKind),
+    ["documents", "archives", "apps", "video", undefined, undefined, "archives"]);
+});
+
 test("identity distinguishes ports, subdomains, HTTP and internationalized hosts", () => {
   assert.deepEqual(pageLabel("http://www.example.org:8080/", "Page"), {host:"www.example.org:8080", insecure:true, title:"Page"});
   assert.equal(pageLabel("https://b\u00fccher.example", "").host, "xn--bcher-kva.example");
@@ -181,6 +192,7 @@ test("restore, tab menu rows and final close go through the real store", async (
     close: async id => { calls.push(["close", id]); },
     command: async (id, action) => { calls.push(["command", id, action]); },
     unload: async ids => { calls.push(["unload", ids]); return ids; },
+    wake: async id => { calls.push(["wake", id]); },
     layout: async () => {}, setSleep: async () => {},
     onTab: noop, onZoom: noop, onUnloaded: noop, onOpened: noop, onClosed: noop, onKey: noop,
   }, getConfig: async () => ({}) };
@@ -290,14 +302,31 @@ test("restore, tab menu rows and final close go through the real store", async (
     closeTab(browserState().tabs[2].id); reopenTab(); await layoutPage(null);
     assert.deepEqual(open(), kept);
 
-    // The last 25 are kept, and those closed since a time can be forgotten.
-    const { keepClosed, takeClosed, forgetClosed, CLOSED_LIMIT } = await import("../src/browser/closed-tabs.ts");
+    // A page opened behind loads at once, and the one in front stays there.
+    const { openBehind } = store;
+    const front = browserState().activeId;
+    toasts.length = calls.length = 0;
+    await openBehind("https://behind.example/");
+    const behind = browserState().tabs.at(-1);
+    assert.deepEqual([behind.url, behind.loading, !!behind.unloaded, browserState().activeId], ["https://behind.example/", true, false, front]);
+    assert.deepEqual([calls, toasts], [[["open", behind.url], ["wake", behind.id]], ["Opened in a background tab"]]);
+    // With no tab open it's the next one shown, and waits for that.
+    for (const t of [...browserState().tabs]) closeTab(t.id);
+    await layoutPage(null);
+    calls.length = 0;
+    await openBehind("https://first.example/");
+    const only = browserState();
+    assert.deepEqual([only.tabs.length, only.tabs[0].unloaded, only.activeId, calls.map(([c]) => c)], [1, true, only.tabs[0].id, ["open"]]);
+
+    // The last 25 are kept, and those closed since a time or on a site can be forgotten.
+    const { keepClosed, takeClosed, forgetClosed, forgetClosedSite, CLOSED_LIMIT } = await import("../src/browser/closed-tabs.ts");
     for (let i = 0; i < 30; i++) keepClosed({ url: `https://${i}.example/`, title: "" }, 0, i);
     keepClosed({ url: "about:blank", title: "" }, 0);
     forgetClosed(28);
+    forgetClosedSite("20.example");
     const left = [];
     for (let t; (t = takeClosed());) left.push(t.at);
-    assert.deepEqual([CLOSED_LIMIT, left.length, left[0], left.at(-1)], [25, 23, 27, 5]);
+    assert.deepEqual([CLOSED_LIMIT, left.length, left[0], left.at(-1), left.includes(20)], [25, 22, 27, 5, false]);
   } finally {
     hooks.deregister();
     delete globalThis.__relayTestRestoreApi;
@@ -625,4 +654,26 @@ test("the media card keeps to the player you listen to", async () => {
   assert.equal(player([video("jingle", { duration: 3, ended: true }), video("main", { muted: true })]), "main");
   assert.equal(player([video("live", { duration: Infinity }), video("main")]), "live");
   assert.equal(player([video("unplayed", { paused: true, played: { length: 0 } })]), undefined);
+});
+
+test("a history search's @ commands set its order and leave its words", async () => {
+  const { commandAt, readSearch } = await import("../src/library/filter.ts");
+  const read = (text) => { const { words, sort } = readSearch(text); return [words, sort]; };
+  assert.deepEqual(read(""), ["", "date"]);
+  assert.deepEqual(read(" git  hub "), ["git hub", "date"]);
+  assert.deepEqual(read("@site"), ["", "site"]);
+  assert.deepEqual(read("@MostVisit git"), ["git", "visits"]);
+  assert.deepEqual(read("git @recent"), ["git", "lastVisited"]);
+  assert.deepEqual(read("@site @most"), ["", "visits"]);
+  // Not finished: neither an order nor a word.
+  assert.deepEqual(read("git @mo"), ["git", "date"]);
+  assert.deepEqual(read("@"), ["", "date"]);
+  // Not commands: a channel's name, an address, more than a command's name.
+  assert.deepEqual(read("@veritasium"), ["@veritasium", "date"]);
+  assert.deepEqual(read("me@site"), ["me@site", "date"]);
+  assert.deepEqual(read("@sites"), ["@sites", "date"]);
+  assert.deepEqual(commandAt("git @mo", 7), { start: 4, name: "mo" });
+  assert.deepEqual(commandAt("@ git", 1), { start: 0, name: "" });
+  assert.equal(commandAt("@site git", 9), null);
+  assert.equal(commandAt("me@s", 4), null);
 });

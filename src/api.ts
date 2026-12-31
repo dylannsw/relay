@@ -1,4 +1,5 @@
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { MenuRow } from "@/browser/row-menu";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -19,7 +20,7 @@ import type {
   NewEvent,
   Place,
   Config,
-  HistoryConfig,
+  HistoryConfig, HistoryFilter,
   DefaultBrowser,
   WebLink,
   HistorySuggestion,
@@ -72,13 +73,12 @@ export interface BrowserMenuItem {
 /** A page's right-click menu, for Relay to draw in its own style, in the menu layer above the page (browser-menu.tsx). */
 export interface BrowserMenu {
   request: number;
-  tab: number;
   /** Where it was asked for (the pointer's tip, for a right-click), in physical pixels of the window's client area. */
   x: number;
   y: number;
   items: BrowserMenuItem[];
   saveImage: { image: string; page: string; link: string | null } | null;
-  /** A sidebar tab's own menu (Reload, Unload...), not the page's. */
+  /** A sidebar row's menu (a tab's, a Library row's), not the page's. */
   sidebar: boolean;
 }
 
@@ -365,8 +365,10 @@ export const api = {
     fly: (start: { x: number; y: number }, end: { x: number; y: number }) =>
       invoke<boolean>("browser_layer_show", { surface: "fly", data: { start, end }, overPage: true }),
     /** A sidebar tab's menu in the layer, at physical pixels of the window's client area; false when the layer can't show it. */
-    sidebarMenu: (tab: number, x: number, y: number, rows: { id: number; name: string; label: string; enabled: boolean; separator?: boolean }[]) =>
-      invoke<boolean>("browser_sidebar_menu", { tab, x, y, rows }),
+    rowMenu: (key: number, tab: number | null, x: number, y: number, rows: MenuRow[]) =>
+      invoke<boolean>("browser_row_menu", { key, tab, x, y, rows }),
+    /** Deletes the cookies and stored data of the site `url` is on. */
+    forgetSite: (url: string) => call<void>("browser_forget_site", { url }),
     /** What a tab is playing (or was), or null; fails when its page is asleep or doesn't answer. */
     media: (tab: number) => invoke<BrowserMedia | null>("browser_media", { tab }),
     /** `at`: where to seek to, in seconds. False when the page had nothing to do it with. */
@@ -405,10 +407,15 @@ export const api = {
     top: (limit: number) => call<HistorySuggestion[]>("history_top", { limit }),
     /** What to add after `typed` to finish a site or page address from history, or null. */
     autofill: (typed: string) => call<string | null>("history_autofill", { typed }),
-    /** A page of the History panel, newest first, a page once a day; `before` is the last row's `at`. */
-    list: (query: string, before: number | null, limit: number) =>
-      call<HistoryVisit[]>("history_list", { query, beforeMs: before, tzOffsetMs: -new Date().getTimezoneOffset() * 60_000, limit }),
+    /**
+     * A page of the History panel's list. `after` is where it goes on from: the last row's `at` where the newest
+     * come first (`date`, `lastVisited`), otherwise how many rows are shown.
+     */
+    list: (query: string, filter: HistoryFilter, after: number | null, limit: number) =>
+      call<HistoryVisit[]>("history_list", { query, filter, after, tzOffsetMs: -new Date().getTimezoneOffset() * 60_000, limit }),
     forget: (url: string) => call<void>("history_forget", { url }),
+    /** Forgets every page of the site `url` is on. */
+    forgetSite: (url: string) => call<void>("history_forget_site", { url }),
     /** Forgets history from this time (milliseconds since 1970) on; null clears all of it. */
     clear: (sinceMs: number | null) => call<void>("history_clear", { sinceMs }),
     count: () => call<number>("history_count"),

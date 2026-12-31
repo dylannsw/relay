@@ -1,58 +1,14 @@
-// A browser tab's right-click menu (or a sidebar tab's), drawn in Relay's style in the layer: a transparent
+// A browser tab's right-click menu (or a sidebar row's), drawn in Relay's style in the layer: a transparent
 // window of its own above the page (src-tauri/src/menu_layer.rs, its page menu.html). The page beneath stays
 // live the whole time. The menu and its submenus are layer surfaces like any other (src/browser/layer.ts:
 // modal, with Relay's menu entrance and exit), so their frost, region and keyboard come from there.
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import {
-  IconAdjustmentsHorizontal,
-  IconArrowBackUp,
-  IconArrowForwardUp,
-  IconArrowLeft,
-  IconArrowRight,
-  IconBook,
-  IconBookmark,
-  IconClipboard,
-  IconCode,
-  IconCopy,
-  IconCut,
-  IconDeviceFloppy,
-  IconExternalLink,
-  IconHighlight,
-  IconHighlightOff,
-  IconLanguage,
-  IconLink,
-  IconMail,
-  IconMoodSmile,
-  IconPhoto,
-  IconPhotoDown,
-  IconPictureInPicture,
-  IconPlayerPause,
-  IconPlayerPlay,
-  IconPrinter,
-  IconQrcode,
-  IconRefresh,
-  IconRepeat,
-  IconRotate,
-  IconRotateClockwise,
-  IconScreenshot,
-  IconSearch,
-  IconSelectAll,
-  IconShare,
-  IconTextDirectionLtr,
-  IconTextSpellcheck,
-  IconTool,
-  IconVolume,
-  IconVolumeOff,
-  IconX,
-  IconZoomIn,
-  IconZzz,
-  IconLayoutColumns,
-  IconUnlink,
-} from "@tabler/icons-react";
+import { IconBookmark } from "@tabler/icons-react";
 import type { BrowserMenu, BrowserMenuItem } from "@/api";
+import { iconFor } from "@/components/browser/menu-icons";
 import {
   ContextMenu,
   ContextMenuCheckboxItem,
@@ -67,112 +23,6 @@ import {
 } from "@/components/ui/context-menu";
 import { leave, startLayer } from "@/browser/layer";
 
-/**
- * Relay's icon for each of WebView2's own rows, by the row's name: its English label in lower camel case
- * (WebView2 lists no full set; Edge's media and text rows come and go). Keys are the name lowercased with
- * only letters and digits, so a row is also found by its label (`iconFor`).
- */
-const ICONS: Record<string, ComponentType> = {
-  // Page
-  back: IconArrowLeft,
-  forward: IconArrowRight,
-  reload: IconRefresh,
-  saveas: IconDeviceFloppy,
-  print: IconPrinter,
-  createqrcode: IconQrcode,
-  createqrcodeforthispage: IconQrcode,
-  share: IconShare,
-  webcapture: IconScreenshot,
-  inspect: IconCode,
-  inspectelement: IconCode,
-  moretools: IconTool,
-  // Text
-  emoji: IconMoodSmile,
-  emojiandgifs: IconMoodSmile,
-  undo: IconArrowBackUp,
-  redo: IconArrowForwardUp,
-  cut: IconCut,
-  copy: IconCopy,
-  paste: IconClipboard,
-  pasteandmatchstyle: IconClipboard,
-  pasteasplaintext: IconClipboard,
-  selectall: IconSelectAll,
-  copylinktohighlight: IconHighlight,
-  removehighlight: IconHighlightOff,
-  spelling: IconTextSpellcheck,
-  spellcheck: IconTextSpellcheck,
-  spellingandgrammar: IconTextSpellcheck,
-  addtodictionary: IconBook,
-  languagesettings: IconLanguage,
-  writingdirection: IconTextDirectionLtr,
-  translate: IconLanguage,
-  translateselection: IconLanguage,
-  readaloud: IconVolume,
-  readaloudselection: IconVolume,
-  // Links
-  openlinkinnewwindow: IconExternalLink,
-  openlinkinnewtab: IconExternalLink,
-  copylinklocation: IconLink,
-  copylinkaddress: IconLink,
-  copylink: IconLink,
-  copylinktext: IconCopy,
-  copyemailaddress: IconMail,
-  savelinkas: IconDeviceFloppy,
-  // Pictures
-  copyimage: IconCopy,
-  copyimagelocation: IconLink,
-  copyimagelink: IconLink,
-  saveimageas: IconDeviceFloppy,
-  openimageinnewwindow: IconPhoto,
-  openimageinnewtab: IconPhoto,
-  magnifyimage: IconZoomIn,
-  rotateclockwise: IconRotateClockwise,
-  rotatecounterclockwise: IconRotate,
-  // Video and sound
-  play: IconPlayerPlay,
-  pause: IconPlayerPause,
-  mute: IconVolumeOff,
-  unmute: IconVolume,
-  loop: IconRepeat,
-  showallcontrols: IconAdjustmentsHorizontal,
-  showcontrols: IconAdjustmentsHorizontal,
-  pictureinpicture: IconPictureInPicture,
-  savevideoas: IconDeviceFloppy,
-  saveaudioas: IconDeviceFloppy,
-  savemediaas: IconDeviceFloppy,
-  savevideoframeas: IconPhotoDown,
-  copyvideoframe: IconCopy,
-  copyvideoaddress: IconLink,
-  copyaudioaddress: IconLink,
-  copyvideolocation: IconLink,
-  copyaudiolocation: IconLink,
-  copymedialocation: IconLink,
-  openvideoinnewtab: IconExternalLink,
-  openaudioinnewtab: IconExternalLink,
-  openvideoinnewwindow: IconExternalLink,
-  openaudioinnewwindow: IconExternalLink,
-  // A sidebar tab's own rows
-  unload: IconZzz,
-  duplicate: IconCopy,
-  splittabs: IconLayoutColumns,
-  unsplittabs: IconUnlink,
-  closetab: IconX,
-  reopentab: IconArrowBackUp,
-};
-
-const iconKey = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
-
-/** A row's icon: by its name, else by its label (rows WebView2 names generically), else by what it does. */
-function iconFor(it: BrowserMenuItem): ComponentType | undefined {
-  const label = iconKey(it.label);
-  return (
-    ICONS[iconKey(it.name)] ??
-    ICONS[label] ??
-    (label.startsWith("search") ? IconSearch : undefined) ??
-    (it.name === "spellCheck" ? IconTextSpellcheck : undefined)
-  );
-}
-
 /** WebView2's wording where Relay's differs: tabs, not windows. */
 const LABELS: Record<string, string> = {
   openLinkInNewWindow: "Open Link in New Tab",
@@ -183,7 +33,7 @@ const LABELS: Record<string, string> = {
  * Title Case, as Relay's menus are, with small words lowercase ("Save Video as", also before Edge's "…"),
  * and without the "…" Edge puts on some rows that open a dialog and not on others.
  */
-const SMALL = new Set(["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with"]);
+const SMALL = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"]);
 const titleCase = (label: string) =>
   label
     .replace(/\s*(\.\.\.|…)\s*$/, "")
@@ -264,14 +114,17 @@ function closeMenu(command: number | null, save = false, restore = false) {
 function Rows({ items }: { items: BrowserMenuItem[] }) {
   // No separator first, last, or twice in a row.
   const rows = items.filter((it, i, all) => it.kind !== "separator" || (i > 0 && i < all.length - 1 && all[i - 1].kind !== "separator"));
+  // Rows without an icon line up with those that have one, if any has.
+  const icons = rows.some(iconFor);
   return rows.map((it, i) => {
     const label = LABELS[it.name] ?? titleCase(it.label);
     const Icon = iconFor(it);
+    const inset = (icons && !Icon) || undefined;
     if (it.kind === "separator") return <ContextMenuSeparator key={`s${i}`} />;
     if (it.kind === "submenu") {
       return (
         <ContextMenuSub key={it.id}>
-          <ContextMenuSubTrigger inset={!Icon || undefined} disabled={!it.enabled}>{Icon && <Icon />}{label}</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger inset={inset} disabled={!it.enabled}>{Icon && <Icon />}{label}</ContextMenuSubTrigger>
           <ContextMenuSubContent data-page-menu="" data-page-sub="" data-layer="modal" data-layer-motion="">
             <Rows items={it.children} />
           </ContextMenuSubContent>
@@ -280,14 +133,14 @@ function Rows({ items }: { items: BrowserMenuItem[] }) {
     }
     if (it.kind === "check" || it.kind === "radio") {
       return (
-        <ContextMenuCheckboxItem key={it.id} inset={!Icon || undefined} checked={it.checked} disabled={!it.enabled} onSelect={() => closeMenu(it.id)}>
+        <ContextMenuCheckboxItem key={it.id} inset={inset} checked={it.checked} disabled={!it.enabled} onSelect={() => closeMenu(it.id)}>
           {Icon && <Icon />}
           {label}
         </ContextMenuCheckboxItem>
       );
     }
     return (
-      <ContextMenuItem key={it.id} inset={!Icon || undefined} disabled={!it.enabled} onSelect={() => closeMenu(it.id)}>
+      <ContextMenuItem key={it.id} inset={inset} disabled={!it.enabled} onSelect={() => closeMenu(it.id)}>
         {Icon && <Icon />}
         {label}
         {it.shortcut && <ContextMenuShortcut>{shortKeys(it.shortcut)}</ContextMenuShortcut>}

@@ -92,7 +92,31 @@ pub struct Visit {
     pub icon: Option<String>,
     /// When it was visited (milliseconds since 1970).
     pub at: i64,
+    /// How often, in the time listed (on that day, when the list goes by day).
+    pub visits: i64,
 }
+
+/// How the History panel's list is ordered. Only `Date` lists a page again for each day it was visited.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Sort {
+    #[default]
+    Date,
+    Site,
+    Visits,
+    LastVisited,
+}
+
+/// The History panel's filter: visits from `since_ms` on (all of them when `None`), in the order of `sort`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Filter {
+    pub since_ms: Option<i64>,
+    pub sort: Sort,
+}
+
+/// A page's site, as people know it: its host without `www.`.
+const SITE: &str = "CASE WHEN p.host LIKE 'www.%' THEN substr(p.host, 5) ELSE p.host END";
 
 const DAY_MS: i64 = 86_400_000;
 const MIN_MS: i64 = 60_000;
@@ -220,26 +244,36 @@ pub fn suggest(c: &Connection, query: &str, limit: usize, now: i64) -> Result<Ve
     Ok(out)
 }
 
-/// Visits newest first, a page once per day (its latest visit that day), for the History panel.
-/// Every word of `query` must match the address or the title. `before` (the `at` of the last row
-/// already shown) pages on, and `tz_ms` is how far the user's clock is ahead of UTC, so a day ends at
+/// The History panel's rows: by date, a page once per day (its latest visit that day); in any other order, once.
+/// Every word of `query` must match the address or the title. `after` pages on: the `at` of the last row
+/// already shown where the newest come first, otherwise how many rows are shown. `tz_ms` is how far the user's clock is ahead of UTC, so a day ends at
 /// their midnight and not Greenwich's.
-pub fn list(c: &Connection, query: &str, before: Option<i64>, tz_ms: i64, limit: usize) -> Result<Vec<Visit>> {
+pub fn list(c: &Connection, query: &str, filter: Filter, after: Option<i64>, tz_ms: i64, limit: usize) -> Result<Vec<Visit>> {
+    let newest_first = matches!(filter.sort, Sort::Date | Sort::LastVisited);
     let mut sql = String::from(
-        "SELECT p.url, p.title, p.host, i.icon, MAX(v.at) AS at
-         FROM history_visits v JOIN history_pages p ON p.id = v.page_id LEFT JOIN history_icons i ON i.host = p.host WHERE 1 = 1",
+        "SELECT p.url, p.title, p.host, i.icon, MAX(v.at) AS at, COUNT(*) AS visits
+         FROM history_visits v JOIN history_pages p ON p.id = v.page_id LEFT JOIN history_icons i ON i.host = p.host WHERE v.at >= ?3",
     );
-    let mut args: Vec<rusqlite::types::Value> = vec![tz_ms.into(), before.unwrap_or(i64::MAX).into()];
+    let mut args: Vec<rusqlite::types::Value> = vec![
+        tz_ms.into(),
+        after.unwrap_or(if newest_first { i64::MAX } else { 0 }).into(),
+        filter.since_ms.unwrap_or(i64::MIN).into(),
+    ];
     for w in query.to_lowercase().split_whitespace().map(like) {
         args.push(format!("%{w}%").into());
         let n = args.len();
         sql += &format!(" AND (p.url LIKE ?{n} ESCAPE '\\' OR p.title LIKE ?{n} ESCAPE '\\')");
     }
     // HAVING, not WHERE, for the cursor: a page's day row is whole, never split between two pages of results.
-    sql += &format!(" GROUP BY p.id, (v.at + ?1) / {DAY_MS} HAVING MAX(v.at) < ?2 ORDER BY at DESC LIMIT {limit}");
+    sql += &match filter.sort {
+        Sort::Date => format!(" GROUP BY p.id, (v.at + ?1) / {DAY_MS} HAVING MAX(v.at) < ?2 ORDER BY at DESC LIMIT {limit}"),
+        Sort::LastVisited => format!(" GROUP BY p.id HAVING MAX(v.at) < ?2 ORDER BY at DESC LIMIT {limit}"),
+        Sort::Site => format!(" GROUP BY p.id ORDER BY {SITE}, at DESC, p.id LIMIT {limit} OFFSET ?2"),
+        Sort::Visits => format!(" GROUP BY p.id ORDER BY visits DESC, at DESC, p.id LIMIT {limit} OFFSET ?2"),
+    };
     let mut stmt = c.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
-        Ok(Visit { url: r.get(0)?, title: r.get(1)?, host: r.get(2)?, icon: r.get(3)?, at: r.get(4)? })
+        Ok(Visit { url: r.get(0)?, title: r.get(1)?, host: r.get(2)?, icon: r.get(3)?, at: r.get(4)?, visits: r.get(5)? })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
@@ -248,7 +282,7 @@ pub fn list(c: &Connection, query: &str, before: Option<i64>, tz_ms: i64, limit:
 /// What the address bar lists before anything is typed.
 pub fn top_sites(c: &Connection, limit: usize, now: i64) -> Result<Vec<Suggestion>> {
     let sql = format!(
-        "SELECT CASE WHEN p.host LIKE 'www.%' THEN substr(p.host, 5) ELSE p.host END AS site, SUM({FRECENCY}) AS score
+        "SELECT {SITE} AS site, SUM({FRECENCY}) AS score
          FROM history_pages p GROUP BY site ORDER BY score DESC, MAX(p.last_visit) DESC LIMIT {limit}"
     );
     let sites = c.prepare(&sql)?.query_map([now], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -338,6 +372,15 @@ pub fn forget(c: &Connection, url: &str) -> Result<()> {
             c.execute("DELETE FROM history_pages WHERE id = ?1", [id])?;
         }
     }
+    Ok(())
+}
+
+/// Forgets every page of the site `url` is on, with or without `www.`, and its icon.
+pub fn forget_site(c: &Connection, url: &str) -> Result<()> {
+    let Some((_, host)) = clean(url) else { return Ok(()) };
+    let site = host.strip_prefix("www.").unwrap_or(&host);
+    c.execute("DELETE FROM history_pages WHERE host = ?1 OR host = 'www.' || ?1", [site])?;
+    c.execute("DELETE FROM history_icons WHERE host = ?1 OR host = 'www.' || ?1", [site])?;
     Ok(())
 }
 
@@ -436,8 +479,8 @@ pub fn history_suggest(state: St<'_>, query: String, limit: u32) -> Result<Vec<S
 
 /// The History panel's list, a page of it at a time. It lists what's kept even with suggestions off.
 #[tauri::command(async)]
-pub fn history_list(state: St<'_>, query: String, before_ms: Option<i64>, tz_offset_ms: i64, limit: u32) -> Result<Vec<Visit>> {
-    state.db(|c| list(c, &query, before_ms, tz_offset_ms.clamp(-DAY_MS, DAY_MS), limit.clamp(1, 200) as usize))
+pub fn history_list(state: St<'_>, query: String, filter: Filter, after: Option<i64>, tz_offset_ms: i64, limit: u32) -> Result<Vec<Visit>> {
+    state.db(|c| list(c, &query, filter, after, tz_offset_ms.clamp(-DAY_MS, DAY_MS), limit.clamp(1, 200) as usize))
 }
 
 #[tauri::command(async)]
@@ -459,6 +502,11 @@ pub fn history_autofill(state: St<'_>, typed: String) -> Result<Option<String>> 
 #[tauri::command(async)]
 pub fn history_forget(state: St<'_>, url: String) -> Result<()> {
     state.db(|c| forget(c, &url))
+}
+
+#[tauri::command(async)]
+pub fn history_forget_site(state: St<'_>, url: String) -> Result<()> {
+    state.db(|c| forget_site(c, &url))
 }
 
 /// Clears history from `since_ms` on, or all of it.
@@ -505,14 +553,54 @@ mod tests {
         visit(&c, "https://example.com/b", "Beta", DAY_MS);
         visit(&c, "https://example.com/a", "Alpha", 30 * MIN_MS);
         visit(&c, "https://example.com/a", "Alpha", 19 * MIN_MS);
-        let all = list(&c, "", None, 0, 50).unwrap();
+        let list = |query: &str, after| list(&c, query, Filter::default(), after, 0, 50);
+        let all = list("", None).unwrap();
         let shown: Vec<(&str, i64)> = all.iter().map(|v| (v.title.as_str(), NOW - v.at)).collect();
         assert_eq!(shown, [("Alpha", 19 * MIN_MS), ("Beta", DAY_MS), ("Alpha", 2 * DAY_MS)]);
         // The next page starts after the last row of this one.
-        let next = list(&c, "", Some(all[0].at), 0, 50).unwrap();
+        let next = list("", Some(all[0].at)).unwrap();
         assert_eq!(next.len(), 2);
-        assert_eq!(list(&c, "bet", None, 0, 50).unwrap().len(), 1);
-        assert!(list(&c, "nothing", None, 0, 50).unwrap().is_empty());
+        assert_eq!(list("bet", None).unwrap().len(), 1);
+        assert!(list("nothing", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_panel_filters_by_time_and_sorts_a_page_once() {
+        let c = db();
+        for ago in [9 * DAY_MS, DAY_MS, 0] {
+            visit(&c, "https://www.beta.example/often", "Often", ago + 5 * MIN_MS);
+        }
+        visit(&c, "https://alpha.example/", "Alpha", 3 * DAY_MS);
+        visit(&c, "https://beta.example/once", "Once", MIN_MS);
+        let titles = |sort, since_ms, after, limit| -> Vec<String> {
+            list(&c, "", Filter { since_ms, sort }, after, 0, limit).unwrap().into_iter().map(|v| v.title).collect()
+        };
+        assert_eq!(titles(Sort::Date, None, None, 50), ["Once", "Often", "Often", "Alpha", "Often"]);
+        assert_eq!(titles(Sort::Date, Some(NOW - 2 * DAY_MS), None, 50), ["Once", "Often", "Often"]);
+        assert_eq!(titles(Sort::LastVisited, None, None, 50), ["Once", "Often", "Alpha"]);
+        assert_eq!(titles(Sort::LastVisited, None, Some(NOW - MIN_MS), 50), ["Often", "Alpha"]);
+        assert_eq!(titles(Sort::Visits, None, None, 50), ["Often", "Once", "Alpha"]);
+        // Both spellings of a site stand together, and paging on neither repeats nor skips a row.
+        assert_eq!(titles(Sort::Site, None, None, 2), ["Alpha", "Once"]);
+        assert_eq!(titles(Sort::Site, None, Some(2), 2), ["Often"]);
+        // Visits are counted in the time listed.
+        let recent = Filter { since_ms: Some(NOW - 2 * DAY_MS), sort: Sort::Visits };
+        assert_eq!(list(&c, "", recent, None, 0, 50).unwrap()[0].visits, 2);
+    }
+
+    #[test]
+    fn forgetting_a_site_leaves_its_neighbours() {
+        let c = db();
+        for url in ["https://www.beta.example/a", "http://beta.example/b", "https://mail.beta.example/", "https://notbeta.example/"] {
+            visit(&c, url, "", 0);
+        }
+        set_icon(&c, "www.beta.example", "data:image/png;base64,AAAA").unwrap();
+        forget_site(&c, "https://beta.example/anything").unwrap();
+        let mut hosts: Vec<String> = c.prepare("SELECT host FROM history_pages").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        hosts.sort();
+        assert_eq!(hosts, ["mail.beta.example", "notbeta.example"]);
+        assert_eq!(c.query_row::<i64, _, _>("SELECT COUNT(*) FROM history_icons", [], |r| r.get(0)).unwrap(), 0);
+        assert_eq!(c.query_row::<i64, _, _>("SELECT COUNT(*) FROM history_visits", [], |r| r.get(0)).unwrap(), 2);
     }
 
     #[test]

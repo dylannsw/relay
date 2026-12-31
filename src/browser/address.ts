@@ -40,4 +40,7 @@ export function pageLabel(url: string, title: string): { host: string; title: st
 }
 
 /** An address as the bar lists it: no scheme, `www.` or closing slash. */
+/** The site an address is on, as people know it: its host without `www.`. */
+export const siteHost = (url: string) => (URL.parse(url)?.hostname ?? url).replace(/^www\./, "");
+
 export const siteLabel = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "");

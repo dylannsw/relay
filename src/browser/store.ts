@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type BrowserKey, type BrowserMenu, type BrowserTabInfo } from "@/api";
 import { bindingOf, keyToEvent } from "@/shortcuts";
 import { toUrl } from "./address";
+import { SEPARATOR, type MenuRow } from "./row-menu";
 import { middleClick } from "./middle-click";
 import { sendTracking } from "./tracking";
 import { sendYoutubeTheater } from "./youtube";
@@ -172,6 +173,27 @@ export function openTab(url: string, side?: Side) {
     set({ tabs, ...joined, ...(front && { activeId: id, drafting: false, switching: !joined }) });
     if (front) await selectController(id, true, request);
     else set({ tabs: state.tabs.map(t => t.id === id ? { ...t, unloaded: true, loading: false } : t) });
+  });
+}
+
+/**
+ * Opens a page in a new tab behind the one in front, and loads it there. With no tab yet, it's the one the Browser
+ * shows next. From the Library, which hides the tabs: a toast says it worked.
+ */
+export function openBehind(url: string) {
+  start();
+  return ordered(async () => {
+    const id = await api.browser.open(url);
+    if (started && !hydrated) hydrated = true;
+    const first = state.activeId === null;
+    set({ tabs: [...state.tabs, { ...blank(id, url), ...(first && { loading: false, unloaded: true }) }], ...(first && { activeId: id }) });
+    try {
+      if (!first) await api.browser.wake(id);
+    } catch (error) {
+      set({ tabs: state.tabs.map(t => t.id === id ? { ...t, failed: true, loading: false } : t) });
+      throw error;
+    }
+    toast("Opened in a background tab");
   });
 }
 
@@ -512,8 +534,7 @@ export function unloadOtherTabs() {
 }
 
 /** A sidebar tab's right-click menu: the same rows in the menu layer and in Relay's own fallback. */
-export type TabMenuRow = { id: number; name: string; label: string; enabled: boolean; separator?: boolean };
-export function tabMenuRows(id: number): TabMenuRow[] {
+export function tabMenuRows(id: number): MenuRow[] {
   const t = state.tabs.find(x => x.id === id);
   const split = splitOf(state.splits, id);
   return [
@@ -522,7 +543,7 @@ export function tabMenuRows(id: number): TabMenuRow[] {
     { id: 3, name: "duplicate", label: "Duplicate", enabled: !!t && validSessionUrl(t.url) },
     split ? { id: 5, name: "unsplitTabs", label: "Split Tabs", enabled: true }
       : { id: 6, name: "splitTabs", label: "Open in Split View", enabled: !!t && !!pageInFront(state) },
-    { id: 0, name: "", label: "", enabled: true, separator: true },
+    SEPARATOR,
     { id: 4, name: "closeTab", label: "Close Tab", enabled: !!t },
     { id: 7, name: "reopenTab", label: "Reopen Closed Tab", enabled: hasClosed() },
   ];
@@ -541,16 +562,6 @@ export function runTabMenu(id: number, row: number) {
     // (The tab on screen goes left and its new neighbour right, as with any other tab.)
     case 6: showBrowser(); return splitTab(id, shownTabs(state)[0] === id ? "left" : "right");
   }
-}
-
-/**
- * Opens a tab's menu in the menu layer above the live page (browser-menu.tsx), so the page is never
- * covered. False when the layer can't: Relay then draws the menu itself.
- */
-export async function openTabMenu(id: number, clientX: number, clientY: number): Promise<boolean> {
-  const dpr = window.devicePixelRatio;
-  try { return await api.browser.sidebarMenu(id, Math.round(clientX * dpr), Math.round(clientY * dpr), tabMenuRows(id)); }
-  catch { return false; }
 }
 
 export function duplicateTab(id: number) {
@@ -711,8 +722,6 @@ function start() {
   }),
   api.browser.onClosed((id) => closeTab(id, false)),
   api.browser.onKey(onKey),
-  // A row chosen in a sidebar tab's menu, drawn in the menu layer (openTabMenu).
-  listen<[number, number]>("browser-tab-menu", ({ payload: [id, row] }) => runTabMenu(id, row)),
   // Save Image to Bookmarks, chosen in a page's menu (the menu layer, browser-menu.tsx): Add bookmark
   // opens here, in Relay's window.
   listen<BrowserMenu["saveImage"]>("browser-save-image", (e) => {

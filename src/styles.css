@@ -933,6 +933,19 @@ html[data-frosted] [data-slot="sidebar"] {
   --toast-description: rgb(255 255 255 / 60%);
   --toast-shadow: 0 12px 32px rgb(0 0 0 / 45%), 0 0 0 1px rgb(0 0 0 / 45%);
 }
+/* Over Settings or the Library, toasts at the bottom sit above the window's footer (h-15, mail-window.tsx) rather than
+   on its buttons: the space under the window (side-window.tsx's height, centred), the footer, and a gap. */
+[data-sonner-toaster][data-y-position="bottom"] {
+  transition: transform 400ms ease, bottom 200ms var(--ease-out);
+}
+html:has([data-side-window]) [data-sonner-toaster][data-y-position="bottom"] {
+  bottom: calc((100svh - min(90svh, 54rem)) / 2 + --spacing(18)) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-sonner-toaster][data-y-position="bottom"] {
+    transition: none;
+  }
+}
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
   background: var(--toast-bg);
   backdrop-filter: blur(12px) saturate(1.8);

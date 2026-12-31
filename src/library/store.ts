@@ -1,15 +1,14 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * The Library: History and Downloads, shown in the sidebar in place of its usual contents (app-sidebar.tsx).
- * Its History section lists what the browser has visited (src-tauri/src/history.rs). Nothing beside the
- * sidebar moves, so a browser page (a native window) never has to follow it.
+ * The Library: History and Downloads, in a window like Settings' (components/library/library-dialog.tsx).
+ * Its History page lists what the browser has visited (src-tauri/src/history.rs).
  */
 
 export type LibraryTab = "history" | "downloads";
 
 interface State {
-  /** Whether the sidebar shows the Library. */
+  /** Whether its window is open. */
   open: boolean;
   tab: LibraryTab;
   /** Bumped when what the list shows has changed under it (history cleared). */

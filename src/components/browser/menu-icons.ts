@@ -1,0 +1,175 @@
+// The icons of the right-click menus drawn from a list of rows: a page's own (browser-menu.tsx) and a sidebar
+// row's (row-menu.tsx).
+
+import type { ComponentType } from "react";
+import {
+  IconAdjustmentsHorizontal,
+  IconArrowBackUp,
+  IconArrowForwardUp,
+  IconArrowLeft,
+  IconArrowRight,
+  IconBook,
+  IconClipboard,
+  IconCode,
+  IconCopy,
+  IconCut,
+  IconDeviceFloppy,
+  IconExternalLink,
+  IconHighlight,
+  IconHighlightOff,
+  IconLanguage,
+  IconLink,
+  IconMail,
+  IconMoodSmile,
+  IconPhoto,
+  IconPhotoDown,
+  IconPictureInPicture,
+  IconPlayerPause,
+  IconPlayerPlay,
+  IconPrinter,
+  IconQrcode,
+  IconRefresh,
+  IconRepeat,
+  IconRotate,
+  IconRotateClockwise,
+  IconScreenshot,
+  IconSearch,
+  IconSelectAll,
+  IconShare,
+  IconTextDirectionLtr,
+  IconTextSpellcheck,
+  IconTool,
+  IconVolume,
+  IconVolumeOff,
+  IconX,
+  IconZoomIn,
+  IconZzz,
+  IconLayoutColumns,
+  IconUnlink,
+  IconFile,
+  IconFolder,
+  IconHistory,
+  IconListSearch,
+  IconStackBack,
+  IconTrash,
+  IconWorldX,
+} from "@tabler/icons-react";
+
+/**
+ * Relay's icon for each of WebView2's own rows, by the row's name: its English label in lower camel case
+ * (WebView2 lists no full set; Edge's media and text rows come and go). Keys are the name lowercased with
+ * only letters and digits, so a row is also found by its label (`iconFor`).
+ */
+const ICONS: Record<string, ComponentType> = {
+  // Page
+  back: IconArrowLeft,
+  forward: IconArrowRight,
+  reload: IconRefresh,
+  saveas: IconDeviceFloppy,
+  print: IconPrinter,
+  createqrcode: IconQrcode,
+  createqrcodeforthispage: IconQrcode,
+  share: IconShare,
+  webcapture: IconScreenshot,
+  inspect: IconCode,
+  inspectelement: IconCode,
+  moretools: IconTool,
+  // Text
+  emoji: IconMoodSmile,
+  emojiandgifs: IconMoodSmile,
+  undo: IconArrowBackUp,
+  redo: IconArrowForwardUp,
+  cut: IconCut,
+  copy: IconCopy,
+  paste: IconClipboard,
+  pasteandmatchstyle: IconClipboard,
+  pasteasplaintext: IconClipboard,
+  selectall: IconSelectAll,
+  copylinktohighlight: IconHighlight,
+  removehighlight: IconHighlightOff,
+  spelling: IconTextSpellcheck,
+  spellcheck: IconTextSpellcheck,
+  spellingandgrammar: IconTextSpellcheck,
+  addtodictionary: IconBook,
+  languagesettings: IconLanguage,
+  writingdirection: IconTextDirectionLtr,
+  translate: IconLanguage,
+  translateselection: IconLanguage,
+  readaloud: IconVolume,
+  readaloudselection: IconVolume,
+  // Links
+  openlinkinnewwindow: IconExternalLink,
+  openlinkinnewtab: IconExternalLink,
+  copylinklocation: IconLink,
+  copylinkaddress: IconLink,
+  copylink: IconLink,
+  copylinktext: IconCopy,
+  copyemailaddress: IconMail,
+  savelinkas: IconDeviceFloppy,
+  // Pictures
+  copyimage: IconCopy,
+  copyimagelocation: IconLink,
+  copyimagelink: IconLink,
+  saveimageas: IconDeviceFloppy,
+  openimageinnewwindow: IconPhoto,
+  openimageinnewtab: IconPhoto,
+  magnifyimage: IconZoomIn,
+  rotateclockwise: IconRotateClockwise,
+  rotatecounterclockwise: IconRotate,
+  // Video and sound
+  play: IconPlayerPlay,
+  pause: IconPlayerPause,
+  mute: IconVolumeOff,
+  unmute: IconVolume,
+  loop: IconRepeat,
+  showallcontrols: IconAdjustmentsHorizontal,
+  showcontrols: IconAdjustmentsHorizontal,
+  pictureinpicture: IconPictureInPicture,
+  savevideoas: IconDeviceFloppy,
+  saveaudioas: IconDeviceFloppy,
+  savemediaas: IconDeviceFloppy,
+  savevideoframeas: IconPhotoDown,
+  copyvideoframe: IconCopy,
+  copyvideoaddress: IconLink,
+  copyaudioaddress: IconLink,
+  copyvideolocation: IconLink,
+  copyaudiolocation: IconLink,
+  copymedialocation: IconLink,
+  openvideoinnewtab: IconExternalLink,
+  openaudioinnewtab: IconExternalLink,
+  openvideoinnewwindow: IconExternalLink,
+  openaudioinnewwindow: IconExternalLink,
+  // A sidebar tab's own rows
+  unload: IconZzz,
+  duplicate: IconCopy,
+  splittabs: IconLayoutColumns,
+  unsplittabs: IconUnlink,
+  closetab: IconX,
+  reopentab: IconArrowBackUp,
+  // A Library row's
+  openinnewtab: IconExternalLink,
+  openinbackground: IconStackBack,
+  morefromsite: IconListSearch,
+  removefromlist: IconTrash,
+  forgetsite: IconWorldX,
+  clearhistory: IconHistory,
+  openfile: IconFile,
+  showinfolder: IconFolder,
+  retrydownload: IconRefresh,
+  pausedownload: IconPlayerPause,
+  resumedownload: IconPlayerPlay,
+  canceldownload: IconX,
+};
+
+const iconKey = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** A row's icon: by its name, else by its label (rows WebView2 names generically), else by what it does. */
+export function iconFor(it: { name: string; label: string }): ComponentType | undefined {
+  const label = iconKey(it.label);
+  return (
+    ICONS[iconKey(it.name)] ??
+    ICONS[label] ??
+    (label.startsWith("search") ? IconSearch : undefined) ??
+    (it.name === "spellCheck" ? IconTextSpellcheck : undefined)
+  );
+}

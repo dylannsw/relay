@@ -11,7 +11,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { PageToasts } from "@/browser/page-toasts";
 import { useWebLinks } from "@/browser/default-browser";
 import { useNotifications } from "@/notifications";
-import { toggleLibrary } from "@/library/store";
+import { setLibrary, toggleLibrary, useLibrary } from "@/library/store";
 import { startDownloads } from "@/downloads/store";
 import { WindowStrip } from "@/components/title-bar";
 import { AppSidebar, isPageView, stepSidebarView, type View } from "@/components/app-sidebar";
@@ -48,7 +48,8 @@ const CodePage = lazyPage(() => import("@/components/code/code-page").then((m) =
 const BrowserPage = lazyPage(() => import("@/components/browser/browser-page").then((m) => m.BrowserPage));
 const ChatsPage = lazyPage(() => import("@/components/chats/chats-page").then((m) => m.ChatsPage));
 const SettingsDialog = lazyPage(() => import("@/components/settings-dialog").then((m) => m.SettingsDialog));
-const PRELOAD = [BrowserPage, TasksPage, CalendarPage, BookmarksPage, ChatsPage, CodePage, SettingsDialog];
+const LibraryDialog = lazyPage(() => import("@/components/library/library-dialog").then((m) => m.LibraryDialog));
+const PRELOAD = [BrowserPage, TasksPage, CalendarPage, BookmarksPage, ChatsPage, CodePage, SettingsDialog, LibraryDialog];
 
 // App holds the mail, the drafts and the view, so it draws again for each of them. These redraw only when
 // what they show changes; their callbacks stay the same functions throughout (useHandlers).
@@ -108,6 +109,7 @@ export default function App() {
   /** Saved drafts on this PC, every account, newest first. */
   const [drafts, setDrafts] = useState<SavedDraft[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const { open: libraryOpen } = useLibrary();
   /** Section Settings opens on next time (cleared when it closes). */
   const [settingsSection, setSettingsSection] = useState<SettingsSection>();
   const [syncing, setSyncing] = useState(false);
@@ -737,6 +739,16 @@ export default function App() {
     // A key replayed from a web page (browser store) may come from window, which isn't an element.
     const t = e.target instanceof HTMLElement ? e.target : document.body;
     if (draft || settingsOpen || signInDialog) return;
+    // Over the Library only its own keys work: they switch its page, or close it. (Not from under its menus and questions.)
+    if (libraryOpen) {
+      const action = matchShortcut(e, "list", view.kind);
+      if (action !== "history" && action !== "downloads") return;
+      if (t.closest("input") && !(e.ctrlKey || e.metaKey || e.altKey)) return;
+      if (document.querySelector("[role=alertdialog], [role=menu], [role=listbox]")) return;
+      e.preventDefault();
+      if (!e.repeat) toggleLibrary(action);
+      return;
+    }
     if (t.closest("[role=dialog]:not([data-reader]), [role=alertdialog]")) return;
     // Ctrl+Tab / Ctrl+Shift+Tab: the next or previous sidebar item, from anywhere (even while typing).
     // In Code the sidebar lists sessions, so it steps through those instead.
@@ -790,10 +802,8 @@ export default function App() {
       if (bySenders && !pageView && e.key === "Escape" && checkedGroups.size) setCheckedGroups(new Set());
       return;
     }
-    // Both Library sections focus search on open. Allow switching or closing from either field.
-    const libraryToggle = (action === "history" || action === "downloads") && t.closest("[data-library] input");
     const typing = !!t.closest("input, textarea, select, [contenteditable], [role=menu], [role=listbox]");
-    if (typing && !((action === "commandBar" || action === "addTask" || libraryToggle) && (e.ctrlKey || e.metaKey || e.altKey))) return;
+    if (typing && !((action === "commandBar" || action === "addTask") && (e.ctrlKey || e.metaKey || e.altKey))) return;
 
     // Escape is built in: in the list it clears the selection, then the highlight.
     // (The email card closes itself on Escape.)
@@ -878,10 +888,11 @@ export default function App() {
 
   // ----- render -----
 
-  // A link opened in another app shows at once, over Settings or the command bar. A message being written stays open.
+  // A link opened in another app shows at once, over Settings, the Library or the command bar. A message being written stays open.
   const uncover = () => {
     setSettingsOpen(false);
     setSettingsSection(undefined);
+    setLibrary(false);
     setCommandOpen(false);
   };
   useWebLinks(() => {
@@ -892,10 +903,10 @@ export default function App() {
 
   // A Raycast link opens Add bookmark once nothing else is in the way.
   useEffect(() => {
-    if (!bookmarkHandoff.url || draft || settingsOpen || commandOpen || signInDialog || bookmarkUi().dialog) return;
+    if (!bookmarkHandoff.url || draft || settingsOpen || libraryOpen || commandOpen || signInDialog || bookmarkUi().dialog) return;
     openBookmarkDialog({ kind: "add", url: bookmarkHandoff.url });
     bookmarkHandoff.close();
-  }, [bookmarkHandoff, draft, settingsOpen, commandOpen, signInDialog, bookmarkRequests.dialog]);
+  }, [bookmarkHandoff, draft, settingsOpen, libraryOpen, commandOpen, signInDialog, bookmarkRequests.dialog]);
 
   // A board asked for from anywhere opens Bookmarks; the page selects the board itself.
   const destinationSeq = bookmarkRequests.destination?.seq;
@@ -1210,6 +1221,11 @@ export default function App() {
             goTo({ kind: "chats" });
           }}
         />
+        </Suspense>
+      )}
+      {libraryOpen && (
+        <Suspense fallback={null}>
+          <LibraryDialog onBrowse={() => goTo({ kind: "browser" })} />
         </Suspense>
       )}
       {signInDialog && <SignInDialog onCancel={() => void api.cancelSignIn()} />}
