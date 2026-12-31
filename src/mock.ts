@@ -94,12 +94,12 @@ const mockHistory: (HistorySuggestion & { visits: number })[] = new URLSearchPar
   { url: "https://www.gmail.com/", title: "Gmail", host: "www.gmail.com", icon: siteIcon("#d93025", "M"), visits: 18 },
 ];
 /** When each sample page was visited: a few times each, spread over the last weeks (history.rs keeps the real ones). */
-const mockVisits = () => {
-  const now = Date.now();
-  return mockHistory.flatMap((h, i) =>
-    [i * 5 + 1, i * 9 + 26, i * 13 + 70, i * 31 + 200].slice(0, Math.min(4, h.visits)).map((hours) => ({ ...h, at: now - hours * 3_600_000 })),
-  );
-};
+const mockLoaded = Date.now();
+/** Visits from this time on were cleared. */
+let mockClearedSince = Infinity;
+const mockVisits = () => mockHistory.flatMap((h, i) =>
+  [i * 5 + 1, i * 9 + 26, i * 13 + 70, i * 31 + 200].slice(0, Math.min(4, h.visits)).map((hours) => ({ ...h, at: mockLoaded - hours * 3_600_000 })),
+).filter((v) => v.at < mockClearedSince);
 const bareUrl = (u: string) => u.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "");
 const mockSuggest = (query: string, limit: number) => {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -618,6 +618,15 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return delay(config) as Promise<T>;
     case "download_list":
       return delay(downloads) as Promise<T>;
+    case "download_clear":
+      // As the backend: finished downloads since the time frame's start go; the files stay.
+      for (let i = downloads.length - 1; i >= 0; i--) {
+        const row = downloads[i]!;
+        const live = row.status === "active" || row.status === "paused";
+        const since = args.sinceMs as number | null;
+        if (!live && (since == null || row.started >= since)) downloads.splice(i, 1);
+      }
+      return delay(undefined) as Promise<T>;
     case "download_action": {
       const row = downloads.find((d) => d.id === args.id);
       if (!row) throw new Error("Download not found");
@@ -680,6 +689,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return delay(undefined) as Promise<T>;
     case "history_clear":
       if (args.sinceMs == null) mockHistory.length = 0;
+      else mockClearedSince = Math.min(mockClearedSince, Number(args.sinceMs));
       return delay(undefined) as Promise<T>;
     case "default_browser":
       // ?browser=relay shows Settings with Relay as the default.
@@ -689,7 +699,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "open_default_browser_settings":
       return delay(undefined) as Promise<T>;
     case "history_count":
-      return delay(mockHistory.length) as Promise<T>;
+      return delay(new Set(mockVisits().filter((v) => v.at >= Number(args.sinceMs ?? 0)).map((v) => v.url)).size) as Promise<T>;
     case "save_history_config":
       config = { ...config, history: args.history as Config["history"] };
       return delay(config) as Promise<T>;

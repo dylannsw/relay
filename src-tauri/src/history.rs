@@ -398,6 +398,15 @@ pub fn clear(c: &Connection, since: Option<i64>) -> Result<()> {
     Ok(())
 }
 
+/// How many pages were visited from `since` on, or how many are kept at all.
+pub fn count(c: &Connection, since: Option<i64>) -> Result<u64> {
+    let n: i64 = match since {
+        None => c.query_row("SELECT COUNT(*) FROM history_pages", [], |r| r.get(0))?,
+        Some(since) => c.query_row("SELECT COUNT(DISTINCT page_id) FROM history_visits WHERE at >= ?1", [since], |r| r.get(0))?,
+    };
+    Ok(n as u64)
+}
+
 /// Drops visits older than `keep_days` (0 = forever) and pages and icons nothing refers to.
 pub fn prune(c: &Connection, keep_days: u32, now: i64) -> Result<()> {
     if keep_days > 0 {
@@ -516,8 +525,8 @@ pub fn history_clear(state: St<'_>, since_ms: Option<i64>) -> Result<()> {
 }
 
 #[tauri::command(async)]
-pub fn history_count(state: St<'_>) -> Result<u64> {
-    state.db(|c| Ok(c.query_row("SELECT COUNT(*) FROM history_pages", [], |r| r.get::<_, i64>(0))? as u64))
+pub fn history_count(state: St<'_>, since_ms: Option<i64>) -> Result<u64> {
+    state.db(|c| count(c, since_ms))
 }
 
 #[tauri::command(async)]
@@ -677,6 +686,19 @@ mod tests {
         assert_eq!(c.query_row::<i64, _, _>("SELECT COUNT(*) FROM history_icons", [], |r| r.get(0)).unwrap(), 0);
         forget(&c, "http://www.old.example").unwrap();
         assert_eq!(c.query_row::<i64, _, _>("SELECT COUNT(*) FROM history_pages", [], |r| r.get(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn counts_each_page_once_since_a_time() {
+        let c = db();
+        visit(&c, "https://old.example/", "Old", 5 * DAY_MS);
+        visit(&c, "https://new.example/", "New", 5 * DAY_MS);
+        visit(&c, "https://new.example/", "New", 40 * MIN_MS);
+        visit(&c, "https://new.example/", "New", MIN_MS);
+        assert_eq!(count(&c, Some(NOW - 60 * MIN_MS)).unwrap(), 1);
+        assert_eq!(count(&c, Some(NOW - 6 * DAY_MS)).unwrap(), 2);
+        assert_eq!(count(&c, Some(NOW)).unwrap(), 0);
+        assert_eq!(count(&c, None).unwrap(), 2);
     }
 
     #[test]

@@ -24,6 +24,9 @@ const buttonVariants = cva(
           "hover:bg-tint-hover hover:text-foreground aria-expanded:bg-tint-hover aria-expanded:text-foreground",
         destructive:
           "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
+        // Ghost in the destructive colour: red text, and destructive's resting fill only when pointed at.
+        "destructive-ghost":
+          "text-destructive hover:bg-destructive/10 focus-visible:ring-destructive/20 dark:hover:bg-destructive/20 dark:focus-visible:ring-destructive/40",
         // Same tinted pill as destructive, in neutral grey (for the actions beside Delete).
         tinted:
           "bg-tint-hover text-foreground/80 hover:bg-tint-active hover:text-foreground focus-visible:ring-foreground/10",

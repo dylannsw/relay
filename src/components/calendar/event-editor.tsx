@@ -355,7 +355,7 @@ export function EventEditor(props: {
           {props.mode === "edit" ? (
             <Button
               type="button"
-              variant="ghost"
+              variant="destructive-ghost"
               onClick={() => {
                 setF(initial);
                 setRepeat(null);

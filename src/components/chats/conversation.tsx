@@ -2167,7 +2167,7 @@ function Composer(props: {
               recording ? (
                 // The mic turns into the bin while recording, in the same spot.
                 <Tip label="Discard recording" align="end">
-                  <InputGroupButton type="button" size="icon-sm" variant="ghost" className="rounded-lg text-muted-foreground" tabIndex={-1} onClick={() => recorder.current?.cancel()}>
+                  <InputGroupButton type="button" size="icon-sm" variant="destructive-ghost" className="rounded-lg" tabIndex={-1} onClick={() => recorder.current?.cancel()}>
                     <IconSwap><IconTrash /></IconSwap>
                     <span className="sr-only">Discard recording</span>
                   </InputGroupButton>

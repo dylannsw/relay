@@ -88,9 +88,8 @@ function DraftRow({ d, onOpen, onDelete }: { d: SavedDraft; onOpen: () => void; 
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
-                  variant="ghost"
+                  variant="destructive-ghost"
                   size="icon-xs"
-                  className="text-destructive hover:text-destructive"
                   onClick={(e) => {
                     e.stopPropagation();
                     onDelete();

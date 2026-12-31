@@ -18,9 +18,9 @@ import { SearchField } from "@/components/search-field";
 import { HistorySearch } from "@/components/library/history-search";
 import { SideWindow, type SidePage } from "@/components/side-window";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { TabsContent } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -35,16 +35,6 @@ import { Tip } from "@/components/tip";
 /** Rows asked for at a time; the list asks for the next page when its end scrolls into view. */
 const PAGE = 50;
 const HOUR = 3_600_000;
-
-/** What Clear History offers, as Zen does. */
-const CLEAR_RANGES: { label: string; since: () => number | null }[] = [
-  { label: "Last Hour", since: () => Date.now() - HOUR },
-  { label: "Last 12 Hours", since: () => Date.now() - 12 * HOUR },
-  { label: "Today", since: () => new Date().setHours(0, 0, 0, 0) },
-  { label: "Last Week", since: () => Date.now() - 7 * 24 * HOUR },
-  { label: "Last Month", since: () => Date.now() - 30 * 24 * HOUR },
-  { label: "Everything", since: () => null },
-];
 
 const WHEN_ICONS = { today: IconCalendar, week: IconCalendarWeek, month: IconCalendarMonth };
 const KIND_ICONS = { images: IconPhoto, video: IconMovie, audio: IconMusic, documents: IconFileText, archives: IconFileZip, apps: IconApps };
@@ -81,10 +71,13 @@ export function LibraryDialog({ onBrowse }: { onBrowse: () => void }) {
   const { tab } = useLibrary();
   const downloads = useDownloadRows();
   const [picked, setPicked] = useState<string>(tab);
+  /** How far back Downloads lists: kept as you go through its kinds of file. */
+  const [since, setSince] = useState<When | null>(null);
   let view = VIEWS.find((x) => x.id === picked)!;
   // The other page was asked for from outside the sidebar (Ctrl+H, Ctrl+J): it opens whole.
   if (view.tab !== tab) {
     setPicked(tab);
+    setSince(null);
     view = VIEWS.find((x) => x.id === tab)!;
   }
   const active = downloads.rows?.filter((row) => row.status === "active").length;
@@ -99,7 +92,7 @@ export function LibraryDialog({ onBrowse }: { onBrowse: () => void }) {
         setPicked(id);
         setLibrary(true, VIEWS.find((x) => x.id === id)!.tab);
       }}
-      footer={tab === "history" && <ClearHistory />}
+      footer={tab === "history" ? <ClearHistory when={view.when ?? null} /> : <ClearDownloads {...downloads} kind={view.kind ?? null} when={since} />}
       // Escape clears a search first (search-field.tsx), then closes the window.
       onEscapeKeyDown={(e) => { if (e.target instanceof HTMLInputElement && e.target.value) e.preventDefault(); }}
       onClose={() => setLibrary(false)}
@@ -107,7 +100,7 @@ export function LibraryDialog({ onBrowse }: { onBrowse: () => void }) {
       {/* Keyed by page, not by view: the search stays as you go through a page's views. */}
       <TabsContent key={tab} value={view.id} className="flex min-h-0 min-w-0 flex-col">
         {tab === "history" ? <HistorySection title={view.label} when={view.when ?? null} onBrowse={onBrowse} />
-          : <DownloadsSection {...downloads} title={view.label} kind={view.kind ?? null} onBrowse={onBrowse} />}
+          : <DownloadsSection {...downloads} title={view.label} kind={view.kind ?? null} when={since} onWhen={setSince} onBrowse={onBrowse} />}
       </TabsContent>
     </SideWindow>
   );
@@ -117,62 +110,121 @@ export function LibraryDialog({ onBrowse }: { onBrowse: () => void }) {
 const useSearchFocus = () => useState(() => !document.activeElement?.closest("[role=tab]"))[0];
 
 /**
- * What a page starts with: the view's name over the rows' icons, then its search (`children`), over the line
- * Settings' page titles have (section-title.tsx).
+ * What a page starts with: the view's name over the rows' icons, then its `filter` and its search (`children`),
+ * over the line Settings' page titles have (section-title.tsx).
  */
-const PageHead = ({ title, children }: { title: string; children: ReactNode }) => (
+const PageHead = ({ title, filter, children }: { title: string; filter?: ReactNode; children: ReactNode }) => (
   <>
     <div className="flex shrink-0 items-center justify-between gap-4 py-4 pr-4 pl-6.5">
       <h2 className="shrink-0 text-lg font-semibold">{title}</h2>
-      <div className="flex w-72 min-w-0">{children}</div>
+      <div className="flex min-w-0 items-center gap-2">
+        {filter}
+        <div className="flex w-72 min-w-0">{children}</div>
+      </div>
     </div>
     <div aria-hidden className="menu-divider menu-divider-strong shrink-0" />
   </>
 );
 
-/** The footer's Clear History: how far back, then a question. */
-function ClearHistory() {
-  // The range outlives `open`, as the dialog fades out.
-  const [range, setRange] = useState(CLEAR_RANGES[0]);
+type ClearRange = "hour" | When | "all";
+const clearSince = (range: ClearRange) => range === "all" ? null : range === "hour" ? Date.now() - HOUR : sinceOf(range);
+
+/** A footer's Clear question: whether it's open, and the time range picked in it, which starts as the one listed (`when`). */
+function useClearing(when: When | null) {
   const [open, setOpen] = useState(false);
-  const clear = async () => {
-    try {
-      const since = range.since();
-      await api.history.clear(since);
-      forgetClosed(since);
-      refreshLibrary();
-    } catch (e) {
-      toastError(e);
-    }
-  };
+  const [range, setRange] = useState<ClearRange>("all");
+  return { open, setOpen, range, setRange, ask: () => { setRange(when ?? "all"); setOpen(true); } };
+}
+
+/**
+ * A footer's Clear button and its question, which has the time range. `children` says what goes, from `count` (null
+ * until it's known). `what` is what's cleared, as in "Clear downloads".
+ */
+function ClearButton({ what, label, count, clearing, clear, children }: {
+  what: string; label: string; count: number | null; clearing: ReturnType<typeof useClearing>; clear: (since: number | null) => Promise<void>; children: ReactNode;
+}) {
+  const { open, setOpen, range, setRange, ask } = clearing;
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild><Button variant="ghost"><IconTrash />Clear History</Button></DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start">
-          {CLEAR_RANGES.map((r, i) => (
-            <Fragment key={r.label}>
-              {i === CLEAR_RANGES.length - 1 && <DropdownMenuSeparator />}
-              <DropdownMenuItem onSelect={() => { setRange(r); setOpen(true); }}>{r.label}</DropdownMenuItem>
-            </Fragment>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <Button variant="destructive-ghost" onClick={ask}><IconTrash />{label}</Button>
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Clear history?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {range.label === "Everything" ? "Every page you visited will be forgotten." : "The pages you visited in this time frame will be forgotten."} This can't be undone.
-            </AlertDialogDescription>
+            <AlertDialogTitle>Clear {what}?</AlertDialogTitle>
+            <AlertDialogDescription aria-live="polite">{children}</AlertDialogDescription>
           </AlertDialogHeader>
+          <Select value={range} onValueChange={(x) => setRange(x as ClearRange)}>
+            <SelectTrigger aria-label="Time range" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="hour">Last Hour</SelectItem>
+              {WHEN.map((x) => <SelectItem key={x.id} value={x.id}>{x.label}</SelectItem>)}
+              <SelectSeparator />
+              <SelectItem value="all">Everything</SelectItem>
+            </SelectContent>
+          </Select>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void clear()}>Clear history</AlertDialogAction>
+            <AlertDialogAction variant="destructive" disabled={count === 0} onClick={() => void clear(clearSince(range)).catch(toastError)}>Clear</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** How many go, picked out of a Clear question's text so a new number is seen when the range changes. */
+const Going = ({ children }: { children: ReactNode }) => <span className="font-medium text-foreground">{children}</span>;
+
+/** The footer's Clear History. */
+function ClearHistory({ when }: { when: When | null }) {
+  const clearing = useClearing(when);
+  const { open, range } = clearing;
+  const [count, setCount] = useState<number | null>(null);
+  // Counted while it's asked about, so the number stays as it was while the dialog fades out.
+  useEffect(() => {
+    if (!open) return;
+    let stale = false;
+    api.history.count(clearSince(range)).then((n) => { if (!stale) setCount(n); }, (e) => {
+      if (stale) return;
+      setCount(null);
+      toastError(e);
+    });
+    return () => { stale = true; };
+  }, [open, range]);
+  return (
+    <ClearButton what="history" label="Clear History" count={count} clearing={clearing} clear={async (since) => {
+      await api.history.clear(since);
+      forgetClosed(since);
+      refreshLibrary();
+    }}>
+      {count === 0 ? "You didn't visit any pages in this time, so there's nothing to clear."
+        : <>{count === null ? "The pages" : <Going>{count === 1 ? "1 page" : `${count.toLocaleString()} pages`}</Going>} you visited will be forgotten. This can't be undone.</>}
+    </ClearButton>
+  );
+}
+
+/** A download still moving or paused: the one kind Clear Downloads keeps. */
+const isLive = (row: BrowserDownload) => row.status === "active" || row.status === "paused";
+
+/** The footer's Clear Downloads: the entries leave the list, and their files stay where they are. Every kind of file goes, whichever is listed. */
+function ClearDownloads({ rows, setRows, kind, when }: ReturnType<typeof useDownloadRows> & { kind: FileKind | null; when: When | null }) {
+  const clearing = useClearing(when);
+  /** The same rule as the backend: a finished download started since the range's start goes. */
+  const goes = (row: BrowserDownload, since: number | null) => !isLive(row) && (since === null || row.started >= since);
+  const from = clearSince(clearing.range);
+  const going = rows?.filter((row) => goes(row, from)).length ?? null;
+  // It stays as it was asked about while the dialog fades out, when they've just gone.
+  const [count, setCount] = useState(going);
+  if (clearing.open && count !== going) setCount(going);
+  return (
+    <ClearButton what="downloads" label="Clear Downloads" count={count} clearing={clearing} clear={async (since) => {
+      await api.downloads.clear(since);
+      setRows((prev) => prev?.filter((row) => !goes(row, since)) ?? null);
+    }}>
+      {count === 0 ? "There are no finished downloads from this time, so there's nothing to clear."
+        : count === 1 ? <><Going>1 finished download</Going> will be removed from this list. Its file stays on your computer.</>
+        : <>{count === null ? "Finished downloads" : <Going>{count.toLocaleString()} finished downloads</Going>}{kind && " of all types"} will be removed from this list. Their files stay on your computer.</>}
+    </ClearButton>
   );
 }
 
@@ -217,7 +269,7 @@ function useDownloadRows() {
   return { rows, setRows };
 }
 
-function DownloadsSection({ rows, setRows, title, kind, onBrowse }: ReturnType<typeof useDownloadRows> & { title: string; kind: FileKind | null; onBrowse: () => void }) {
+function DownloadsSection({ rows, setRows, title, kind, when, onWhen, onBrowse }: ReturnType<typeof useDownloadRows> & { title: string; kind: FileKind | null; when: When | null; onWhen: (when: When | null) => void; onBrowse: () => void }) {
   const [query, setQuery] = useState("");
   const focusSearch = useSearchFocus();
   const [confirming, setConfirming] = useState<BrowserDownload | null>(null);
@@ -236,18 +288,29 @@ function DownloadsSection({ rows, setRows, title, kind, onBrowse }: ReturnType<t
     }
   };
   const term = query.trim().toLowerCase();
+  const since = sinceOf(when);
   const matches = rows?.filter((row) =>
-    (row.name + " " + row.host).toLowerCase().includes(term) && (!kind || fileKind(row.name) === kind));
+    (row.name + " " + row.host).toLowerCase().includes(term) && (!kind || fileKind(row.name) === kind)
+    && (since === null || row.started >= since));
   return (
     <section aria-label="Downloads" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <PageHead title={title}>
+      <PageHead title={title} filter={
+        <Select value={when ?? "any"} onValueChange={(x) => onWhen(x === "any" ? null : x as When)}>
+          <SelectTrigger aria-label="Time range" className="w-36 shrink-0"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="any">Any Time</SelectItem>
+            <SelectSeparator />
+            {WHEN.map((x) => <SelectItem key={x.id} value={x.id}>{x.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      }>
         <SearchField size="lg" className="min-w-0" autoFocus={focusSearch} value={query} onValueChange={setQuery} placeholder="Search Downloads…" aria-label="Search Downloads" />
       </PageHead>
-      {/* Another kind of file starts from the top. */}
-      <ScrollArea key={kind} className={LIST} viewportClassName="fade-scroll px-4 pt-2 pb-3 [--fade-size:--spacing(4)]">
+      {/* Another kind of file or time starts from the top. */}
+      <ScrollArea key={`${kind} ${when}`} className={LIST} viewportClassName="fade-scroll px-4 pt-2 pb-3 [--fade-size:--spacing(4)]">
         {!matches ? <div className="flex justify-center py-3"><Spinner /></div> : !matches.length ? (
           <Empty className="flex-none px-3 py-8">
-            <EmptyHeader><EmptyDescription>{term || kind ? "No downloads found" : "Files you download will show up here."}</EmptyDescription></EmptyHeader>
+            <EmptyHeader><EmptyDescription>{term || kind || when ? "No downloads found" : "Files you download will show up here."}</EmptyDescription></EmptyHeader>
           </Empty>
         ) : (
           <div className="group/rows relative isolate flex flex-col gap-1">

@@ -204,6 +204,7 @@ fn main() {
             commands::save_bookmarks_config,
             browser::downloads::download_list,
             browser::downloads::download_action,
+            browser::downloads::download_clear,
             history::history_suggest,
             history::history_autofill,
             history::history_list,

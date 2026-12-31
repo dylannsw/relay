@@ -395,6 +395,8 @@ export const api = {
   downloads: {
     list: () => call<BrowserDownload[]>("download_list"),
     action: (id: string, action: DownloadAction) => call<string | null>("download_action", { id, action }),
+    /** Forgets the finished downloads started since `sinceMs` (all of them for null) from the list. Their files stay. */
+    clear: (sinceMs: number | null) => call<void>("download_clear", { sinceMs }),
     onChange: (cb: (row: BrowserDownload) => void) => preview
       ? mocks().then((m) => m.watchDownloads(cb))
       : listen<BrowserDownload>("download-changed", (e) => cb(e.payload)),
@@ -418,7 +420,8 @@ export const api = {
     forgetSite: (url: string) => call<void>("history_forget_site", { url }),
     /** Forgets history from this time (milliseconds since 1970) on; null clears all of it. */
     clear: (sinceMs: number | null) => call<void>("history_clear", { sinceMs }),
-    count: () => call<number>("history_count"),
+    /** How many pages were visited from this time (milliseconds since 1970) on; null counts every page kept. */
+    count: (sinceMs: number | null = null) => call<number>("history_count", { sinceMs }),
     saveConfig: (history: HistoryConfig) => call<Config>("save_history_config", { history }),
   },
 

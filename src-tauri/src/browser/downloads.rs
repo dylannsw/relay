@@ -189,9 +189,44 @@ pub async fn download_action(app: AppHandle, id: String, action: String) -> Resu
     Ok(None)
 }
 
+/// Forgets the finished downloads started since `since` (all of them for None) from the list. Their files stay,
+/// and a download still moving or paused is kept.
+pub fn clear(c: &Connection, since: Option<i64>) -> Result<()> {
+    c.execute(
+        "DELETE FROM browser_downloads WHERE status NOT IN ('active','paused') AND (?1 IS NULL OR started >= ?1)",
+        params![since],
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_clear(app: AppHandle, since_ms: Option<i64>) -> Result<()> {
+    app.state::<Arc<AppState>>().db(|c| clear(c, since_ms))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_keeps_downloads_still_moving() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for (id, started, status) in [("old", 100, "completed"), ("new", 900, "failed"), ("live", 950, "active"), ("paused", 960, "paused")] {
+            c.execute(
+                "INSERT INTO browser_downloads(id,started,path,url,status,received,total) VALUES (?1,?2,'p','u',?3,0,0)",
+                params![id, started, status],
+            )
+            .unwrap();
+        }
+        clear(&c, Some(500)).unwrap();
+        let mut left: Vec<String> = c.prepare("SELECT id FROM browser_downloads").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["live", "old", "paused"]);
+        clear(&c, None).unwrap();
+        let left: i64 = c.query_row("SELECT COUNT(*) FROM browser_downloads", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 2);
+    }
 
     #[test]
     fn a_clashing_download_gets_a_free_name() {

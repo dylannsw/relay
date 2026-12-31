@@ -284,7 +284,7 @@ export function ComposeDialog({ draft, accounts, onChange, onSaved, onSend, onDi
               <Separator orientation="vertical" className="mx-1 data-vertical:h-5 data-vertical:self-center" />
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" className="text-destructive hover:text-destructive" onClick={() => void discard()} disabled={sending}>
+                  <Button variant="destructive-ghost" size="icon-sm" onClick={() => void discard()} disabled={sending}>
                     <IconTrash />
                     <span className="sr-only">Discard</span>
                   </Button>
