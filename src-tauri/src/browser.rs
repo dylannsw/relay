@@ -32,6 +32,8 @@ pub mod media;
 #[cfg(windows)]
 mod favicon;
 #[cfg(all(test, windows))]
+mod test_keys;
+#[cfg(all(test, windows))]
 #[path = "../tests/support/favicon_fixture.rs"]
 mod favicon_fixture;
 
@@ -273,6 +275,11 @@ pub struct TabMenu {
     pub save_image: Option<SaveImage>,
     /// A row's menu in the sidebar (Relay's rows), not the page's: chosen rows go back to the interface.
     pub sidebar: bool,
+}
+
+/// The layer has just come up: a page already in fullscreen is named in it.
+pub fn layer_ready(app: &AppHandle) {
+    let _ = imp::run(app, |app| imp::notice_fullscreen(app));
 }
 
 /// A page is on screen: what Relay draws in its own window would be hidden beneath it (menu_layer.rs
@@ -1951,6 +1958,13 @@ mod imp {
                 }
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
+                // Escape always ends fullscreen, as the notice says: a page can ask to be given the key itself
+                // (navigator.keyboard.lock), and could then pass for the whole screen with no way out.
+                if key == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE as u32 && with(|b| b.fullscreen.as_ref().is_some_and(|f| f.tab == id)) {
+                    args.SetHandled(true)?;
+                    let _ = end_fullscreen();
+                    return Ok(());
+                }
                 let Some(action) = shortcut(key) else { return Ok(()) };
                 if matches!(action, "unloadOtherTabs" | "splitTabs" | "unsplitTabs" | "copyLink" | "reopenTab" | "history" | "downloads" | "reload" | "find") {
                     let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
@@ -3152,14 +3166,28 @@ mod imp {
         });
         match entered {
             // The window's change can leave the keyboard with Relay's interface; Escape is the page's.
-            Some(fullscreen) => with(|b| {
-                b.fullscreen = Some(fullscreen);
-                b.active = Some(id);
-                b.focus = Some(id);
-            }),
+            Some(fullscreen) => {
+                with(|b| {
+                    b.fullscreen = Some(fullscreen);
+                    b.active = Some(id);
+                    b.focus = Some(id);
+                });
+                let _ = notice_fullscreen(app);
+            }
             // Out of sight, or beneath something of Relay's: it stays as it was.
             None => exit_page_fullscreen(id),
         }
+    }
+
+    /// Says in the layer which site has the whole screen and how to leave it, for a few seconds
+    /// (fullscreen-notice.tsx). With nothing in fullscreen, takes it away.
+    pub fn notice_fullscreen(app: &AppHandle) -> Result<()> {
+        let site = with(|b| {
+            let tab = b.fullscreen.as_ref()?.tab;
+            Some(b.instances.get(&tab).and_then(|i| super::zoom::host_of(&i.url)).unwrap_or_default())
+        });
+        crate::menu_layer::send(app, "fullscreen", serde_json::json!(site));
+        Ok(())
     }
 
     /// Takes the page's element out of fullscreen (one in a frame too).
@@ -3198,6 +3226,7 @@ mod imp {
         if let Err(e) = f.window.set_fullscreen(false) {
             eprintln!("browser: couldn't leave fullscreen: {e}");
         }
+        let _ = notice_fullscreen(f.window.app_handle());
     }
 
     pub fn in_fullscreen() -> bool {
@@ -4783,7 +4812,7 @@ mod imp {
                     }
                     let (window_before, page_before) = (rect(hwnd), rect(host));
                     assert_ne!(window_before, monitor);
-                    for ending in ["page", "covered", "hidden", "closing"] {
+                    for ending in ["page", "escape", "locked escape", "covered", "hidden", "closing"] {
                         window.set_focus().unwrap();
                         with(|b| b.focus = Some(1));
                         apply();
@@ -4805,11 +4834,23 @@ mod imp {
                         assert_eq!(rect(host), monitor);
                         match ending {
                             "page" => script("void document.exitFullscreen()"),
+                            "escape" => super::super::test_keys::press_escape(hwnd),
+                            // A page may ask to be given Escape itself; it still ends fullscreen.
+                            "locked escape" => {
+                                let locked = std::rc::Rc::new(std::cell::Cell::new(false));
+                                let lock = serde_json::json!({ "expression": "navigator.keyboard.lock(['Escape']).then(() => true)", "awaitPromise": true });
+                                devtools(1, "Runtime.evaluate", lock, {
+                                    let locked = locked.clone();
+                                    move |v| locked.set(v.and_then(|v| v.pointer("/result/value")?.as_bool()) == Some(true))
+                                });
+                                pump(&mut app, "keyboard locked", &|| locked.get());
+                                super::super::test_keys::press_escape(hwnd);
+                            }
                             "covered" => cover(&handle, true).unwrap(),
                             "hidden" => layout(Vec::new(), None).unwrap(),
                             _ => end_fullscreen().unwrap(),
                         }
-                        pump(&mut app, "left fullscreen", &|| !in_fullscreen());
+                        pump(&mut app, &format!("left fullscreen: {ending}"), &|| !in_fullscreen());
                         assert_eq!((rect(hwnd), unsafe { IsZoomed(hwnd) } != 0), (window_before, maximized), "after {ending}");
                         cover(&handle, false).unwrap();
                         layout(vec![Pane { tab: 1, bounds: page }], None).unwrap();
@@ -5003,6 +5044,9 @@ mod imp {
         false
     }
     pub fn end_fullscreen() -> Result<()> {
+        Ok(())
+    }
+    pub fn notice_fullscreen(_: &AppHandle) -> Result<()> {
         Ok(())
     }
     pub fn sleep_idle(_: &AppHandle) -> Result<()> {

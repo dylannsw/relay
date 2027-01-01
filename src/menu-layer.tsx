@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { NativeTabHoverCard } from "@/components/browser/tab-card";
 import { PageMenu } from "@/components/browser/browser-menu";
 import { FindBar } from "@/components/browser/find-bar";
+import { FullscreenNotice } from "@/components/browser/fullscreen-notice";
 import { PermissionCard } from "@/components/browser/permission-card";
 import { SiteSettings } from "@/components/browser/site-settings";
 import { LayerToasts } from "@/components/browser/layer-toasts";
@@ -28,6 +29,7 @@ createRoot(document.getElementById("root")!).render(
     <NativeTabHoverCard />
     <PageMenu />
     <FindBar />
+    <FullscreenNotice />
     <PermissionCard />
     <SiteSettings />
     <LayerToasts />

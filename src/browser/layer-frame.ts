@@ -21,18 +21,29 @@ export const physicalReach = (reach: Reach = SHADOW_REACH) => {
 /** How long an exit takes, and how small it ends (page-menu-out in styles.css). */
 export const EXIT_MS = 120;
 const EXIT_SCALE = 0.95;
+/** How long one that leaves by the window's top edge takes (layer-exit-top in styles.css). */
+const EDGE_EXIT_MS = 200;
+
+/** Whether it leaves by sliding off the window's top edge (`data-layer-exit="top"`); with reduced motion, as the rest do. */
+export const exitsByTop = (el: HTMLElement) =>
+  el.dataset.layerExit === "top" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /**
  * The frost's entrance or exit for something that animates in or out (a menu, a card), for the layer to play in
  * the compositor beside the element's own CSS animation, which starts when the layer has the frame and the
  * element loses `data-covered`/gains `data-closing`. An entrance is read off the element while its animation is
- * still held at its start (scale, slide and the point it scales about); an exit is the one in styles.css.
+ * still held at its start (scale, slide and the point it scales about); an exit is the one in styles.css,
+ * or the whole way off the top edge, shadow too, without fading.
  */
 export function motionOf(el: HTMLElement, out = false) {
   const dpr = window.devicePixelRatio;
   const style = getComputedStyle(el);
   const [ox, oy] = style.transformOrigin.split(" ").map(parseFloat);
   const origin = { originX: (ox || 0) / (el.offsetWidth || 1), originY: (oy || 0) / (el.offsetHeight || 1) };
+  if (out && exitsByTop(el)) {
+    const dy = -(el.getBoundingClientRect().bottom + SHADOW_REACH.bottom) * dpr;
+    return { out, fade: false, scale: 1, dx: 0, dy, ...origin, ms: EDGE_EXIT_MS };
+  }
   if (out) return { out, scale: EXIT_SCALE, dx: 0, dy: 0, ...origin, ms: EXIT_MS };
   const m = new DOMMatrix(style.transform === "none" ? undefined : style.transform);
   const timing = el.getAnimations()[0]?.effect?.getComputedTiming().duration;

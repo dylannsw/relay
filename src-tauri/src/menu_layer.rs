@@ -70,12 +70,19 @@ impl Frame {
 pub struct Motion {
     /// An exit; otherwise an entrance.
     pub out: bool,
+    /// Whether it fades as it goes (or comes); one that slides off the window's edge doesn't.
+    #[serde(default = "fades")]
+    pub fade: bool,
     pub scale: f32,
     pub dx: f32,
     pub dy: f32,
     pub origin_x: f32,
     pub origin_y: f32,
     pub ms: u32,
+}
+
+fn fades() -> bool {
+    true
 }
 
 impl Motion {
@@ -112,6 +119,7 @@ fn valid_surface(surface: &str) -> bool {
 pub async fn browser_layer_ready(app: tauri::AppHandle) -> Result<()> {
     use tauri::Emitter;
     imp::set_ready();
+    crate::browser::layer_ready(&app);
     app.emit_to("main", "relay-layer-ready", ()).map_err(|e| crate::error::msg(e.to_string()))
 }
 
@@ -125,20 +133,13 @@ pub async fn browser_layer_show(app: tauri::AppHandle, surface: String, data: se
     }
     #[cfg(windows)]
     {
-        use tauri::Emitter;
         if over_page.unwrap_or(false) && !crate::browser::page_shown() {
             return Ok(false);
         }
         let handle = app.clone();
         let (done, wait) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            let shown = if imp::is_ready() {
-                handle.emit_to(LABEL, "relay-layer-show", serde_json::json!({ "surface": surface, "data": data })).is_ok()
-            } else {
-                imp::ensure(&handle);
-                false
-            };
-            let _ = done.send(shown);
+            let _ = done.send(send(&handle, &surface, data));
         })
         .map_err(|e| crate::error::msg(e.to_string()))?;
         return wait.await.map_err(|e| crate::error::msg(e.to_string()));
@@ -148,6 +149,17 @@ pub async fn browser_layer_show(app: tauri::AppHandle, surface: String, data: se
         let _ = (app, data, over_page);
         Ok(false)
     }
+}
+
+/// Gives the layer's page something to show under `surface` (main thread). False if it isn't up yet: it's made.
+#[cfg(windows)]
+pub fn send(app: &tauri::AppHandle, surface: &str, data: serde_json::Value) -> bool {
+    use tauri::Emitter;
+    if !imp::is_ready() {
+        imp::ensure(app);
+        return false;
+    }
+    app.emit_to(LABEL, "relay-layer-show", serde_json::json!({ "surface": surface, "data": data })).is_ok()
 }
 
 /// Something in the layer that isn't modal wants the keyboard (the find bar, to be typed in). It keeps it until
@@ -571,12 +583,13 @@ mod imp {
     }
 
     /// Plays a frost's entrance or exit in the compositor. The sprite is set to where it ends up first, so it stays
-    /// there when the animation is over (an exit ends transparent); the animation then runs from the start.
+    /// there when the animation is over (an exit ends transparent, or past the edge); the animation then runs from the start.
     fn animate(compositor: &Compositor, sprite: &SpriteVisual, frame: &Frame, motion: Motion) -> windows::core::Result<()> {
         let rest = Vector3 { X: frame.x, Y: frame.y, Z: 0.0 };
         let moved = Vector3 { X: frame.x + motion.dx, Y: frame.y + motion.dy, Z: 0.0 };
         let (full, small) = (Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, Vector3 { X: motion.scale, Y: motion.scale, Z: 1.0 });
-        let (from, to) = if motion.out { ((rest, full, 1.0), (moved, small, 0.0)) } else { ((moved, small, 0.0), (rest, full, 1.0)) };
+        let away = if motion.fade { 0.0 } else { 1.0 };
+        let (from, to) = if motion.out { ((rest, full, 1.0), (moved, small, away)) } else { ((moved, small, away), (rest, full, 1.0)) };
         sprite.SetCenterPoint(Vector3 { X: motion.origin_x * frame.width, Y: motion.origin_y * frame.height, Z: 0.0 })?;
         sprite.SetOffset(to.0)?;
         sprite.SetScale(to.1)?;

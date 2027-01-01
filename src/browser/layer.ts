@@ -10,6 +10,7 @@
 //   keep time; `leave()` plays both exits the same way (`data-closing`). Its box is where it comes to rest: its
 //   popper wrapper, or else its parent. Without it, the layer follows the element's own box every frame (a hover
 //   card snapping between rows, a sliding toast).
+// - `data-layer-exit="top"`, with `data-layer-motion`: it leaves by sliding off the window's top edge.
 // - `data-layer-clear`: no frost (a flying download icon). `data-layer-reach="fly"`: a wider margin round it.
 // - `data-layer-edge`: a left edge, in CSS pixels, its shadow stops at (the sidebar's, so it never takes a tab
 //   row's clicks). `data-layer-top`: the same for its top edge (a title bar button's bottom, for its tooltip).
@@ -77,7 +78,9 @@ function reachOf(el: HTMLElement, box: Element): Reach {
     const at = parseFloat(edge ?? "");
     return Number.isFinite(at) ? Math.max(0, Math.min(far, from - at)) : far;
   };
-  return { ...reach, left: upTo(el.dataset.layerEdge, left, reach.left), top: upTo(el.dataset.layerTop, top, reach.top) };
+  // One that leaves by the top edge is shown all the way up to it.
+  const above = el.dataset.layerExit === "top" ? Math.max(0, top) : upTo(el.dataset.layerTop, top, reach.top);
+  return { ...reach, left: upTo(el.dataset.layerEdge, left, reach.left), top: above };
 }
 
 /** A Radix menu is on screen once it's placed (it has a side). */
@@ -112,6 +115,7 @@ function sync() {
     if (animated && out && !el.hasAttribute("data-closing")) {
       leaving.push(el);
       motion = motionOf(el, true);
+      el.style.setProperty("--layer-exit-y", `${motion.dy / window.devicePixelRatio}px`);
     } else if (animated && !out && !el.hasAttribute("data-covered")) {
       entering.push(el);
       motion = motionOf(el);

@@ -1075,6 +1075,15 @@ html[data-page-held] .cb-list {
 @keyframes page-menu-out {
   to { opacity: 0; transform: scale(0.95); }
 }
+/* One that leaves by the window's top edge (`data-layer-exit="top"`): the distance is its frost's (browser/layer.ts). */
+@media (prefers-reduced-motion: no-preference) {
+  [data-layer-motion][data-layer-exit="top"][data-closing] {
+    animation: layer-exit-top 200ms ease forwards !important;
+  }
+}
+@keyframes layer-exit-top {
+  to { transform: translateY(var(--layer-exit-y)); }
+}
 /* A submenu shows once the layer covers it (the layer covers only the menus and their shadows, and the area
    follows a frame later): drawn before, it would show cut off. Opacity, not visibility, so it can still
    take focus when opened from the keyboard. */
