@@ -1113,7 +1113,7 @@ export function AddressBar({ tab, onOpen, ...p }: Pick<Props, "search" | "onSear
         >
           {docked ? (
             <span className="docked-label flex min-w-0 flex-1 items-center justify-center gap-1 px-12 text-xs font-semibold">
-              {docked.insecure && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
+              {(docked.insecure || (!switching && page?.notSecure)) && <span className="shrink-0 font-semibold text-foreground">Not secure</span>}
               {titleOnly && docked.title ? (
                 <bdi className="min-w-0 truncate text-foreground">{docked.title}</bdi>
               ) : (

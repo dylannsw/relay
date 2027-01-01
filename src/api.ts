@@ -53,6 +53,12 @@ export interface BrowserTabInfo {
   /** Unloaded after a long time out of sight: only the address is kept, and showing it loads the page again. */
   unloaded?: boolean;
   failed?: boolean;
+  /** Why Relay blocked the page at `url` (its certificate): the warning shows in its place. Back is then to the page before. */
+  blocked?: string;
+  /** The warning can offer to open the page anyway. */
+  canProceed?: boolean;
+  /** The page's site was opened in spite of its certificate. */
+  notSecure?: boolean;
   /** The page's zoom (1 = 100%), remembered for its site; unset until the page has reported it. */
   zoom?: number;
 }
@@ -323,7 +329,7 @@ export const api = {
     preview: (url: string) => invoke<string>("bookmark_image_preview", { url }),
     open: (url: string) => invoke<number>("browser_open", { url }),
     navigate: (id: number, url: string) => invoke<void>("browser_navigate", { id, url }),
-    command: (id: number, action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_command", { id, action }),
+    command: (id: number, action: "back" | "forward" | "reload" | "stop" | "proceed") => invoke<void>("browser_command", { id, action }),
     /**
      * `background`: what the tab shows until its page has drawn, if this loads it. `alone`: it isn't half of a
      * split, so it can take the place of a single page at once.

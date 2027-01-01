@@ -205,11 +205,17 @@ pub fn tracking_level(name: &str) -> Result<COREWEBVIEW2_TRACKING_PREVENTION_LEV
 /// Everything the card's first page shows. A part that can't be read shows as empty, not as a failure of the card.
 pub async fn site_info(app: &AppHandle, tab: u32) -> Result<SiteInfo> {
     let origin = site_of(app, tab).await?;
-    let (blocked, failed) = imp::run_wait(app, move |_| Ok((imp::blocked_certificate(tab), imp::load_failed(tab)))).await?;
-    let blocked = blocked.filter(|(site, _)| *site == origin);
+    let (blocked, failed) = imp::run_wait(app, move |_| Ok((imp::blocked_problem(tab), imp::load_failed(tab)))).await?;
     // The page on screen is the one that failed only if the failed navigation was to this site: a navigation that
     // was refused (a bad certificate) can leave the page before it showing.
     let failed = failed.and_then(|uri| super::web_url(&uri).ok()).is_some_and(|u| u.origin().ascii_serialization() == origin);
+    let exception = match blocked {
+        None if !failed => {
+            let origin = origin.clone();
+            imp::run_wait(app, move |_| Ok(imp::exception_problem(&origin))).await?
+        }
+        _ => None,
+    };
     let (permissions, cookies, tracking) = tokio::join!(
         saved_permissions(app, tab, origin.clone()),
         cookies(app, tab, origin.clone(), false),
@@ -217,8 +223,8 @@ pub async fn site_info(app: &AppHandle, tab: u32) -> Result<SiteInfo> {
     );
     Ok(SiteInfo {
         host: origin.trim_start_matches("https://").to_string(),
-        connection: if blocked.is_some() { "blocked" } else if failed { "failed" } else { "secure" },
-        problem: blocked.map(|(_, problem)| problem),
+        connection: if blocked.is_some() { "blocked" } else if failed { "failed" } else if exception.is_some() { "unsafe" } else { "secure" },
+        problem: blocked.or(exception),
         permissions: permissions.unwrap_or_default(),
         cookies: cookies.unwrap_or_default(),
         tracking: tracking.unwrap_or("balanced"),
@@ -230,6 +236,10 @@ pub async fn site_info(app: &AppHandle, tab: u32) -> Result<SiteInfo> {
 /// current security state at once; it's turned off again after. None if it doesn't answer.
 pub async fn site_certificate(app: &AppHandle, tab: u32) -> Result<Option<Certificate>> {
     site_of(app, tab).await?;
+    // A blocked page's connection never went through: its certificate is the one Relay refused.
+    if let Some(refused) = imp::run_wait(app, move |_| Ok(imp::blocked_certificate(tab))).await? {
+        return Ok(Some(refused));
+    }
     let found = call(app, "Reading the site's certificate", move |tx| unsafe {
         let (_, webview) = imp::tab_parts(tab).ok_or_else(|| msg("That tab isn't open."))?;
         let receiver = webview.GetDevToolsProtocolEventReceiver(&HSTRING::from("Security.visibleSecurityStateChanged")).map_err(|e| msg(e.to_string()))?;
@@ -264,6 +274,24 @@ pub async fn site_certificate(app: &AppHandle, tab: u32) -> Result<Option<Certif
     Ok(found.unwrap_or(None))
 }
 
+/// The same, of a certificate Relay refused. (WebView2 gives no protocol for those.)
+///
+/// # Safety
+/// On the thread the certificate came on.
+pub unsafe fn certificate_details(certificate: &ICoreWebView2Certificate) -> Certificate {
+    let text = |s: String| s.chars().take(256).collect::<String>();
+    let (mut valid_from, mut valid_to) = (0.0, 0.0);
+    let _ = certificate.ValidFrom(&mut valid_from);
+    let _ = certificate.ValidTo(&mut valid_to);
+    Certificate {
+        issuer: text(read(|s| certificate.Issuer(s))),
+        subject: text(read(|s| certificate.Subject(s))),
+        valid_from,
+        valid_to,
+        ..Certificate::default()
+    }
+}
+
 /// The certificate fields of a `Security.visibleSecurityStateChanged` event.
 fn certificate_of(json: &str) -> Option<Certificate> {
     let state: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -280,10 +308,15 @@ fn certificate_of(json: &str) -> Option<Certificate> {
     })
 }
 
+/// Why a page can't be opened in spite of its certificate.
+pub fn secure_only_problem(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
+    format!("{} It only accepts secure connections, so it can't be opened anyway.", certificate_problem(status))
+}
+
 /// Why a certificate was refused, in a sentence for the card.
 pub fn certificate_problem(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> &'static str {
     match status {
-        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED => "The site's certificate has expired.",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED => "The site's certificate has expired, or this PC's date is wrong.",
         COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT => "The certificate is for a different site.",
         COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED => "The site's certificate was revoked.",
         _ => "The site's certificate isn't trusted.",

@@ -9,7 +9,7 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toast, useSonner, type Action, type ToastT } from "sonner";
 import { api, isTauri } from "@/api";
-import { shownTabs, useBrowserSelect } from "@/browser/store";
+import { hasPage, shownTabs, useBrowserSelect } from "@/browser/store";
 
 /** A toast as the layer draws it. */
 export interface ToastRow {
@@ -101,7 +101,7 @@ function onEvent(id: string, action: ToastEvent) {
 
 /** Keeps the toasts in the layer while the Browser page (`browsing`) has a page on screen, covered or not. */
 export function PageToasts({ browsing }: { browsing: boolean }) {
-  const over = useBrowserSelect((s) => isTauri && browsing && shownTabs(s).some((id) => !s.tabs.find((t) => t.id === id)?.failed));
+  const over = useBrowserSelect((s) => isTauri && browsing && shownTabs(s).some((id) => hasPage(s.tabs.find((t) => t.id === id))));
   const { toasts } = useSonner();
 
   useEffect(() => {

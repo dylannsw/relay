@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { leave, onShow } from "@/browser/layer";
 import { HostName } from "./host-name";
+import { CertificateFields } from "./certificate-fields";
 import { CARD_WIDTH } from "@/browser/card-anchor";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
 
@@ -26,12 +27,11 @@ type Request = { tab: number; right: number; y: number };
 type State = "ask" | "allow" | "block";
 type Info = {
   host: string;
-  connection: "secure" | "blocked" | "failed";
+  connection: "secure" | "blocked" | "unsafe" | "failed";
   problem: string | null;
   permissions: [string, State][];
   cookies: [string, number][];
 };
-type Certificate = { issuer: string; subject: string; validFrom: number; validTo: number; protocol: string; cipher: string };
 type Page = "main" | "connection" | "cookies" | "permissions" | "tracking";
 type Icon = ComponentType<{ className?: string }>;
 
@@ -48,7 +48,6 @@ const PERMISSIONS: { kind: string; label: string; icon: Icon; ask: string }[] = 
 const row = "flex h-9 w-full items-center gap-2 rounded-md px-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 // The rows the card's sliding hover pill follows (the same pill the menus use).
 const ROWS = "[data-site-row]";
-const date = (seconds: number) => (seconds > 0 ? new Date(seconds * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "");
 
 export function SiteSettings() {
   const [open, setOpen] = useState<Request | null>(null);
@@ -167,8 +166,8 @@ export function SiteSettings() {
       {page === "main" ? (
         <>
           <nav className="flex flex-col gap-1">
-            <Link icon={info.connection === "secure" ? IconLock : IconLockOff} onClick={() => setPage("connection")} tone={info.connection === "blocked" ? "bad" : undefined}>
-              {{ secure: "Connection is secure", blocked: "Connection was blocked", failed: "Page didn’t load" }[info.connection]}
+            <Link icon={info.connection === "secure" ? IconLock : IconLockOff} onClick={() => setPage("connection")} tone={info.connection === "blocked" || info.connection === "unsafe" ? "bad" : undefined}>
+              {{ secure: "Connection is secure", blocked: "Connection was blocked", unsafe: "Connection isn’t secure", failed: "Page didn’t load" }[info.connection]}
             </Link>
             <Link icon={IconCookie} onClick={() => setPage("cookies")} hint={cookieCount ? String(cookieCount) : undefined}>Cookies and site data</Link>
             <Link icon={IconShieldCheck} onClick={() => setPage("tracking")} hint={<TrackingHint />}>Tracking prevention</Link>
@@ -258,15 +257,6 @@ function PermissionList({ kinds, saved, onChange, sizer }: { kinds?: string[]; s
 }
 
 function Connection({ info, tab }: { info: Info; tab: number }) {
-  // undefined: still asking; null: the browser had nothing to say about the certificate.
-  const [cert, setCert] = useState<Certificate | null | undefined>(undefined);
-  useEffect(() => {
-    if (info.connection !== "secure") return;
-    let live = true;
-    invoke<Certificate | null>("browser_site_certificate", { tab }).then(c => { if (live) setCert(c); }).catch(() => { if (live) setCert(null); });
-    return () => { live = false; };
-  }, [info.connection, tab]);
-
   if (info.connection === "failed") {
     return <p className="px-1.5 leading-snug text-muted-foreground">This page didn’t load, so there’s no connection to check.</p>;
   }
@@ -274,26 +264,19 @@ function Connection({ info, tab }: { info: Info; tab: number }) {
     return (
       <p className="px-1.5 leading-snug">
         <span className="font-medium text-destructive">{info.problem ?? "The site's certificate isn't trusted."}</span>{" "}
-        <span className="text-muted-foreground">Relay stopped the connection to keep what you type private. It never offers to continue anyway.</span>
+        <span className="text-muted-foreground">Relay stopped the connection to keep what you type private.</span>
       </p>
     );
   }
-  const fields: [string, string][] = cert ? [
-    ["Issued to", cert.subject],
-    ["Issued by", cert.issuer],
-    ["Valid", [date(cert.validFrom), date(cert.validTo)].filter(Boolean).join(" to ")],
-    ["Protocol", [cert.protocol, cert.cipher].filter(Boolean).join(", ")],
-  ] : [];
   return (
     <div className="flex flex-col gap-2 px-1.5">
-      {cert === undefined && <p className="text-xs text-muted-foreground">Reading the certificate…</p>}
-      {cert === null && <p className="text-xs text-muted-foreground">The certificate details aren't available for this page.</p>}
-      {fields.filter(([, v]) => v).map(([k, v]) => (
-        <div key={k} className="flex flex-col">
-          <span className="text-xs text-muted-foreground">{k}</span>
-          <bdi dir="ltr" className="break-words select-text">{v}</bdi>
-        </div>
-      ))}
+      {info.connection === "unsafe" && (
+        <p className="leading-snug">
+          <span className="font-medium text-destructive">{info.problem ?? "The site's certificate isn't trusted."}</span>{" "}
+          <span className="text-muted-foreground">You chose to continue, so don’t enter passwords or card details here. Relay blocks it again after a restart.</span>
+        </p>
+      )}
+      <CertificateFields tab={tab} />
     </div>
   );
 }

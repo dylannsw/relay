@@ -178,6 +178,15 @@ pub struct TabInfo {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// Why Relay blocked the page at `url` (its certificate), while the warning is up in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    /// The warning can offer to open the page anyway.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_proceed: bool,
+    /// The page's site is one the person opened in spite of its certificate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_secure: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -192,7 +201,8 @@ pub struct FaviconVariants {
 #[serde(rename_all = "camelCase")]
 pub struct SiteInfo {
     pub host: String,
-    /// "secure"; "blocked" when Relay stopped this site's certificate (then `problem` says why); "failed" when the
+    /// "secure"; "blocked" when Relay stopped this site's certificate, "unsafe" when the person opened the site in
+    /// spite of it (then `problem` says what's wrong with it); "failed" when the
     /// page didn't load at all, so there's no connection to vouch for.
     pub connection: &'static str,
     pub problem: Option<String>,
@@ -393,7 +403,7 @@ pub async fn browser_navigate(app: AppHandle, id: u32, url: String) -> Result<()
     imp::run_wait(&app, move |app| imp::navigate(app, id, url.as_str())).await
 }
 
-/// `back`, `forward`, `reload` or `stop`.
+/// `back`, `forward`, `reload`, `stop`, or `proceed` (from a certificate warning, to the page anyway).
 #[tauri::command]
 pub async fn browser_command(app: AppHandle, id: u32, action: String) -> Result<()> {
     imp::run_wait(&app, move |app| imp::command(app, id, &action)).await
@@ -800,8 +810,13 @@ mod imp {
         zoom_host: String,
         /// That site's zoom as last seen, to tell which way a change went.
         zoom_last: f64,
-        /// The site whose certificate Relay refused, and why, until a page loads: the site card says so.
-        blocked_certificate: Option<(String, String)>,
+        /// The page whose certificate Relay refused during the navigation in flight.
+        refused: Option<Refused>,
+        /// What the last page's certificate Relay refused says, for the warning's View Certificate.
+        refused_certificate: Option<super::Certificate>,
+        /// The page Relay blocked for its certificate, until another one loads or the person goes back.
+        /// WebView2 leaves the page before it in place (or nothing, in a new tab): the warning shows over that.
+        blocked: Option<Refused>,
         /// Where the last navigation was headed when it failed (no connection, a name that doesn't resolve...), until the next one starts.
         load_failed: Option<String>,
         /// The tab still shows `loading_background`, not white, behind its page.
@@ -876,6 +891,17 @@ mod imp {
 
     type Pending = Box<dyn FnOnce(&AppHandle, &ICoreWebView2Environment)>;
 
+    /// A page whose certificate Relay refused.
+    #[derive(Clone)]
+    struct Refused {
+        url: String,
+        problem: String,
+        /// The certificate, if the person may open the page in spite of it.
+        certificate: Option<String>,
+        /// The engine's own error page took the place of the page before (it refused even what the person allowed).
+        replaced: bool,
+    }
+
     #[derive(Default)]
     struct Browser {
         env: Option<ICoreWebView2Environment>,
@@ -890,6 +916,9 @@ mod imp {
         instances: HashMap<u32, Instance>,
         /// The tab in front: of two side by side, the one last clicked in or chosen.
         active: Option<u32>,
+        /// Certificates the person chose to open a site in spite of. Never saved: Relay blocks them again once restarted,
+        /// as WebView2 does (it keeps the same answers, for as long as its own process runs).
+        exceptions: super::policy::Exceptions,
         focus: Option<u32>,
         /// The pages the interface shows and where, or none. In fullscreen it's otherwise: see `on_screen`.
         panes: Vec<Pane>,
@@ -920,7 +949,7 @@ mod imp {
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             self.instances.insert(
                 id,
-                Instance { generation, url, navigation: None, navigation_uri: String::new(), queued: None, icon: None, icon_native: None, icon_kept: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0, blocked_certificate: None, load_failed: None, loading_background: false },
+                Instance { generation, url, navigation: None, navigation_uri: String::new(), queued: None, icon: None, icon_native: None, icon_kept: None, icon_version: 0, icon_uri: String::new(), icon_site: String::new(), icon_selected: false, icon_requested: false, icon_recovery: false, icon_recovery_reading: false, icon_original_verified: false, icon_cached: false, icon_cache_until: None, icon_responses: VecDeque::new(), downloads: Vec::new(), zoom_host: String::new(), zoom_last: 1.0, refused: None, refused_certificate: None, blocked: None, load_failed: None, loading_background: false },
             );
             generation
         }
@@ -1723,7 +1752,10 @@ mod imp {
                 cancel_menu(Some(id));
                 with(|b| {
                     if let Some(i) = b.instances.get_mut(&id) {
-                        if i.navigation != Some(nav) { i.reset_icon_navigation(); }
+                        if i.navigation != Some(nav) {
+                            i.reset_icon_navigation();
+                            i.refused = None;
+                        }
                         i.navigation = Some(nav);
                         i.navigation_uri = uri;
                     }
@@ -1732,6 +1764,18 @@ mod imp {
                     }
                 });
                 Ok(on(w))
+            })),
+            &mut token,
+        )?;
+        // Another page took the blocked one's place (an error page too).
+        let on = changed(app);
+        webview.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |w, _| {
+                let was = with(|b| b.instances.get_mut(&id).filter(|i| i.generation == generation).and_then(|i| i.blocked.take()));
+                if was.is_some() {
+                    on(w);
+                }
+                Ok(())
             })),
             &mut token,
         )?;
@@ -1774,14 +1818,30 @@ mod imp {
                     // A navigation the person stopped or replaced leaves the page as it was; any other failure is an error page.
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                     let _ = args.WebErrorStatus(&mut status);
-                    if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                        // A refused certificate leaves the page as it was; it isn't a page that failed to load.
-                        with(|b| if let Some(i) = b.instances.get_mut(&id).filter(|i| i.blocked_certificate.is_none()) { i.load_failed = Some(i.navigation_uri.clone()); });
-                    }
+                    with(|b| {
+                        let Some(i) = b.instances.get_mut(&id) else { return };
+                        if let Some(refused) = i.refused.take() {
+                            // Blocked, not a page that failed to load: the warning takes its place.
+                            // (An error page already there stays there.)
+                            let replaced = i.blocked.as_ref().is_some_and(|r| r.replaced);
+                            i.blocked = Some(Refused { replaced, ..refused });
+                        } else if super::policy::certificate_error(status) {
+                            // Allowed by the person, and refused by the engine: the site insists on a secure connection.
+                            b.exceptions.refuse(&i.navigation_uri);
+                            i.blocked = Some(Refused {
+                                url: i.navigation_uri.clone(),
+                                problem: super::site::secure_only_problem(status),
+                                certificate: None,
+                                replaced: true,
+                            });
+                        } else if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                            i.load_failed = Some(i.navigation_uri.clone());
+                        }
+                    });
                 }
                 if ok.as_bool() {
                     // A new page is on screen: what the site card said about the one before no longer applies.
-                    with(|b| if let Some(i) = b.instances.get_mut(&id) { i.blocked_certificate = None; i.load_failed = None; });
+                    with(|b| if let Some(i) = b.instances.get_mut(&id) { i.load_failed = None; });
                 }
                 if let (true, Some(webview)) = (ok.as_bool(), &w) {
                     crate::history::page_loaded(&handle_favicon, read(|s| webview.Source(s)), read(|s| webview.DocumentTitle(s)));
@@ -2762,7 +2822,21 @@ mod imp {
             let _ = webview.CanGoForward(&mut forward);
             let (favicon, favicon_variants) = with(|b| b.instances.get(&id).and_then(|i| i.shown_icon())).map_or((None, None), |(icon, variants)| (Some(icon), variants));
             // WebView2 has no "is loading" property: a navigation is in flight until it completes.
-            let url = read(|s| webview.Source(s));
+            let source = read(|s| webview.Source(s));
+            let blocked = with(|b| b.instances.get(&id).and_then(|i| i.blocked.clone()));
+            // A blocked page shows as itself. Going back from it is to the page it leaves in place, if there's one.
+            let (url, blocked, can_proceed) = match blocked {
+                Some(Refused { url, problem, certificate, replaced }) => {
+                    if !replaced {
+                        back = super::web_url(&source).is_ok().into();
+                    }
+                    forward = false.into();
+                    (url, Some(problem), certificate.is_some())
+                }
+                None => (source, None, false),
+            };
+            let not_secure = blocked.is_none() && with(|b| b.exceptions.problem(&url).is_some());
+            let (favicon, favicon_variants) = if blocked.is_some() { (None, None) } else { (favicon, favicon_variants) };
             let loading = with(|b| {
                 let Some(i) = b.instances.get_mut(&id) else { return false };
                 if super::web_url(&url).is_ok() {
@@ -2773,12 +2847,15 @@ mod imp {
             TabInfo {
                 id,
                 url,
-                title: read(|s| webview.DocumentTitle(s)),
+                title: if blocked.is_some() { String::new() } else { read(|s| webview.DocumentTitle(s)) },
                 favicon,
                 favicon_variants,
                 loading,
                 can_go_back: back.as_bool(),
                 can_go_forward: forward.as_bool(),
+                blocked,
+                can_proceed,
+                not_secure,
             }
         };
         let _ = app.emit_to("main", "browser-tab", info);
@@ -2805,6 +2882,35 @@ mod imp {
             return if action == "reload" { wake(app, id, None, false) } else { Ok(()) };
         }
         let (_, webview) = tab_parts(id).ok_or_else(|| msg("That tab is closed."))?;
+        // A blocked page never became the tab's page: back is to the one still in place, and reload tries it again.
+        if let Some(Refused { url, problem, certificate, replaced }) = with(|b| b.instances.get(&id).and_then(|i| i.blocked.clone())) {
+            match action {
+                "back" if replaced => {}
+                // SAFETY: main thread.
+                "back" if super::web_url(&read(|s| unsafe { webview.Source(s) })).is_ok() => {
+                    // Another try still under way stops, or it would end in the warning again.
+                    let trying = with(|b| b.instances.get_mut(&id).is_some_and(|i| {
+                        i.blocked = None;
+                        i.refused = None;
+                        i.navigation.is_some()
+                    }));
+                    if trying {
+                        // SAFETY: main thread.
+                        let _ = unsafe { webview.Stop() };
+                    }
+                    report(app, id, &webview);
+                    return Ok(());
+                }
+                "back" | "forward" => return Ok(()),
+                "reload" => return navigate(app, id, &url),
+                "proceed" => {
+                    let certificate = certificate.ok_or_else(|| msg("This page can't be opened."))?;
+                    with(|b| b.exceptions.add(&url, certificate, problem));
+                    return navigate(app, id, &url);
+                }
+                _ => {}
+            }
+        }
         // SAFETY: main thread.
         unsafe {
             match action {
@@ -3639,16 +3745,38 @@ mod imp {
         unsafe { super::youtube::set_theater(enabled, webview.as_ref()) }.map_err(|e| msg(e.to_string()))
     }
 
-    /// The address a tab shows now (main thread).
+    /// The address a tab shows now (main thread): a blocked page's while its warning is up.
     pub(super) fn tab_source(id: u32) -> Option<String> {
+        if let Some(page) = with(|b| b.instances.get(&id).and_then(|i| i.blocked.clone())) {
+            return Some(page.url);
+        }
         let (_, webview) = tab_parts(id)?;
         // SAFETY: main thread.
         Some(read(|s| unsafe { webview.Source(s) }))
     }
 
-    /// A site whose certificate was refused during this tab's navigation, with the reason.
-    pub(super) fn blocked_certificate(id: u32) -> Option<(String, String)> {
-        with(|b| b.instances.get(&id).and_then(|i| i.blocked_certificate.clone()))
+    /// Why the page a tab shows was blocked, if it was.
+    pub(super) fn blocked_problem(id: u32) -> Option<String> {
+        with(|b| b.instances.get(&id).and_then(|i| i.blocked.as_ref().map(|r| r.problem.clone())))
+    }
+
+    /// The certificate of the page a tab shows a warning for.
+    pub(super) fn blocked_certificate(id: u32) -> Option<super::Certificate> {
+        with(|b| b.instances.get(&id).filter(|i| i.blocked.is_some()).and_then(|i| i.refused_certificate.clone()))
+    }
+
+    /// What's wrong with the certificate of `url`'s site, if the person opened it anyway.
+    pub(super) fn exception_problem(url: &str) -> Option<String> {
+        with(|b| b.exceptions.problem(url))
+    }
+
+    /// Whether the engine refused `url`'s site even when the person allowed its certificate.
+    pub(super) fn secure_only(url: &str) -> bool {
+        with(|b| b.exceptions.secure_only(url))
+    }
+
+    pub(super) fn certificate_allowed(url: &str, certificate: &str) -> bool {
+        with(|b| b.exceptions.allows(url, certificate))
     }
 
     /// Where the tab's last navigation was headed if it failed.
@@ -3656,12 +3784,18 @@ mod imp {
         with(|b| b.instances.get(&id).and_then(|i| i.load_failed.clone()))
     }
 
-    pub(super) fn set_blocked_certificate(id: u32, generation: u32, site: String, problem: String) {
+    /// Relay refused `uri`'s certificate. True when it's the page the tab was going to, which is then blocked,
+    /// rather than something a page uses (a picture).
+    pub(super) fn refuse_certificate(id: u32, generation: u32, uri: String, problem: String, certificate: Option<String>, details: Option<super::Certificate>) -> bool {
         with(|b| {
-            if let Some(i) = b.instances.get_mut(&id).filter(|i| i.generation == generation) {
-                i.blocked_certificate = Some((site, problem));
+            let Some(i) = b.instances.get_mut(&id).filter(|i| i.generation == generation) else { return false };
+            let page = i.navigation.is_some() && super::policy::same_host(&uri, &i.navigation_uri);
+            if page {
+                i.refused = Some(Refused { url: uri, problem, certificate, replaced: false });
+                i.refused_certificate = details;
             }
-        });
+            page
+        })
     }
 
     /// Whether a tab's page is playing sound: it's never unloaded then (nor can it be suspended).
@@ -4521,6 +4655,80 @@ mod imp {
             assert_eq!(*closed.lock().unwrap(), [1, 1, 1]);
             close(1).unwrap();
             close(2).unwrap();
+            with(|b| b.env = None);
+            window.destroy().unwrap();
+        }
+
+        /// Opens a page in spite of its certificate. It needs a local server with a self-signed one for any name, on the
+        /// port in RELAY_BAD_CERT_PORT.
+        #[test]
+        #[ignore = "requires a Windows desktop, WebView2 and a server with a bad certificate"]
+        #[allow(deprecated)]
+        fn native_certificate() {
+            use tauri::{WebviewUrl, WebviewWindowBuilder};
+            let port = std::env::var("RELAY_BAD_CERT_PORT").expect("RELAY_BAD_CERT_PORT");
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = tauri::generate_context!();
+            ctx.config_mut().app.windows.clear();
+            ctx.config_mut().identifier = format!("com.relay.test.{}", uuid::Uuid::new_v4().simple());
+            let mut app = tauri::Builder::default().any_thread().build(ctx).unwrap();
+            let state = crate::state::AppState::init_in(dir.path().join("data"), dir.path().join("config"), dir.path().join("documents")).unwrap();
+            app.manage(std::sync::Arc::new(state));
+            let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External("about:blank".parse().unwrap()))
+                .visible(false)
+                .focused(false)
+                .data_directory(dir.path().join("shell"))
+                .additional_browser_args(&format!("{} --host-resolver-rules=\"MAP *:443 127.0.0.1:{port}\"", super::super::WEBVIEW_ARGS))
+                .build()
+                .unwrap();
+            let handle = app.handle().clone();
+            let pump = |app: &mut tauri::App, what: &str, ready: &dyn Fn() -> bool| {
+                let start = Instant::now();
+                while !ready() {
+                    assert!(start.elapsed() < Duration::from_secs(10), "timed out: {what}");
+                    app.run_iteration(|_, _| {});
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            let refused = |id: u32| with(|b| b.instances.get(&id).and_then(|i| i.blocked.clone()));
+            let open = |app: &mut tauri::App, id: u32, url: &str| {
+                create_tab(&handle, id, url.into(), None).unwrap();
+                pump(app, url, &|| tab_source(id).as_deref() == Some(url) && with(|b| b.instances[&id].navigation.is_none()));
+            };
+            create_env(&handle).unwrap();
+            pump(&mut app, "environment", &|| with(|b| b.env.is_some()));
+            open(&mut app, 1, "https://shop.example.com/");
+            assert!(refused(1).is_some_and(|r| r.certificate.is_some()), "blocked first");
+            let shown = blocked_certificate(1).expect("its certificate");
+            assert!(shown.subject.contains("shop.example.com") && shown.valid_to > shown.valid_from && shown.valid_from > 0.0, "{shown:?}");
+            command(&handle, 1, "proceed").unwrap();
+            pump(&mut app, "opened anyway", &|| refused(1).is_none() && with(|b| b.instances[&1].navigation.is_none()));
+            assert_eq!(tab_source(1).as_deref(), Some("https://shop.example.com/"));
+            assert!(exception_problem("https://shop.example.com/a").is_some());
+            assert!(command(&handle, 1, "proceed").is_err(), "nothing to open anyway");
+            assert!(blocked_certificate(1).is_none());
+            // The same site again, without asking; another with the same certificate is still blocked.
+            open(&mut app, 2, "https://shop.example.com/again");
+            assert!(refused(2).is_none());
+            open(&mut app, 3, "https://bank.example.com/");
+            assert!(refused(3).is_some());
+            // A site known to insist on a secure connection.
+            open(&mut app, 4, "https://accounts.google.com/");
+            // WebView2 says nothing of that until it's tried, and then refuses it all the same.
+            assert!(refused(4).is_some_and(|r| r.certificate.is_some()));
+            for action in ["proceed", "reload"] {
+                command(&handle, 4, action).unwrap();
+                pump(&mut app, action, &|| with(|b| b.instances[&4].navigation.is_some()));
+                pump(&mut app, action, &|| with(|b| b.instances[&4].navigation.is_none()));
+                let page = refused(4).expect("still blocked");
+                assert!(page.certificate.is_none() && page.replaced, "{}", page.problem);
+                assert!(blocked_certificate(4).is_some());
+                assert!(exception_problem("https://accounts.google.com/").is_none());
+                assert!(command(&handle, 4, "proceed").is_err());
+            }
+            for id in 1..=4 {
+                close(id).unwrap();
+            }
             with(|b| b.env = None);
             window.destroy().unwrap();
         }

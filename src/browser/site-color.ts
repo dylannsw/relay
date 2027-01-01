@@ -160,7 +160,10 @@ const known = (id: number, host: string) => {
  * The colour of tab `id`'s page while it's on screen, or null without one (Relay's own pages, the
  * new tab page), and whether to snap to it. Reads it on switching tabs, after loading, and optionally on scroll.
  */
-export function useSiteColor(id: number | undefined): { color: Rgb | null; snap: boolean } {
+export function useSiteColor(tab: number | undefined): { color: Rgb | null; snap: boolean } {
+  // A warning in a page's place has the theme's strip: the page under it is another site's.
+  const blocked = useBrowserSelect((s) => s.tabs.some((t) => t.id === tab && t.blocked));
+  const id = blocked ? undefined : tab;
   // Only what the colour depends on, so a new title or history state doesn't redraw.
   const tint = useTintMode();
   const page = (s: BrowserState) => s.tabs.find((t) => t.id === id);

@@ -331,6 +331,8 @@ export function shownTabs(s: BrowserState): readonly number[] {
   return splitInFront(s)?.tabs ?? (front ? [front.id] : []);
 }
 const onScreen = (s: BrowserState, id: number) => shownTabs(s).includes(id);
+/** Whether a tab has a page of its own to show, rather than a message of Relay's in its place (it stopped working, or was blocked). */
+export const hasPage = (tab: BrowserTabInfo | undefined) => !!tab && !tab.failed && !tab.blocked;
 
 /** The side a split's new tab goes on, while the bar waits for its address. */
 let splitNext: Side | undefined;
@@ -483,7 +485,7 @@ export function moveTab(id: number, before: number | null) {
 }
 
 /** For the page in front, or for `id`'s, one of those on screen. */
-export function command(action: "back" | "forward" | "reload" | "stop", id = state.activeId) {
+export function command(action: "back" | "forward" | "reload" | "stop" | "proceed", id = state.activeId) {
   if (id !== null && onScreen(state, id)) {
     void ordered(() => api.browser.command(id, action));
   }
@@ -759,7 +761,7 @@ function start() {
 }
 
 const sameTab = (a: BrowserTabInfo, b: BrowserTabInfo) =>
-  a.failed === b.failed && a.url === b.url && a.title === b.title && a.favicon === b.favicon && a.loading === b.loading &&
+  a.failed === b.failed && a.blocked === b.blocked && a.canProceed === b.canProceed && a.notSecure === b.notSecure && a.url === b.url && a.title === b.title && a.favicon === b.favicon && a.loading === b.loading &&
   a.faviconVariants?.native === b.faviconVariants?.native && a.faviconVariants?.nativeSize === b.faviconVariants?.nativeSize &&
   a.faviconVariants?.originalSize === b.faviconVariants?.originalSize &&
   a.canGoBack === b.canGoBack && a.canGoForward === b.canGoForward && !!a.unloaded === !!b.unloaded;

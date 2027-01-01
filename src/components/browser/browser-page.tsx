@@ -11,10 +11,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { CycleArt } from "@/components/iso/cycle-art";
 import { GLOBE } from "@/components/iso/globe";
+import { BlockedPage } from "@/components/browser/blocked-page";
 import { PanePicture } from "@/components/browser/pane-grip";
 import { CARD_WIDTH, cardAnchor, cardLeft } from "@/browser/card-anchor";
 import { onScreen } from "@/browser/on-screen";
-import { activateRestored, command, coverPage, decide, drawPage, focusPane, layoutPage, pageLive, pageStills, useBrowserSelect, usePageInFront, useTab, wakePane } from "@/browser/store";
+import { activateRestored, command, coverPage, decide, drawPage, focusPane, hasPage, layoutPage, pageLive, pageStills, useBrowserSelect, usePageInFront, useTab, wakePane } from "@/browser/store";
 
 /**
  * Menus, dialogs and the command bar portal to <body>. A page is a native layer drawn above all of
@@ -126,7 +127,7 @@ export function BrowserPage({ split, strip }: { split?: Split; strip: (tab: numb
   const prompt = useBrowserSelect(s => s.prompt);
   const panes: readonly (number | undefined)[] = split?.tabs ?? [activeId];
   /** The tabs whose pages are on screen, as text so that it changes only when they do. */
-  const showing = useBrowserSelect((s) => panes.filter((id) => s.tabs.some((t) => t.id === id && !t.failed)).join());
+  const showing = useBrowserSelect((s) => panes.filter((id) => hasPage(s.tabs.find((t) => t.id === id))).join());
   const overlay = useOverlay(isTauri && !!showing);
   const paneDrag = useBrowserSelect((s) => (s.paneDrag && split?.tabs.includes(s.paneDrag.tab) ? s.paneDrag : undefined));
   const [beneath, setBeneath] = useState(!isTauri);
@@ -352,7 +353,7 @@ export function BrowserPage({ split, strip }: { split?: Split; strip: (tab: numb
   );
 }
 
-/** What shows where there's no page: a tab that stopped working, or the new tab page (no `tab`). */
+/** What shows where there's no page: a tab that stopped working, a blocked page's warning, or the new tab page (no `tab`). */
 function PageMessage({ tab }: { tab?: number }) {
   const page = useTab(tab);
   if (page?.failed) {
@@ -366,6 +367,7 @@ function PageMessage({ tab }: { tab?: number }) {
       </Empty>
     );
   }
+  if (page?.blocked) return <BlockedPage page={page} problem={page.blocked} />;
   if (tab !== undefined) return null;
   return (
     <Empty className="h-full">
