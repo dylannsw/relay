@@ -59,7 +59,8 @@ import { captureClipboard } from "@/bookmarks/capture";
 import { useBookmarks } from "@/bookmarks/store";
 import { isWebUrl, openBookmarkDialog, showBookmarks } from "@/bookmarks/ui";
 import { BoardIcon } from "@/components/bookmarks/bookmark-editors";
-import { pageLabel, toUrl } from "@/browser/address";
+import { pageLabel, toUrl, unlikeTyped } from "@/browser/address";
+import { HostName } from "@/components/browser/host-name";
 import { useTitleOnly } from "@/browser/bar";
 import { barClosed, browserState, copyLink, focusAddress, go, keepTyped, keptTyped, pageInFront, reopenTab, useBrowserSelect, usePageInFront, useTab, zoomPage } from "@/browser/store";
 import { validSessionUrl } from "@/browser/session";
@@ -759,16 +760,18 @@ function CommandPanel(p: Props & { onRemoved: () => void }) {
   };
   const webUrl = q && !commandsOnly ? toUrl(q) : "";
   const isSearch = webUrl?.startsWith("https://www.google.com/search?");
+  const realHost = webUrl && !isSearch ? unlikeTyped(q, webUrl) : null;
   const webRow = webUrl && (
     <CommandGroup value="web-actions">
       <CommandItem
         value="web"
-        aria-label={isSearch ? `Search Google for ${q}` : `Open ${q}`}
+        aria-label={isSearch ? `Search Google for ${q}` : realHost ? `Open ${q}, which is ${realHost}` : `Open ${q}`}
         onSelect={run(() => openWeb(q))}
         className={ROW}
       >
         <Tile><IconSwap>{isSearch ? <IconSearch /> : <IconWorld />}</IconSwap></Tile>
         <span data-label className="truncate font-medium">{q}</span>
+        {realHost && <HostName host={realHost} className="cb-muted max-w-3/5 shrink-0 text-sm" />}
       </CommandItem>
     </CommandGroup>
   );
@@ -1115,9 +1118,7 @@ export function AddressBar({ tab, onOpen, ...p }: Pick<Props, "search" | "onSear
                 <bdi className="min-w-0 truncate text-foreground">{docked.title}</bdi>
               ) : (
                 <>
-                  <bdi dir="rtl" className="max-w-full min-w-0 shrink truncate font-semibold text-foreground">
-                    <bdi dir="ltr">{docked.host}</bdi>
-                  </bdi>
+                  <HostName host={docked.host} className="max-w-full shrink font-semibold text-foreground" />
                   {docked.title && <bdi className="docked-title min-w-0 max-w-[45%] shrink-[10] truncate"> / {docked.title}</bdi>}
                 </>
               )}

@@ -18,6 +18,7 @@ import { PillTabs } from "@/components/mail-list";
 import { cn } from "@/lib/utils";
 import { SidebarHoverPill } from "@/components/sidebar-hover-pill";
 import { leave, onShow } from "@/browser/layer";
+import { HostName } from "./host-name";
 import { CARD_WIDTH } from "@/browser/card-anchor";
 import { setTrackingLevel, TRACKING_LEVELS, useTrackingLevel, type TrackingLevel } from "@/browser/tracking";
 
@@ -144,7 +145,7 @@ export function SiteSettings() {
       <div className="mb-2 h-6 contain-inline-size">
         <div key={page} className={cn("flex h-full items-center gap-1", page === "main" && "px-0.5", slideIn)}>
           {page === "main" ? (
-            <bdi dir="ltr" className="min-w-0 flex-1 truncate font-semibold">{info.host}</bdi>
+            <HostName host={info.host} className="flex-1 font-semibold" />
           ) : (
             <>
               <Button variant="ghost" size="icon-2xs" aria-label="Back" onClick={() => setPage("main")}><IconChevronLeft /></Button>

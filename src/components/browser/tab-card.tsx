@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { modalShowing, onShow } from "@/browser/layer";
+import { HostName } from "./host-name";
 
 export const GAP = 8;
 const CLOSE_MS = 120;
@@ -53,7 +54,7 @@ export function TabCard({ value, onEvent, native = false, instant = false }: { v
     className="menu-glass chat-hover-card fixed z-50 rounded-[14px] corner-smooth p-2 text-sm text-popover-foreground select-none">
     <div className="px-2.5 pt-1 pb-1.5">
       <div className="line-clamp-2 break-words font-medium leading-snug" dir="auto">{shown.title}</div>
-      {host && <div className="mt-1 truncate text-xs text-muted-foreground" dir="ltr">{host}</div>}
+      {host && <HostName host={host} className="mt-1 text-xs text-muted-foreground" />}
     </div>
     {host && <><div className="menu-divider -mx-2 mt-1 mb-2" /><div className="flex items-center gap-1 px-1">
       {/* Keyed by tab: the tick after copying one tab's link never carries over to the next. */}

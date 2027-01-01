@@ -39,6 +39,15 @@ export function pageLabel(url: string, title: string): { host: string; title: st
   return { host: url === "about:blank" ? "about:blank" : "Loading page", insecure: false, title: "" };
 }
 
+/**
+ * Where a typed address really goes, if the typing doesn't show it: letters that only look like a site's
+ * ("аpple.com" with a Cyrillic а is xn--pple-43d.com). Null when it goes where it says.
+ */
+export function unlikeTyped(typed: string, url: string): string | null {
+  const host = URL.parse(url)?.hostname;
+  return !host || typed.toLowerCase().includes(host) ? null : host;
+}
+
 /** An address as the bar lists it: no scheme, `www.` or closing slash. */
 /** The site an address is on, as people know it: its host without `www.`. */
 export const siteHost = (url: string) => (URL.parse(url)?.hostname ?? url).replace(/^www\./, "");

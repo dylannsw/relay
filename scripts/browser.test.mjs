@@ -9,7 +9,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   const bare = /^\.{1,2}\//.test(specifier) && !/\.[a-z]+$/i.test(specifier);
   return nextResolve(bare && parent.includes("/src/") && !parent.includes("/node_modules/") ? `${specifier}.ts` : specifier, context);
 } });
-const { toUrl, pageLabel } = await import("../src/browser/address.ts");
+const { toUrl, pageLabel, unlikeTyped } = await import("../src/browser/address.ts");
 const { faviconSources } = await import("../src/browser/favicon.ts");
 const { encodeSession, decodeSession } = await import("../src/browser/session.ts");
 
@@ -676,4 +676,23 @@ test("a history search's @ commands set its order and leave its words", async ()
   assert.deepEqual(commandAt("@ git", 1), { start: 0, name: "" });
   assert.equal(commandAt("@site git", 9), null);
   assert.equal(commandAt("me@s", 4), null);
+});
+
+test("look-alike addresses show where they really go", () => {
+  const host = (typed) => pageLabel(toUrl(typed), "").host;
+  // Cyrillic and small-capital letters, a slash and a full stop that aren't.
+  for (const [typed, real] of [
+    ["\u0430pple.com", "xn--pple-43d.com"],
+    ["\u0262oogle.com", "xn--oogle-wmc.com"],
+    ["google.com\u2215login.evil.example", "google.xn--comlogin-0f7d.evil.example"],
+    ["google.com\u3002evil.example", "google.com.evil.example"],
+  ]) {
+    assert.equal(host(typed), real);
+    assert.equal(unlikeTyped(typed, toUrl(typed)), real);
+  }
+  for (const typed of ["example.com", "Example.COM/path", "https://www.example.com", "localhost:1420", "http://[::1]:80/"]) {
+    assert.equal(unlikeTyped(typed, toUrl(typed)), null, typed);
+  }
+  // A name before an @ isn't the site, and text that reads backwards isn't an address.
+  for (const typed of ["paypal.com@evil.example", "https://paypal.com@evil.example", "google.com\u202Emoc.live"]) assert.equal(toUrl(typed), null, typed);
 });
