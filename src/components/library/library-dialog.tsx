@@ -172,9 +172,6 @@ function ClearButton({ what, label, count, clearing, clear, children }: {
   );
 }
 
-/** How many go, picked out of a Clear question's text so a new number is seen when the range changes. */
-const Going = ({ children }: { children: ReactNode }) => <span className="font-medium text-foreground">{children}</span>;
-
 /** The footer's Clear History. */
 function ClearHistory({ when }: { when: When | null }) {
   const clearing = useClearing(when);
@@ -198,7 +195,7 @@ function ClearHistory({ when }: { when: When | null }) {
       refreshLibrary();
     }}>
       {count === 0 ? "You didn't visit any pages in this time, so there's nothing to clear."
-        : <>{count === null ? "The pages" : <Going>{count === 1 ? "1 page" : `${count.toLocaleString()} pages`}</Going>} you visited will be forgotten. This can't be undone.</>}
+        : `${count === null ? "The pages" : count === 1 ? "1 page" : `${count.toLocaleString()} pages`} you visited will be forgotten. This can't be undone.`}
     </ClearButton>
   );
 }
@@ -222,8 +219,8 @@ function ClearDownloads({ rows, setRows, kind, when }: ReturnType<typeof useDown
       setRows((prev) => prev?.filter((row) => !goes(row, since)) ?? null);
     }}>
       {count === 0 ? "There are no finished downloads from this time, so there's nothing to clear."
-        : count === 1 ? <><Going>1 finished download</Going> will be removed from this list. Its file stays on your computer.</>
-        : <>{count === null ? "Finished downloads" : <Going>{count.toLocaleString()} finished downloads</Going>}{kind && " of all types"} will be removed from this list. Their files stay on your computer.</>}
+        : count === 1 ? "1 finished download will be removed from this list. Its file stays on your computer."
+        : `${count === null ? "Finished" : `${count.toLocaleString()} finished`} downloads${kind ? " of all types" : ""} will be removed from this list. Their files stay on your computer.`}
     </ClearButton>
   );
 }
